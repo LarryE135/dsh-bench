@@ -5,9 +5,9 @@
     python run_bench.py --arm std --reps 0 --only know-mmlupro-8263 --proxy-port 8701
 （单独跑时需先另开窗口：python usage_proxy.py --port 8701 --log runs/usage_std_r0.jsonl）
 
-每次运行（隔离设计详见 isolation.py 与 BENCHMARK.md 第 13 节）：
-  1. 生成随机 ID，工作目录 = <临时目录>/w/<ID>，从题目 workspace/ 复制一份干净的；
-  2. 组装任务文本（prompting.render，四臂一致）；覆盖层复制成 1.yml、2.yml……，再加本次运行层
+每次运行（隔离设计详见 isolation.py 与 docs/设计.md 第 5 节）：
+  1. 生成随机 ID，工作目录 = <临时目录>/w/<ID>/work，从题目 workspace/ 复制一份干净的；
+  2. 组装任务文本（prompting.render，各臂一致）；覆盖层复制成 1.yml、2.yml……，再加本次运行层
      （模型请求指向记账代理、会话/存储写到本次专属目录 → 每次都是全新会话，也看不到以前的会话）；
   3. 环境变量清洗 + 断网变量；启动前泄漏自检（任务文本、目录树、环境变量、命令行、覆盖层），命中就不跑；
   4. 启动 DSH（env 模式直接起进程；docker 模式起一次性容器）；超时连同子进程/容器一起结束；
@@ -17,6 +17,12 @@
 """
 import argparse, glob, json, os, random, re, shutil, signal, subprocess, sys, time, traceback, urllib.request
 import grade, isolation, leakcheck, prompting
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -334,6 +340,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     shutil.move(wdir, os.path.join(ldir, "work"))
                 elif kw == "delete":
                     shutil.rmtree(wdir, ignore_errors=True)
+                if kw in ("move", "delete"):
+                    try:
+                        os.rmdir(os.path.dirname(wdir))  # 顺手清理空的 <tmp>/w/<rid>/ 父目录
+                    except OSError:
+                        pass
                 # 事后筛查：碰到别的运行的工作目录/状态目录（随机 ID 不是自己）也算疑似偷看
                 sib = re.compile("(?:%s)[\\\\/](?!%s)[0-9a-f]{12}" % ("|".join(re.escape(x) for x in {wroot, wroot.replace("\\", "/"), sroot, sroot.replace("\\", "/")}), rid), re.I)
                 text = ""
@@ -366,6 +377,10 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     except Exception:
                         pass
                     shutil.rmtree(wdir, ignore_errors=True)
+                    try:
+                        os.rmdir(os.path.dirname(wdir))
+                    except OSError:
+                        pass
                 try:
                     tag(proxy_port, None)  # v1.7：出错时把代理的标签摘掉，免得后续零散请求记到这次运行头上
                     if sdir:

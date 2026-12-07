@@ -52,6 +52,12 @@ code-poly-python-react,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-bench
 code-poly-python-rest-api,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-benchmark, 源自 Exercism)",python/rest-api,python,polyglot_python,MIT（Exercism 各语言 track）,1500
 code-poly-python-scale-generator,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-benchmark, 源自 Exercism)",python/scale-generator,python,polyglot_python,MIT（Exercism 各语言 track）,1500
 code-poly-python-variable-length-quantity,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-benchmark, 源自 Exercism)",python/variable-length-quantity,python,polyglot_python,MIT（Exercism 各语言 track）,1500
+code-repo-acl-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/acl#0,acl,repo_python,自建（CC0）,1800
+code-repo-cache-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/cache#0,cache,repo_python,自建（CC0）,1800
+code-repo-ledger-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/ledger#0,ledger,repo_python,自建（CC0）,1800
+code-repo-migrate-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/migrate#0,migrate,repo_python,自建（CC0）,1800
+code-repo-query-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/query#0,query,repo_python,自建（CC0）,1800
+code-repo-scheduler-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/scheduler#0,scheduler,repo_python,自建（CC0）,1800
 know-mmlupro-10359,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",10359,computer science,mcq,MIT,600
 know-mmlupro-10366,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",10366,computer science,mcq,MIT,600
 know-mmlupro-11576,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",11576,engineering,mcq,MIT,600
@@ -159,3 +165,7 @@ office-ssb-57113,reserve,base,日常办公,SpreadsheetBench Verified-400 (KAKA22
 office-ssb-58109,main,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),58109,Cell-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
 office-ssb-585-41,main,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),585-41,Sheet-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
 office-ssb-59902,reserve,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),59902,Cell-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
+pipe-batch-cfgdiff-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/cfgdiff#0,cfgdiff,self_o_region,自建（CC0）,1200
+pipe-batch-codeindex-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/codeindex#0,codeindex,self_json_strict,自建（CC0）,1200
+pipe-batch-logagg-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/logagg#0,logagg,self_o_region,自建（CC0）,1200
+pipe-batch-reconcile-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/reconcile#0,reconcile,self_o_region,自建（CC0）,1200

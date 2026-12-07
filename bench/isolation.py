@@ -165,9 +165,11 @@ def clean_env(cfg, home, rx):
 CRED_NAMES = ("WB_PROXY_API_KEY", "HF_TOKEN")
 
 
-def load_credentials(home):
-    """从专用 DSH_HOME 的 .credentials.yaml / .env 里取凭据（只取 CRED_NAMES，不打印、不落盘）。"""
+def load_credentials(home, include_deepseek=False):
+    """从专用 DSH_HOME 的 .credentials.yaml / .env 里取凭据（不打印、不落盘）。
+    默认只取 CRED_NAMES（不含 DEEPSEEK_API_KEY，避免污染 wb-proxy 路由）；官方路由探测时可显式 include_deepseek=True。"""
     import re as _re
+    allowed = CRED_NAMES + (("DEEPSEEK_API_KEY",) if include_deepseek else ())
     got = {}
     pats = ((".credentials.yaml", r"^\s*([A-Za-z0-9_]+)\s*:\s*['\"]?([^'\"\s#]+)"),
             (".env", r"^\s*(?:export\s+)?([A-Za-z0-9_]+)\s*=\s*['\"]?([^'\"\s#]+)"))
@@ -178,7 +180,7 @@ def load_credentials(home):
         try:
             for line in open(p, encoding="utf-8", errors="replace"):
                 m = _re.match(pat, line)
-                if m and m.group(1) in CRED_NAMES and m.group(2):
+                if m and m.group(1) in allowed and m.group(2):
                     got.setdefault(m.group(1), m.group(2))
         except Exception:
             continue
@@ -269,10 +271,13 @@ def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt):
             continue  # v1.7：容器网络本身是 --internal（真断网）；再塞死代理反而可能把发往 px<端口> 记账代理的请求也带进死代理
         if k == "DEEPSEEK_API_KEY" and (cfg.get("llm_provider") or "deepseek") == "wb":
             continue  # 走 wb 时不要带官方 key（会被 DSH 拿去走 wb 路由 → 401）
-        if k == "DEEPSEEK_API_KEY":
-            # v1.7：只写变量名，值从 docker 客户端进程继承，不出现在命令行（ps/docker inspect 可见）里
-            v = (cfg.get("env") or {}).get(k)  # v1.7.1：若 key 只写在 config 的 env 里，继承不到，只能显式传值
-            envs += ["-e", f"{k}={v}"] if v else ["-e", k]
+        if k in ("DEEPSEEK_API_KEY", "WB_PROXY_API_KEY"):
+            # 优先继承宿主环境中的密钥，不把明文写进 docker 命令行（ps / docker inspect 可见）
+            if k in env:
+                if os.environ.get(k) == env[k]:
+                    envs += ["-e", k]
+                else:
+                    envs += ["-e", f"{k}={env[k]}"]
             continue
         if k in env:
             envs += ["-e", f"{k}={env[k]}"]

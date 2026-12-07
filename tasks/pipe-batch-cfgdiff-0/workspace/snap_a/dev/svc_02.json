@@ -1,0 +1,7 @@
+{
+  "service": "svc_02",
+  "workers": 7,
+  "timeout_ms": 500,
+  "retry": 2,
+  "feature_flag": "on"
+}

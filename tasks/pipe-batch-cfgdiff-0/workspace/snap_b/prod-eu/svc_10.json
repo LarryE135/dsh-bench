@@ -1,0 +1,8 @@
+{
+    "service": "svc_10",
+    "retry": 3,
+    "workers": 6,
+    "timeout_ms": 5000,
+    "max_batch": 94,
+    "feature_flag": "on"
+}

@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-acl-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "编程",
+ "source": "自建多文件微型工程修 Bug",
+ "source_id": "repo/acl#0",
+ "stratum": "acl",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_acl.py"
+ ],
+ "prompt": "当前目录是一个分层 RBAC 权限求值器 `acl/`，规格在 `docs/spec.md`，基础测试在 `tests/test_smoke.py`。\n请修复以下三个问题：\n1. 角色继承图中出现环时 `expand()` 会触发无限递归；\n2. 通配资源匹配 `proj:1*` 会误放行 `proj:10` / `proj:10/doc`；\n3. `Evaluator.is_allowed()` 在遇到首个 `ALLOW` 时提前返回，导致父角色上的显式 `DENY` 被绕过。",
+ "timeout_s": 1800
+}

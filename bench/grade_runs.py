@@ -9,11 +9,17 @@
 用法：python grade_runs.py --runs runs [--tasks ../tasks] [--regrade] [--prefix long-lb2-]
 每份答卷存放在 <runs>/_logs/<随机ID>/work。判分在它的临时副本上做，存档本身不会被改，所以可以反复重评。
 """
-import argparse, glob, json, os, shutil, socket, sys, tempfile, time
+import argparse, glob, json, os, shutil, socket, subprocess, sys, tempfile, time
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import grade  # noqa: E402
+import answers, grade, isolation  # noqa: E402
 
 TASKS = os.path.join(os.path.dirname(HERE), "tasks")
 
@@ -34,10 +40,35 @@ def _host():
         return sys.platform
 
 
-def grade_one(att, tasks_dir, runs_dir):
+def _grade_in_docker(tdir, cp):
+    """在断网一次性容器里运行判分器：被测代码无法访问宿主机文件、网络或 _answers.bin。"""
+    with answers.view(tdir) as v:
+        cmd = [
+            "docker", "run", "--rm", "--network", "none",
+            *isolation.docker_user(),
+            "--tmpfs", "/tmp:rw,size=512m",
+            "-e", "HOME=/tmp",
+            "-v", f"{HERE}:/app:ro",
+            "-v", f"{v}:/task:ro",
+            "-v", f"{cp}:/work:rw",
+            "-w", "/work",
+            isolation.IMAGE,
+            "python3", "/app/grade.py", "/task", "/work",
+        ]
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=420)
+    out = (p.stdout or "").strip().splitlines()
+    if p.returncode != 0 or not out:
+        return grade.result(False, grader_error=f"docker_grade rc={p.returncode}: {(p.stderr or p.stdout)[-240:]}")
+    try:
+        return json.loads(out[-1])
+    except Exception as ex:
+        return grade.result(False, grader_error=f"docker_grade_json: {ex!r}")
+
+
+def grade_one(att, tasks_dir, runs_dir, use_docker=False):
     """一条作答记录 → 一条结果记录（作答字段原样保留，补上 pass/frac/detail 和评分信息）。"""
     r = dict(att)
-    r["graded_at"] = time.time(); r["graded_on"] = _host(); r["grader_node"] = socket.gethostname()
+    r["graded_at"] = time.time(); r["graded_on"] = _host() + ("+docker" if use_docker else ""); r["grader_node"] = socket.gethostname()
     if att.get("graded") is False:  # 没真正跑过（被拦下 / 崩溃 / dry），不判分
         r.update({"pass": False, "frac": 0.0})
         r["detail"] = att.get("detail") or {"skipped": att.get("status")}
@@ -52,7 +83,7 @@ def grade_one(att, tasks_dir, runs_dir):
     try:
         cp = os.path.join(tmp, "work")
         shutil.copytree(work, cp, symlinks=True)  # 在副本上判：判分器会往目录里放测试、跑代码，存档要保持原样
-        g = grade.grade(tdir, cp)
+        g = _grade_in_docker(tdir, cp) if use_docker else grade.grade(tdir, cp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"]})
@@ -64,6 +95,7 @@ def main():
     ap.add_argument("--runs", required=True); ap.add_argument("--tasks", default=TASKS)
     ap.add_argument("--regrade", action="store_true", help="已评过的也重新评（旧结果先备份）")
     ap.add_argument("--prefix", nargs="*", help="只评这些题号前缀")
+    ap.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分（防被测代码读宿主机）")
     a = ap.parse_args()
     runs = os.path.abspath(a.runs)
     atts = []
@@ -105,8 +137,10 @@ def main():
                     atts.append(x); att_rids.add(x["rid"])
                 elif not (hit and r.get("rid") in att_rids):
                     keep.append(r)  # 不在本次重评范围、或答卷已丢的，原样保留
-            with open(fp, "w", encoding="utf-8") as f:
+            tmp = fp + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in keep)
+            os.replace(tmp, fp)
         done = set()
         print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/")
     todo = [x for x in atts if x.get("rid") not in done]
@@ -117,7 +151,7 @@ def main():
     n_pass = n_err = 0; t0 = time.time()
     for i, x in enumerate(todo, 1):
         try:
-            r = grade_one(x, a.tasks, runs)
+            r = grade_one(x, a.tasks, runs, use_docker=a.docker)
         except Exception as ex:  # 评分阶段的异常不影响作答记录，修好后再跑 grade 即可补评
             print(f"  ✘ {x.get('task_id')} {x.get('rid')} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
             n_err += 1; continue
@@ -129,6 +163,7 @@ def main():
             print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.time() - t0:.0f}s")
     if n_err:
         print(f"  注意：{n_err} 份判分器报错（detail 里有 grader_error）。多半是评分机缺工具（pytest/node/openpyxl），装好后 grade --regrade。")
+        return 1
     return 0
 
 

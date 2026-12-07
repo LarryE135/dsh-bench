@@ -1,0 +1,13 @@
+{
+ "task_id": "pipe-batch-logagg-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "日常办公",
+ "source": "自建批量文件管线任务",
+ "source_id": "pipe/logagg#0",
+ "stratum": "logagg",
+ "grader": "self_o_region",
+ "prompt": "`logs/` 目录下共有 120 个按 `logs/<环境>/<服务名>/2026-10-XX.log` 存放的日志文件（部分文件含 UTF-8 BOM 与 CRLF，且混有损坏行）。\n请只统计 `logs/prod/` 下的合法日志行（忽略 `logs/staging/` 与缺少 `svc=`/`status=`/`latency_ms=` 字段的损坏行），按服务名升序生成 `service_metrics.csv`，表头为 `service,req_count,err_5xx,p95_ms,top_err_code`：\n- `req_count`：合法请求总数；\n- `err_5xx`：状态码 >= 500 的请求数；\n- `p95_ms`：按升序排列后的第 `ceil(0.95 * req_count)` 个（1-based 最近秩）延迟整数值；\n- `top_err_code`：状态码 >= 400 中出现次数最多的状态码（次数相同取较小状态码，无错误写 `NONE`）。",
+ "timeout_s": 1200
+}

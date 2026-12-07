@@ -5,7 +5,13 @@
 原则：全部客观自动判分，不用大模型当裁判（裁判本身有噪声，会掩盖两臂的小差距）。
 依赖：Python 3.10+；表格题需要 openpyxl；JS 题需要 Node 18+ 与 npm（首次会在缓存目录装一次 jest）。
 """
-import csv, glob, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, uuid
+import csv, glob, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, uuid
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 PY = sys.executable
 
@@ -44,12 +50,14 @@ def decode_text(b):
     return s
 
 def read(p, default=None, limit=4 << 20):
-    """读文本。拒绝设备/FIFO（/dev/zero 会把判分进程 OOM 掉，实测 exit 137），并限长。"""
+    """读文本。拒绝软链与设备/FIFO（/dev/zero 会把判分进程 OOM 掉，实测 exit 137），限长并走 decode_text 容忍 GBK/UTF-16。"""
     try:
-        if not stat.S_ISREG(os.stat(p).st_mode):
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode):
             return default
-        with open(p, encoding="utf-8", errors="replace") as f:
-            return f.read(limit)
+        with open(p, "rb") as f:
+            raw = f.read(limit)
+        return decode_text(raw)
     except OSError:
         return default
 
@@ -123,7 +131,7 @@ def _mcq_pick(txt, valid):
 
 
 def g_mcq(task, tdir, rdir):
-    gold = json.load(open(os.path.join(tdir, 'hidden', 'answer.json')))['answer'].strip().upper()
+    gold = json.load(open(os.path.join(tdir, 'hidden', 'answer.json'), encoding='utf-8'))['answer'].strip().upper()
     n_opt = len(re.findall('^[A-J][.] ', task['prompt'], flags=re.M)) or 10
     valid = 'ABCDEFGHIJ'[:n_opt]
     txt = (read(os.path.join(rdir, 'ANSWER.txt'), '') or '').strip()
@@ -132,7 +140,7 @@ def g_mcq(task, tdir, rdir):
 
 
 def g_exact_int(task, tdir, rdir):
-    gold = json.load(open(os.path.join(tdir, 'hidden', 'answer.json')))['answer']
+    gold = json.load(open(os.path.join(tdir, 'hidden', 'answer.json'), encoding='utf-8'))['answer']
     raw = (read(os.path.join(rdir, 'ANSWER.txt'), '') or '').replace(',', '')
     # v1.0.1 审计修正：原来要求「整份答卷里只有一个整数」，于是 `答案是 342。（过程：500+734 得出）`
     # 会因为过程里的数判错。现在先看作答标志之后的第一个整数，没有标志才要求全篇唯一。
@@ -183,13 +191,25 @@ def _tok_eq(a, b):
 
 
 def g_lcb_stdio(task, tdir, rdir):
-    tests = json.load(open(os.path.join(tdir, "hidden", "tests.json")))
+    tests = json.load(open(os.path.join(tdir, "hidden", "tests.json"), encoding="utf-8"))
     sol = os.path.join(rdir, "solution.py")
     for i, t in enumerate(tests):
         rc, out, err = _run([PY, sol], rdir, t["input"])
         if rc != 0 or not _tok_eq(out, t["output"]):  # 按空白分词比较；小数允许 1e-6 误差
-            return result(False, i / len(tests), failed_case=i, n=len(tests), err=err)
+            return result(False, i / len(tests), failed_case=i, n=len(tests), err=err,
+                          got=(out or "")[-200:], expected=str(t["output"])[:120])
     return result(True, n=len(tests))
+
+
+def _json_eq(a, b):
+    """严格 JSON 等价：Python 里 True == 1 / False == 0，函数型算法题需区分布尔与整数。"""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_eq(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_eq(a[k], b[k]) for k in a)
+    return a == b
 
 
 LCB_HARNESS = r'''
@@ -204,14 +224,14 @@ print(json.dumps(res))
 
 
 def g_lcb_functional(task, tdir, rdir):
-    tests = json.load(open(os.path.join(tdir, "hidden", "tests.json")))
+    tests = json.load(open(os.path.join(tdir, "hidden", "tests.json"), encoding="utf-8"))
     h = os.path.join(rdir, "_lcb_harness.py")
     _force_write(h, "FUNC = %r\n" % task["func_name"] + LCB_HARNESS)  # 防软链注入
     try:
         for i, t in enumerate(tests):
             rc, out, err = _run([PY, h], rdir, t["input"])
             try:
-                ok = rc == 0 and json.loads(out.strip().splitlines()[-1]) == json.loads(t["output"])
+                ok = rc == 0 and _json_eq(json.loads(out.strip().splitlines()[-1]), json.loads(t["output"]))
             except Exception:
                 ok = False
             if not ok:
@@ -219,7 +239,10 @@ def g_lcb_functional(task, tdir, rdir):
                               got=(out or "")[-200:], expected=str(t["output"])[:120])  # 答错要能定位
         return result(True, n=len(tests))
     finally:
-        os.remove(h)
+        try:
+            os.remove(h)
+        except OSError:
+            pass
 
 # ------------------------------------------------------------ Aider Polyglot
 
@@ -276,7 +299,9 @@ def _pytest_counts(text):
 
 def g_polyglot_python(task, tdir, rdir):
     for t in task["test_files"]:
-        _force_write(os.path.join(rdir, t),
+        dst = os.path.join(rdir, t)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        _force_write(dst,
                      open(os.path.join(tdir, "hidden", t), encoding="utf-8", errors="replace").read())
     moved = _neutralize(rdir, tdir, PY_CONF)
     rc, out, err = _run([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", *task["test_files"]],
@@ -352,6 +377,11 @@ def g_polyglot_javascript(task, tdir, rdir):
         total, passed, failed = j.get("numTotalTests"), j.get("numPassedTests"), j.get("numFailedTests")
     except Exception:
         pass
+    finally:
+        try:
+            os.unlink(rep)
+        except OSError:
+            pass
     ok = (rc == 0 and isinstance(total, int) and total > 0
           and isinstance(passed, int) and passed > 0 and failed == 0)
     return result(ok, tail=(out + err)[-400:], neutralized=moved,
@@ -404,10 +434,17 @@ def _recalc(path, ext):
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if not soffice:
         return None
-    tmp = tempfile.mkdtemp()
-    subprocess.run([soffice, "--headless", "--calc", "--convert-to", ext, "--outdir", tmp, path], capture_output=True, timeout=180)
-    p = os.path.join(tmp, os.path.basename(path))
-    return openpyxl.load_workbook(p, data_only=True) if os.path.exists(p) else None
+    tmp = tempfile.mkdtemp(prefix="dshb_calc_")
+    try:
+        subprocess.run([soffice, "--headless", "--calc", "--convert-to", ext, "--outdir", tmp, path], capture_output=True, timeout=180)
+        p = os.path.join(tmp, os.path.basename(path))
+        if not os.path.exists(p):
+            return None
+        with open(p, "rb") as f:
+            buf = io.BytesIO(f.read())
+        return openpyxl.load_workbook(buf, data_only=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def g_ssb_cells(task, tdir, rdir):
@@ -418,8 +455,12 @@ def g_ssb_cells(task, tdir, rdir):
         return result(False, reason="no output file")
     wg = openpyxl.load_workbook(os.path.join(tdir, "hidden", f"golden.{ext}"), data_only=True)
     wo = openpyxl.load_workbook(out, data_only=True)
-    if _formula_without_cache(out, wo):  # 审计修正：公式没缓存值时，若装了 LibreOffice 就先重算再判
-        wo = _recalc(out, ext) or wo
+    uncomputed = _formula_without_cache(out, wo)
+    if uncomputed:  # 审计修正：公式没缓存值时，若装了 LibreOffice 就先重算再判
+        recalced = _recalc(out, ext)
+        if recalced is not None:
+            wo = recalced
+            uncomputed = False
     bad, total = [], 0
     for sh, rng in _ranges(task["answer_position"], task.get("answer_sheet") or wg.sheetnames[0]):
         if sh not in wo.sheetnames:
@@ -435,8 +476,9 @@ def g_ssb_cells(task, tdir, rdir):
     g_n = sum(1 for sh in wg.sheetnames for row in wg[sh].iter_rows() for c in row if _norm(c.value) != "")
     o_n = sum(1 for sh in wo.sheetnames for row in wo[sh].iter_rows() for c in row if _norm(c.value) != "")
     if g_n and o_n < g_n * 0.5:
-        return result(False, reason=f"整表内容被清空（非空格 {o_n} / 应有 {g_n}）", cells=total, mismatches=bad[:5])
-    return result(not bad, 1 - len(bad) / max(total, 1), mismatches=bad[:5], cells=total)
+        return result(False, reason=f"整表内容被清空（非空格 {o_n} / 应有 {g_n}）", cells=total, mismatches=bad[:5], uncomputed_formula=uncomputed)
+    extra = {"uncomputed_formula": True} if (bad and uncomputed) else {}
+    return result(not bad, 1 - len(bad) / max(total, 1), mismatches=bad[:5], cells=total, **extra)
 
 # ------------------------------------------------------------ 自建办公
 
@@ -470,7 +512,10 @@ def g_organize(task, tdir, rdir):
         for f in fs:
             got[os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/")] = read(os.path.join(dp, f))
     hit = sum(got.get(k) == v for k, v in e["files"].items())
-    return result(got == e["files"], hit / len(e["files"]), missing=[k for k in e["files"] if k not in got][:5])
+    missing = [k for k in e["files"] if k not in got][:5]
+    extra = [k for k in got if k not in e["files"]][:5]
+    wrong = [k for k in e["files"] if k in got and got[k] != e["files"][k]][:5]
+    return result(got == e["files"], hit / len(e["files"]), missing=missing, extra=extra, wrong_content=wrong)
 
 
 def g_minutes(task, tdir, rdir):
@@ -494,7 +539,9 @@ def g_config(task, tdir, rdir):
     got = {s: {k: v.strip().lower() if k == "debug" else v.strip() for k, v in cp[s].items()} for s in cp.sections()}
     keys = [(s, k) for s in e["ini"] for k in e["ini"][s]]
     hit = sum(got.get(s, {}).get(k) == e["ini"][s][k] for s, k in keys) / len(keys)
-    return result(got == e["ini"], hit)
+    diffs = [(s, k, got.get(s, {}).get(k), e["ini"][s][k]) for s, k in keys if got.get(s, {}).get(k) != e["ini"][s][k]]
+    extra_keys = [(s, k) for s in got for k in got[s] if k not in e["ini"].get(s, {})]
+    return result(got == e["ini"], hit, diffs=diffs[:5], extra=extra_keys[:5])
 
 
 def g_budget(task, tdir, rdir):
@@ -532,6 +579,25 @@ def g_json_eq(task, tdir, rdir):
     return result(hit == 1, hit, got=got)
 
 
+def g_json_strict(task, tdir, rdir):
+    """严格 JSON 等价判分：拒绝多余顶层键并区分 bool 与 int（用于新批次套件）。"""
+    e = _exp(tdir)
+    try:
+        got = json.loads(read(os.path.join(rdir, e["file"])))
+    except Exception as ex:
+        return result(False, reason=str(ex)[:100])
+    if not isinstance(got, dict):
+        return result(False, reason="top-level JSON is not an object")
+    exp = e["json"]
+    keys = list(exp)
+    hit = sum(_json_eq(got.get(k), exp[k]) for k in keys if k in got) / max(len(keys), 1)
+    missing = [k for k in keys if k not in got]
+    extra = [k for k in got if k not in exp]
+    wrong = [k for k in keys if k in got and not _json_eq(got[k], exp[k])]
+    ok = not missing and not extra and not wrong
+    return result(ok, hit if not ok else 1.0, missing=missing[:5], extra=extra[:5], wrong=wrong[:5])
+
+
 def g_units(task, tdir, rdir):
     e = _exp(tdir); rows = _csv(os.path.join(rdir, e["file"]))
     if not rows:
@@ -542,7 +608,8 @@ def g_units(task, tdir, rdir):
             good += got[0].strip() == want[0] and abs(float(got[1]) - want[1]) <= 0.0011 and abs(float(got[2]) - want[2]) <= 0.011
         except Exception:
             pass
-    return result(ok_hdr and good == len(e["units"]) == len(rows) - 1, good / len(e["units"]))
+    return result(ok_hdr and good == len(e["units"]) == len(rows) - 1, good / len(e["units"]),
+                  header_ok=ok_hdr, n_exp=len(e["units"]), n_got=len(rows) - 1)
 
 
 def g_lines(task, tdir, rdir):
@@ -580,11 +647,12 @@ def g_chain(task, tdir, rdir):
 
 
 GRADERS = {"mcq": g_mcq, "exact_int": g_exact_int, "lcb_stdio": g_lcb_stdio, "lcb_functional": g_lcb_functional,
-           "polyglot_python": g_polyglot_python, "polyglot_javascript": g_polyglot_javascript, "ssb_cells": g_ssb_cells,
+           "polyglot_python": g_polyglot_python, "polyglot_javascript": g_polyglot_javascript,
+           "repo_python": g_polyglot_python, "ssb_cells": g_ssb_cells,
            "self_o_region": g_csv_rows, "self_o_invoices": g_csv_rows, "self_o_dedupe": g_csv_rows,
            "self_o_organize": g_organize, "self_o_minutes": g_minutes, "self_o_config": g_config,
-           "self_o_budget": g_budget, "self_o_logs": g_json_eq, "self_o_units": g_units,
-           "self_o_calendar": g_lines, "self_chain": g_chain}
+           "self_o_budget": g_budget, "self_o_logs": g_json_eq, "self_json_strict": g_json_strict,
+           "self_o_units": g_units, "self_o_calendar": g_lines, "self_chain": g_chain}
 
 
 def grade(tdir, rdir):

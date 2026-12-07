@@ -1,0 +1,3 @@
+﻿order_id,channel,currency,kind,amount,rev,updated_at,status
+000075,ch_a,CNY,CAPTURE,184.00,3,2026-10-14T13:00:00Z,POSTED
+000389,ch_a,USD,CAPTURE,468.30,3,2026-10-14T13:00:00Z,POSTED

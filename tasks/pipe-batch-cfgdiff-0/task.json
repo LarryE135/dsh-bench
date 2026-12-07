@@ -1,0 +1,13 @@
+{
+ "task_id": "pipe-batch-cfgdiff-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "日常办公",
+ "source": "自建批量文件管线任务",
+ "source_id": "pipe/cfgdiff#0",
+ "stratum": "cfgdiff",
+ "grader": "self_o_region",
+ "prompt": "当前目录有 `snap_a/`（旧快照）与 `snap_b/`（新快照）两棵配置树，各自包含 70 个 `<环境>/<服务>.json` 配置文件。\n两棵树的缩进、换行符（LF/CRLF）和 JSON 键顺序不同，这些格式差异不算变更。\n请做语义级键对比，找出所有顶层键的新增（`ADDED`）、删除（`REMOVED`）与值变化（`CHANGED`），写入 `drift_report.csv`，表头为 `path,key,kind,old_val,new_val`：\n- `path` 为相对路径（如 `dev/svc_01.json`）；\n- `ADDED` 时 `old_val` 留空，`REMOVED` 时 `new_val` 留空；\n- 按 `(path, key)` 字典序升序排列。",
+ "timeout_s": 1200
+}

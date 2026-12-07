@@ -22,6 +22,12 @@
 """
 import argparse, json, os, re, subprocess, sys
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
@@ -84,16 +90,17 @@ def parse_entry(lines):
         return {"__parse_error__": str(ex)[:120]}
 
 
-def eff_disabled(v):
-    """预设里没写 disabled = 挂载（False）；写了 !!js 就按 win32 求值。"""
+def eff_disabled(v, is_win=None):
+    """预设里没写 disabled = 挂载（False）；写了 !!js 就按当前宿主平台（win32 与否）求值。"""
     if isinstance(v, bool):
         return v
     if isinstance(v, str) and v.startswith("JS:"):
+        win = (os.name == "nt") if is_win is None else bool(is_win)
         expr = v[3:].strip()
         if expr == "process.platform === 'win32'":
-            return True
+            return win
         if expr == "process.platform !== 'win32'":
-            return False
+            return not win
     return False
 
 
@@ -119,7 +126,8 @@ def presets_dump(cfg, path):
     """现网 profile 的 dump（含全部预设定义），带缓存。"""
     if os.path.exists(path) and os.path.getsize(path) > 1000:
         return open(path, encoding="utf-8").read()
-    cmd = list(cfg.get("dsh_command") or ["dsh"]) + ["--profile", "web", "--dump-config"]
+    import run_bench
+    cmd = run_bench.resolve_dsh(cfg) + ["--profile", "web", "--dump-config"]
     env = dict(os.environ, **(cfg.get("env") or {}))
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     if p.returncode != 0 or len(p.stdout or "") < 1000:
@@ -229,8 +237,9 @@ def main():
     # 空/被截断的 dump 一律拒绝判定（P0-1）：必须在读预设之前拦，否则「预设来源也拿不到」时
     # 会先抛「找不到预设」，把「配置根本没合成出来」这个更要紧的事实盖掉（演练实测）。
     dump_text = open(a.dump, encoding="utf-8").read() if os.path.exists(a.dump) else ""
-    if not dump_text.strip() or not split_rows(dump_text):
-        print("dump 是空的或解析不出任何行：拒绝判定保真，先确认 --dump-config 真的跑通了")
+    parsed_rows = split_rows(dump_text)
+    if not dump_text.strip() or len(parsed_rows) < 5:
+        print(f"dump 只有 {len(parsed_rows)} 行（<5）：拒绝判定保真，先确认 --dump-config 真的跑通了")
         return 2
     cfg = json.load(open(a.config, encoding="utf-8")) if os.path.exists(a.config) else {}
     text = presets_dump(cfg, a.presets_dump) if not a.preset_file else ""

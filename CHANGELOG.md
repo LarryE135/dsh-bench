@@ -1,5 +1,31 @@
 # 变更记录
 
+## 1.2.0 — 面向 DSH 插件的分级套件、簇级统计、耗时归因与自动化工具链
+
+### 新增能力
+
+- **分级套件系统（`suites/` + `--suite`）**：新增 `bench/suites.py` 与 5 套预置分级套件（`./run.sh suites` 查看）：
+  - `v1-core`（104 题 / 87 独立簇）：与 v1.1 历史数据严格可比；
+  - `quick`（24 题 / 24 独立簇，覆盖全部 10 个能力轴）：插件 PR 迭代 15–25 分钟快速拿回归信号；
+  - `plugin-stress`（10 题 / 10 独立簇，100% CC0 零污染）：面向 DSH 插件盲区的新建压测套；
+  - `permissive`（91 题）：剔除仅限研究的 LCB 题，100% 商业友好；
+  - `full`（114 题 / 97 独立簇）：`v1-core` + `plugin-stress` 全量主测。
+- **10 道零污染 DSH 插件专项压测题（`batch=plugin_v1`，CC0）**：由 `tools/gen_plugin_suite.py` 生成、`tools/audit_plugin_exec.py` 独立验证：
+  - 6 道多文件微型工程修 Bug（`code-repo-*`，`repo_python` 判分，每题 18–24 文件 + smoke 测试 + 隐藏 pytest 验收测试），重点检验 `glob`/`grep` 并发、工具输出裁切与多文件编辑一致性；
+  - 4 道高频嵌套文件管线（`pipe-batch-*`，每题 60–150 文件，混含 UTF-8 BOM / CRLF / 损坏行 / 前导零 ID），重点检验 `fl_bash` / `pwsh` / `run_code` 本地工具耗时与编码鲁棒性。
+- **簇级 Bootstrap + 插件级诊断归因 + 分歧题清单**：
+  - `analyze.py` 在配对表中同时输出**题级 CI**与**簇级 CI**（解决原审计 P1-15 同模板伪独立问题），题级通过但簇级未过时显式标红警示；
+  - 新增「插件诊断与耗时归因」表：轮次与工具调用 P50/P90、工具/轮密度、首轮静态输入 token、峰值上下文 token、疑似压缩次数与正确率、以及 **`local_s = wall_s - api_s` 本地工具耗时拆分**；
+  - `report` 自动导出 `disagreements.md`，逐题列出两臂分歧样本、轮次、峰值上下文与失败原因。
+- **基线快照（`bench/snapshot.py` + `snapshot` / `--baseline`）**：支持将已验证的 `std`/`ptc` 基线冻结为轻量 JSON（带模型、DSH 版本与 `suite_sha256` 校验），后续迭代新插件臂可直接与快照对比，节省一半评测费用。
+- **预设自动转覆盖层（`tools/preset_to_overlay.py`）与场景模板（`configs/`）**：一键把 DSH 插件的 `presets/<id>.patch.yml` 翻译成与 `preset_fidelity.py` 一致的 headless overlay + 金丝雀 `expect` 片段；支持全局 `--config <path>`。
+- **Docker 判分隔离（`grade --docker`）**：在 `--network none` 一次性容器内隔离运行不可信代码的判分，阻止被测代码在判分期读宿主机或 `_answers.bin`。
+
+### 仓库整理与回归修复
+
+- 目录解耦：将 10 个题库构建、元数据脱敏、独立审计与打包脚本迁至 `tools/`；`bench/mock/` 仅保留离线演练；新增 `tests/test_core.py` 单元测试与 `CONTRIBUTING.md`；CI 增加 Windows 原生编码兼容、`encoding_check`、`audit_*_exec` 与离线全流程演练门禁。
+- 修复实测挖出的回归 Bug：`grade.read()` 恢复 `decode_text()`（修复 GBK / UTF-16 14/26 失败回归）并拒绝软链；`bench.py canary()` 的 `mustNot` 补回 `row_block`；`stage1 --only` 校验缩进修复；`answers._xor()` 分块提速百倍；`scorecard.py` 补齐 `--platform`/`--batch`/`--suite`/`--baseline` 并与 `analyze.py` 统一费用比口径；统一全部脚本 Windows 默认 GBK 控制台兼容。
+
 ## 1.1.0 — 受限题目改成「只披露题号，不发布题面」
 
 - **C-Eval 的 8 道题面移出仓库**：C-Eval 是 CC BY-NC-SA 4.0（非商用 + 相同方式共享），继续随包发布等于把

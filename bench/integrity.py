@@ -18,6 +18,12 @@ import json
 import os
 import sys
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 
 def broken_lines(path):
     """返回 (保留的行, 坏行字节)。坏行 = 不是合法 JSON 的行。"""

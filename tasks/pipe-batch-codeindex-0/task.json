@@ -1,0 +1,13 @@
+{
+ "task_id": "pipe-batch-codeindex-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "日常办公",
+ "source": "自建批量文件管线任务",
+ "source_id": "pipe/codeindex#0",
+ "stratum": "codeindex",
+ "grader": "self_json_strict",
+ "prompt": "当前目录包含 `src/`（100 个 `.py` 和 30 个 `.js` 源码文件）以及 `docs/`（15 个文档，需忽略）。\n请只扫描 `src/` 下的 `.py` 与 `.js` 文件，生成严格结构的 `code_audit.json`（不要包含多余顶层键）：\n- `total_p1` / `total_p2`：注释行中的 `TODO(<owner>, P1)` / `TODO(<owner>, P2)` 总数（仅统计以 `#` 或 `//` 开头的真实注释，忽略字符串字面量与 `docs/`）；\n- `by_owner`：对象 `{owner: {\"P1\": n1, \"P2\": n2}}`，包含所有出现过的 owner；\n- `top5_modules`：`src/**/*.py` 中被 `from pkg.<mod> import ...` 或 `import pkg.<mod>` 引用次数最多的前 5 个内部模块名列表（按次数降序，同次数按模块名字典序升序）。",
+ "timeout_s": 1200
+}

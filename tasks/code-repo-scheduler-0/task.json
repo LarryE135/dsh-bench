@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-scheduler-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "编程",
+ "source": "自建多文件微型工程修 Bug",
+ "source_id": "repo/scheduler#0",
+ "stratum": "scheduler",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_sched.py"
+ ],
+ "prompt": "当前目录是一个 DAG 任务调度器 `sched/`，规格在 `docs/spec.md`，基础测试在 `tests/test_smoke.py`。\n请修复以下三个缺陷：\n1. 3 节点及以上的间接依赖环或自环未被 `validate_dag` 检出；\n2. `max_retries=k` 实际执行次数少了一次，且遇到 `FatalTaskError` 仍在重试；\n3. 任务失败后工作池槽位未释放，导致后续独立任务耗尽并发槽，且下游依赖任务停留在 `PENDING` 而不是 `CANCELLED`。",
+ "timeout_s": 1800
+}

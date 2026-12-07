@@ -23,17 +23,17 @@ manifest/manifest.csv（source / source_id / license 三列）。
    https://github.com/TIGER-Lab/MMLU-Pro
    MIT License
 
-5. C-Eval Hard 子集（8 题，know-ceval-*）
+5. C-Eval Hard 子集（8 题，know-ceval-*，**不随仓库发布**，仅在 manifest/upstream.json 披露题号与内容哈希）
    https://github.com/hkust-nlp/ceval
-   CC BY-NC-SA 4.0 —— **非商用**；再分发需保留同一许可与署名。
+   CC BY-NC-SA 4.0 —— **非商用**；本地抓回使用须遵守署名、非商用与相同方式共享条款，请勿再分发。
 
 6. LongBench v2（17 题，long-lb2-*）
    zai-org/LongBench-v2, length=short
    https://github.com/THUDM/LongBench
    Apache-2.0
 
-7. 自建题（54 题）
-   office-self-*（20）、long-chain-*（16）、long-needle-*（18）：本仓库作者自行构造，无外部数据来源，
+7. 自建题（64 题）
+   office-self-*（20）、long-chain-*（16）、long-needle-*（18）、code-repo-*（6）、pipe-batch-*（4）：本仓库作者自行构造，无外部数据来源，
    随本仓库以 CC0 提供（见 LICENSE 的范围说明）。
 
 8. 可选门控数据集：GPQA Diamond（**未包含**在本包内）

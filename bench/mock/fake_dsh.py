@@ -12,6 +12,12 @@
 """
 import hashlib, json, os, random, re, sys, urllib.request
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -120,6 +126,11 @@ def call_model(url, prompt):
     return usage
 
 
+def is_ptc_arm(o):
+    blob = "\n".join(open(p, encoding="utf-8").read() for p in o["patches"] if os.path.exists(p))
+    return "tool-executor-ptc" in blob and "disabled: false" in blob
+
+
 def main():
     a = args_of(sys.argv[1:])
     if a.get("version"):
@@ -141,6 +152,7 @@ def main():
             u = call_model(url, prompt)
         except Exception as ex:
             print(json.dumps({"type": "error", "error": repr(ex)[:200]})); return 1
+        ev.append({"type": "tool_use", "toolName": "run_code" if is_ptc_arm(a) else "read"})
         ev.append({"type": "status", "ts": 1})
         ev.append({"type": "final", "usage": {"inputTokens": u.get("input_tokens", 0),
                                               "cacheReadTokens": u.get("cache_read_input_tokens", 0),

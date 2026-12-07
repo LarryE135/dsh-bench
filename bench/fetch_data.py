@@ -17,6 +17,12 @@ C-Eval 是 CC BY-NC-SA 4.0（再分发要同协议、还不能商用），LCB �
 """
 import argparse, hashlib, json, os, sys, urllib.parse, urllib.request
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPSTREAM = os.path.join(ROOT, "manifest", "upstream.json")
 ROWS_API = "https://datasets-server.huggingface.co/rows"
@@ -62,6 +68,9 @@ def _task_json_hash(tid, meta):
 
 
 def fetch_ceval(pv, tasks, check=False):
+    tools_dir = os.path.join(ROOT, "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
     import build_public as B
 
     by_subj = {}

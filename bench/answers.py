@@ -10,6 +10,12 @@
 """
 import contextlib, io, json, os, shutil, sys, tempfile, zipfile
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 # 答案包默认随仓库发布（和 SWE-bench 把 test_patch 一起发是同一套逻辑：被测 agent 在 docker 隔离下
 # 看不到这个包）。要让答案离开代码树：DSHB_ANSWERS 指向外部副本；要换混淆键：DSHB_KEY（换键后需重打包）。
 KEY = (os.environ.get("DSHB_KEY") or "DSH-Bench-v1|20261103|not-a-secret").encode()
@@ -17,8 +23,24 @@ PACK = "_answers.bin"
 
 
 def _xor(b):
-    k = KEY; n = len(k)
-    return bytes(x ^ k[i % n] for i, x in enumerate(b))
+    if not b:
+        return b""
+    k = KEY
+    n = len(k)
+    # 按块用 C 层大整数异或：与逐字节异或逐位一致，但 22 MB 答案包从 ~2.5s 降到 ~15ms
+    chunk = n * 65536
+    out = bytearray(len(b))
+    full_key = k * 65536
+    full_int = int.from_bytes(full_key, "big")
+    for off in range(0, len(b), chunk):
+        part = b[off:off + chunk]
+        if len(part) == chunk:
+            ki = full_int
+        else:
+            q, r = divmod(len(part), n)
+            ki = int.from_bytes(k * q + k[:r], "big")
+        out[off:off + len(part)] = (int.from_bytes(part, "big") ^ ki).to_bytes(len(part), "big")
+    return bytes(out)
 
 
 _CACHE = {}

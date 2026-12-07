@@ -4,13 +4,23 @@
 用法：python selftest.py <tasks_dir>
 """
 import csv, io, json, os, shutil, sys, tempfile
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 import answers, grade
 
 
 def oracle(task, tdir, rdir):
     g = task["grader"]; hid = os.path.join(tdir, "hidden")
     if g in ("mcq", "exact_int"):
-        open(os.path.join(rdir, "ANSWER.txt"), "w").write(str(json.load(open(os.path.join(hid, "answer.json")))["answer"]))
+        open(os.path.join(rdir, "ANSWER.txt"), "w", encoding="utf-8").write(str(json.load(open(os.path.join(hid, "answer.json"), encoding="utf-8"))["answer"]))
         return True
     if not g.startswith("self_"):
         return False
@@ -36,8 +46,8 @@ def oracle(task, tdir, rdir):
             r = [round(tot.get((c, m), 0), 2) for m in range(1, 7)]; ws.append([c] + r + [round(sum(r), 2)])
         r = [round(sum(tot.get((c, m), 0) for c in e["cats"]), 2) for m in range(1, 7)]; ws.append(["合计"] + r + [round(sum(r), 2)])
         wb.save(os.path.join(rdir, e["file"]))
-    elif g == "self_o_logs":
-        W(e["file"], json.dumps(e["json"]))
+    elif g in ("self_o_logs", "self_json_strict"):
+        W(e["file"], json.dumps(e["json"], ensure_ascii=False))
     elif g == "self_o_units":
         W(e["file"], C([["sku", "weight_kg", "price_per_kg"]] + [[s, f"{k:.3f}", f"{p:.2f}"] for s, k, p in e["units"]]))
     elif g == "self_o_calendar":

@@ -1,0 +1,110 @@
+{
+  "_说明": "本机 WB Proxy + Windows DSH 桌面端模板。用法：./run.sh --config configs/wb-proxy-desktop.example.json doctor（或复制覆盖 config.json）。",
+  "base_arm": "std",
+  "model": "deepseek-v4.1-flash",
+  "llm_provider": "wb",
+  "_llm_provider说明": "wb = llm-pi-ai（OpenAI 兼容，本机 WB Proxy，配合 upstream=http://127.0.0.1:8788 与 WB_PROXY_API_KEY）",
+  "model_version_expected": "DeepSeek-V4.1-Flash-1017",
+  "dsh_version_pin": "0.2.2-rc.1",
+  "dsh_command": null,
+  "_dsh_command说明": "null = 自动找 dsh；桌面端内置 CLI 可手写 [\"C:/.../DeepSeek Harness.exe\", \"C:/.../resources/app.asar/dist/bin/dsh.js\"] 并配合 env.ELECTRON_RUN_AS_NODE=1",
+  "permission_mode": "danger-full-access",
+  "isolation": "env",
+  "work_root": null,
+  "state_root": null,
+  "dsh_home": null,
+  "block_network_env": true,
+  "upstream": "http://127.0.0.1:8788",
+  "common_patches": [
+    "overlays/common.patch.yml"
+  ],
+  "arms": {
+    "std": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/standard.patch.yml"
+      ],
+      "proxy_port": 8701,
+      "preset": "standard",
+      "expect": {
+        "rules": 0,
+        "ptc": false,
+        "mustHave": {
+          "tool-subagent": "modelSelection: true"
+        },
+        "mustNot": {
+          "compaction-basic": "thresholdRatio"
+        },
+        "toolsAny": ["read", "glob", "grep", "pwsh", "bash", "write", "edit"],
+        "toolsNone": ["run_code"]
+      },
+      "enabled": true
+    },
+    "ptc": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/native-ptc.patch.yml"
+      ],
+      "proxy_port": 8702,
+      "preset": "ptc",
+      "expect": {
+        "rules": 0,
+        "ptc": true,
+        "mustHave": {
+          "tool-subagent": "modelSelection: true",
+          "tool-workflow": "disabled: true"
+        },
+        "mustNot": {
+          "compaction-basic": "thresholdRatio"
+        },
+        "toolsAny": ["run_code"],
+        "toolsNone": ["read"]
+      },
+      "enabled": true
+    }
+  },
+  "smoke_tasks": [
+    "know-mmlupro-8263",
+    "long-needle-single-S-0"
+  ],
+  "pre_repeats": 2,
+  "stages": {
+    "stage1": {
+      "arms": ["std", "ptc"],
+      "rep_from": 0,
+      "rep_to": 5,
+      "slots_per_arm": 2
+    },
+    "stage2": {
+      "arms": ["std", "ptc"],
+      "rep_from": 5,
+      "rep_to": 8,
+      "slots_per_arm": 2
+    }
+  },
+  "margin": 5,
+  "seed": 20261103,
+  "stagger_arms": 3,
+  "grading": "after",
+  "keep_workdirs": "move",
+  "currency": "CNY",
+  "pricing_cny_per_mtok": {
+    "cache_hit": 0.04,
+    "cache_miss": 2,
+    "output": 8,
+    "off_peak_factor": 0.5
+  },
+  "platform_label": null,
+  "env": {
+    "ELECTRON_RUN_AS_NODE": "1"
+  },
+  "provider_retry": 3,
+  "provider_health_probes": 3,
+  "provider_probe_s": 30,
+  "provider_fail_threshold": 3,
+  "adaptive_slots": true,
+  "max_parallel": 6,
+  "slot_shards": 2
+}

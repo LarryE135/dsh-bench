@@ -2,13 +2,13 @@ name: ci
 
 on:
   push:
-    branches: [main, master]  # 默认分支是 master，只写 main 会永不触发
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
 jobs:
   package:
-    name: 题目包自检
+    name: 题目包与单元测试
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -21,14 +21,50 @@ jobs:
           python-version: '${{ matrix.python }}'
       - name: 安装依赖
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: 脚本语法检查
+        run: python -m py_compile bench/*.py bench/mock/*.py tools/*.py tests/*.py
       - name: manifest / tasks / 答案桶一致性
         run: python bench/check_tasks.py
+      - name: 打包与题面渲染自检
+        run: python tools/check_package.py
       - name: 泄漏自检（题号、答案不该出现在 workspace）
         run: python bench/leakcheck.py
-      - name: 脚本语法与题单入口
+      - name: 编码鲁棒性（GBK / UTF-16）与自建题独立执行审计
         run: |
-          python -m py_compile bench/*.py
-          python bench/bench.py manifest | head -5
+          python tools/encoding_check.py
+          python tools/audit_chain_exec.py
+          python tools/audit_office_exec.py
+          python tools/audit_plugin_exec.py
+      - name: 核心回归单元测试
+        run: pytest -q tests/
+
+  windows-compat:
+    name: Windows 兼容性（编码 / 路径 / 回归）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安装依赖
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: 默认编码下运行自检与回归测试（不依赖 PYTHONUTF8）
+        run: |
+          python bench/check_tasks.py
+          python tools/encoding_check.py
+          pytest -q tests/
+
+  rehearse:
+    name: 离线全流程演练
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: mock 端到端演练（doctor → report → regrade）
+        run: python bench/mock/rehearse.py --tasks 10
 
   selftest:
     name: 判分器回归
@@ -62,4 +98,5 @@ jobs:
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: 全量自检（不跳过 JS）
         run: python bench/selftest.py tasks
+
 

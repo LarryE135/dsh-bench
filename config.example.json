@@ -1,10 +1,12 @@
 {
-  "_说明": "bench.py 第一次运行时会把本文件复制成 config.json。默认两臂（std / ptc），每臂 3 遍、2 个并行槽。",
-  "model": "deepseek-v4.1-flash",
-  "llm_provider": "wb",
-  "_llm_provider说明": "deepseek = llm-deepseek（Anthropic 协议，官方 api.deepseek.com/anthropic）；wb = llm-pi-ai（OpenAI 兼容，本机 WB Proxy，配合 upstream=http://127.0.0.1:8788、model/version 用网关的模型名）",
-  "model_version_expected": "DeepSeek-V4.1-Flash-1017",
-  "dsh_version_pin": "0.2.2-rc.1",
+  "_说明": "bench.py 第一次运行时会把本文件复制成 config.json。默认走 DeepSeek 官方 Anthropic 接口（解压即用），两臂（std / ptc），每臂 5 遍、2 个并行槽。其它场景模板见 configs/。",
+  "base_arm": "std",
+  "model": "deepseek-flash",
+  "llm_provider": "deepseek",
+  "_llm_provider说明": "deepseek = llm-deepseek（Anthropic 协议，官方 https://api.deepseek.com，需设置 DEEPSEEK_API_KEY）；wb = llm-pi-ai（OpenAI 兼容本地网关，完整模板见 configs/wb-proxy-desktop.example.json）",
+  "model_version_expected": null,
+  "dsh_version_pin": null,
+  "_dsh_version_pin说明": "null = 不锁定（解压即用）；正式出对外结论前建议填入当前 dsh --version 版本号以防跨版本漂移",
   "dsh_command": null,
   "_dsh_command说明": "null = 自动找 dsh（Windows 上自动改用 node 直接调入口 JS，避免 .cmd 截断多行题面）。找不到时手写，例如 [\"node\", \"C:/.../dsh/bin/dsh.js\"]",
   "permission_mode": "danger-full-access",
@@ -18,7 +20,7 @@
   "dsh_home": null,
   "_dsh_home说明": "null = ~/.local/share/wh。评测专用的 DSH_HOME：不碰你平时的 DSH 会话、技能和设置；setup 会把你的 API Key 文件复制过来",
   "block_network_env": true,
-  "upstream": "http://127.0.0.1:8788",
+  "upstream": "https://api.deepseek.com",
   "common_patches": [
     "overlays/common.patch.yml"
   ],
@@ -100,7 +102,7 @@
       "rep_from": 0,
       "rep_to": 5,
       "slots_per_arm": 2,
-      "_说明": "两臂各 3 遍（2 × 110 题 × 3 = 660 次）。想更快可把 slots_per_arm 提到 3。",
+      "_说明": "两臂各 5 遍（2 × 104 题 × 5 = 1040 次）。想更快可把 slots_per_arm 提到 3。",
       "_rep_to说明": "5 遍不是拍脑袋：bench/sample_size.py --sims 400 实测 margin=5 时 r=3 的把握只有 0.38，r=5 才到 0.57；r=3 会让「未能证明非劣效」几乎不含信息（真实 Δ=0 也有 62% 概率报这句）。赶时间可以用 --only 只补某几题。"
     },
     "stage2": {
@@ -108,10 +110,10 @@
         "std",
         "ptc"
       ],
-      "rep_from": 3,
-      "rep_to": 6,
+      "rep_from": 5,
+      "rep_to": 8,
       "slots_per_arm": 2,
-      "_说明": "补到 6 遍；仍不收敛就把 rep_to 改成 10 再跑同一条命令（断点续跑只补缺的）。"
+      "_说明": "在 stage1 的 5 遍基础上补到 8 遍；仍不收敛就把 rep_to 改成 10 再跑同一条命令（断点续跑只补缺的）。"
     }
   },
   "margin": 5,
@@ -132,12 +134,10 @@
     "output": 8,
     "off_peak_factor": 0.5
   },
-  "_上游说明": "默认走 WB Proxy（本机 127.0.0.1:8788）。若要改走官方渠道：llm_provider=deepseek、model=deepseek-flash、upstream=https://api.deepseek.com，并配置 DEEPSEEK_API_KEY。",
+  "_上游说明": "默认走 DeepSeek 官方 Anthropic 接口（https://api.deepseek.com，需 DEEPSEEK_API_KEY）。若要走本机 WB Proxy 或桌面客户端 Electron，请用 configs/wb-proxy-desktop.example.json；三臂插件对照见 configs/plugin-ab.example.json。",
   "platform_label": null,
-  "env": {
-    "ELECTRON_RUN_AS_NODE": "1"
-  },
-  "_env说明": "本机 DSH 是桌面客户端的 asar 内置 CLI：必须用 Electron 二进制以 node 身份运行（对应 dsh.cmd 里的 ELECTRON_RUN_AS_NODE=1），否则会拉起 GUI。",
+  "env": {},
+  "_env说明": "附加给 DSH 子进程的环境变量。若使用 Windows 桌面客户端内置 CLI，可设为 {\"ELECTRON_RUN_AS_NODE\": \"1\"}。",
   "_calibration": "v1.9.1 校准：并发上限、供应商熔断、记账代理、配对统计口径（见 docs/流程-校准.md）。",
   "provider_retry": 3,
   "provider_health_probes": 3,
@@ -145,6 +145,6 @@
   "provider_fail_threshold": 3,
   "adaptive_slots": true,
   "max_parallel": 6,
-  "_provider说明": "v1.9.2（2026-11-07 事故后新增）：max_parallel=全局并发上限（四个槽同时跑；另有 9 个槽线程排队，保证每臂 3 遍各占一个文件）；provider_retry=遇到供应商 503/429 时的运行内重试次数（30/90/180 秒退避、每次换干净工作目录）；provider_probe_s=熔断探测间隔；provider_fail_threshold=连续几次探测失败就暂停所有槽；provider_health_probes=开跑前要连续几次探测通过；adaptive_slots=最近 10 分钟供应商错误率>20% 时自动把并发减半。",
+  "_provider说明": "max_parallel=全局并发上限；provider_retry=遇到供应商 503/429 时的运行内重试次数（30/90/180 秒退避、每次换干净工作目录）；provider_probe_s=熔断探测间隔；provider_fail_threshold=连续几次探测失败就暂停所有槽；provider_health_probes=开跑前要连续几次探测通过；adaptive_slots=最近 10 分钟供应商错误率>20% 时自动把并发减半。",
   "slot_shards": 2
 }

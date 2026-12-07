@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-cache-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "编程",
+ "source": "自建多文件微型工程修 Bug",
+ "source_id": "repo/cache#0",
+ "stratum": "cache",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_cache.py"
+ ],
+ "prompt": "当前目录是一个带 TTL 与命名空间失效的 LRU 缓存服务 `kvcache/`，规格在 `docs/spec.md`，基础测试在 `tests/test_smoke.py`。\n请修复以下三个问题：\n1. `get()` 命中后没有刷新 LRU 顺序，高频读取的键仍会被提前淘汰；\n2. 已过期的键占据容量，在写入新键时误把未过期热键挤掉，且恰好到达过期时刻时未判定过期；\n3. `invalidate_namespace('app')` 误删了 `app2:...`、`apple:...` 等兄弟命名空间的键。",
+ "timeout_s": 1800
+}

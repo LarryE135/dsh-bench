@@ -1,0 +1,16 @@
+{
+ "name": "plugin-stress",
+ "description": "DSH 插件专项压测（10 题，100% CC0 零污染）：6 道多文件微型工程修 Bug + 4 道高频嵌套文件管线。",
+ "task_ids": [
+  "code-repo-acl-0",
+  "code-repo-cache-0",
+  "code-repo-ledger-0",
+  "code-repo-migrate-0",
+  "code-repo-query-0",
+  "code-repo-scheduler-0",
+  "pipe-batch-cfgdiff-0",
+  "pipe-batch-codeindex-0",
+  "pipe-batch-logagg-0",
+  "pipe-batch-reconcile-0"
+ ]
+}

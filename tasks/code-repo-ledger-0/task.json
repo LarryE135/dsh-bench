@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-ledger-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "编程",
+ "source": "自建多文件微型工程修 Bug",
+ "source_id": "repo/ledger#0",
+ "stratum": "ledger",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_ledger.py"
+ ],
+ "prompt": "当前目录是一个多币种复式记账引擎 `ledger/`，规格说明在 `docs/spec.md`，基础测试在 `tests/test_smoke.py`。\n近期线上发现三类问题：\n1. 汇率在生效当日查不到，且多条历史汇率存在时未选用最近一条；金额折算出现 0.01 元的浮点舍入偏差；\n2. 跨币种分录在折算为基础币种后明明借贷平衡，却被校验器错误拒绝；\n3. 已冲销的交易仍可被再次冲销，或重复 `post_journal` 时没有拒绝已冲销的 `tx_id`。\n请阅读 `docs/spec.md` 与 `ledger/` 源码并修复上述全部问题。",
+ "timeout_s": 1800
+}

@@ -1,0 +1,70 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.2.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    name: 校验、打包并发布解压即用压缩包
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安装依赖
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: 发布前全量离线检查
+        env:
+          SKIP_JS: '1'
+        run: |
+          python -m py_compile bench/*.py bench/mock/*.py tools/*.py tests/*.py
+          python bench/check_tasks.py
+          python tools/check_package.py
+          python bench/leakcheck.py
+          python tools/encoding_check.py
+          python tools/audit_chain_exec.py
+          python tools/audit_office_exec.py
+          python tools/audit_plugin_exec.py
+          pytest -q tests/
+          python bench/selftest.py tasks
+      - name: 打包解压即用压缩包并复验
+        id: pack
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          OUT="dist/dsh-bench-${TAG}.zip"
+          python tools/pack_package.py --out "${OUT}" --sha256
+          # 解压到干净目录实测：确认解压后无需 git 即可直接运行自检
+          TMP="$(mktemp -d)"
+          unzip -q "${OUT}" -d "${TMP}"
+          cd "${TMP}/dsh-bench-${TAG}"
+          test -x run.sh
+          python bench/check_tasks.py
+          python bench/leakcheck.py
+          python tools/check_package.py
+          pytest -q tests/
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "zip=${OUT}" >> "${GITHUB_OUTPUT}"
+      - name: 发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pack.outputs.tag }}"
+          ZIP="${{ steps.pack.outputs.zip }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP}" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" "${ZIP}" dist/SHA256SUMS.txt \
+              --title "DSH-Bench ${TAG}" \
+              --generate-notes
+          fi

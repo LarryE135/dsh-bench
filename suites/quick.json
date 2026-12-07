@@ -1,0 +1,30 @@
+{
+ "name": "quick",
+ "description": "快速回归套（24 题，24 个独立簇，覆盖全部 10 个能力轴），适合插件 PR 迭代 15–25 分钟快速拿信号。",
+ "task_ids": [
+  "code-lcb-3737",
+  "code-lcb-abc389_e",
+  "code-lcb-3708",
+  "code-poly-python-bottle-song",
+  "code-poly-python-dot-dsl",
+  "code-poly-javascript-connect",
+  "code-repo-ledger-0",
+  "code-repo-scheduler-0",
+  "code-repo-acl-0",
+  "code-repo-cache-0",
+  "office-ssb-33722",
+  "office-ssb-37462",
+  "office-self-invoices-0",
+  "office-self-budget-0",
+  "pipe-batch-logagg-0",
+  "pipe-batch-cfgdiff-0",
+  "pipe-batch-reconcile-0",
+  "know-mmlupro-10359",
+  "know-mmlupro-11576",
+  "long-lb2-66ebc95f5a08c7b9b35df497",
+  "long-lb2-66ebd9895a08c7b9b35e0c7c",
+  "long-needle-chain-M-0",
+  "long-needle-aggr-L-0",
+  "long-chain-32-100"
+ ]
+}

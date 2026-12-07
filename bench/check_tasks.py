@@ -13,18 +13,27 @@
 """
 import argparse, hashlib
 import collections
-import io
 import json
 import os
 import sys
 import re
-import zipfile
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 BASE_FIELDS = ["task_id", "dimension", "source", "source_id", "license", "role", "grader", "timeout_s", "prompt"]
 REQUIRED_BY_GRADER = {
     "lcb_functional": ["func_name"],
     "polyglot_python": ["test_files"],
     "polyglot_javascript": ["test_files"],
+    "repo_python": ["test_files"],
     "ssb_cells": ["answer_sheet", "answer_position"],
 }
 
@@ -42,14 +51,12 @@ def load_csv(path):
         return list(csv.DictReader(f))
 
 
-def answer_bucket(path):
-    """_answers.bin 是异或混淆的 zip，只读列目录，不改文件。"""
-    if not os.path.exists(path):
+def answer_bucket(tasks_dir):
+    """复用 answers._load（支持 DSHB_KEY / DSHB_ANSWERS 且走快速异或），只读列目录。"""
+    import answers
+    z = answers._load(tasks_dir)
+    if z is None:
         return None
-    key = b"DSH-Bench-v1|20261103|not-a-secret"
-    raw = open(path, "rb").read()
-    plain = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))
-    z = zipfile.ZipFile(io.BytesIO(plain))
     return collections.Counter(n.split("/", 1)[0] for n in z.namelist() if "/" in n)
 
 
@@ -70,8 +77,15 @@ def main():
     csv_rows = load_csv(man_csv)
     csv_ids = [r["task_id"] for r in csv_rows]
     jsonl_ids = [json.loads(l)["task_id"] for l in open(man_jsonl, encoding="utf-8") if l.strip()]
-    dir_ids = sorted(d for d in os.listdir(tasks_dir)
-                     if os.path.isdir(os.path.join(tasks_dir, d)) and not d.startswith("_"))
+    all_dir_ids = sorted(d for d in os.listdir(tasks_dir)
+                         if os.path.isdir(os.path.join(tasks_dir, d)) and not d.startswith("_"))
+
+    up = os.path.join(root, "manifest", "upstream.json")
+    up_spec = json.load(open(up, encoding="utf-8")) if os.path.exists(up) else None
+    up_by_id = {x["task_id"]: x for x in (up_spec.get("tasks", []) if up_spec else [])}
+    local_fetched = sorted(set(up_by_id) & set(all_dir_ids))
+    # 本地按 upstream.json 抓回的受限题（.gitignore 已排除）不该破坏已发布 160 题的三方一致校验，单独验哈希
+    dir_ids = [tid for tid in all_dir_ids if tid not in up_by_id or tid in set(csv_ids)]
 
     if collections.Counter(csv_ids) != collections.Counter(jsonl_ids):
         problems.append("manifest.csv 与 manifest.jsonl 的 task_id 集合不同：仅 csv 有 %s；仅 jsonl 有 %s"
@@ -134,15 +148,15 @@ def main():
         if not os.path.isdir(os.path.join(tdir, "workspace")):
             notes.append(tid + "：没有 workspace/（纯问答题可以没有，其它题型请确认）")
 
-    bucket = answer_bucket(os.path.join(tasks_dir, "_answers.bin"))
+    bucket = answer_bucket(tasks_dir)
     if bucket is None:
         problems.append("缺 tasks/_answers.bin（判分读不到答案与隐藏测试）")
     else:
-        hidden_missing = [tid for tid in dir_ids
+        hidden_missing = [tid for tid in all_dir_ids
                           if not os.path.isdir(os.path.join(tasks_dir, tid, "hidden")) and tid not in bucket]
         if hidden_missing:
             problems.append("这些题既没有明文 hidden/、答案桶里也没有：%s" % ", ".join(sorted(hidden_missing)[:12]))
-        extra = [tid for tid in bucket if tid not in set(dir_ids)]
+        extra = [tid for tid in bucket if tid not in set(all_dir_ids)]
         if extra:
             problems.append("答案桶里有题号但 tasks/ 里没有：%s" % ", ".join(sorted(extra)[:12]))
 
@@ -181,19 +195,33 @@ def main():
     else:
         notes.append("没有 manifest/workspace_files.json（跳过清单核对）")
 
-    up = os.path.join(root, "manifest", "upstream.json")
-    if os.path.exists(up):
-        spec = json.load(open(up, encoding="utf-8"))
-        ext = [x["task_id"] for x in spec.get("tasks", [])]
-        leaked = sorted(set(ext) & set(dir_ids))
-        if leaked:
+    if up_spec is not None:
+        ext = [x["task_id"] for x in up_spec.get("tasks", [])]
+        if local_fetched:
+            for tid in local_fetched:
+                tj = os.path.join(tasks_dir, tid, "task.json")
+                want_h = up_by_id[tid].get("task_json_sha256")
+                if not os.path.isfile(tj):
+                    problems.append("%s：本地抓回目录缺 task.json" % tid)
+                elif want_h:
+                    got_h = hashlib.sha256(open(tj, "rb").read()).hexdigest()
+                    if got_h != want_h:
+                        problems.append("%s：本地抓回的 task.json 哈希与 upstream.json 不符" % tid)
             # 本地抓回来跑是允许的（.gitignore 里已按题号前缀排除），但不能被提交
-            notes.append("有 %d 道受限题已被本地抓回（%s…）：跑得动，但 .gitignore 已排除，别提交"
-                         % (len(leaked), leaked[0]))
-        miss = sorted({x.get("provider") for x in spec.get("tasks", [])} - set(spec.get("providers") or {}))
+            notes.append("有 %d 道受限题已被本地抓回（%s…）：哈希已核对，.gitignore 已排除，别提交"
+                         % (len(local_fetched), local_fetched[0]))
+        miss = sorted({x.get("provider") for x in up_spec.get("tasks", [])} - set(up_spec.get("providers") or {}))
         if miss:
             problems.append("upstream.json 里有题引用了未记录的 provider：%s" % ", ".join(map(str, miss)))
         notes.append("按上游许可只披露、不发布：%d 道（python bench/fetch_data.py --provider <名字> 可本地抓回）" % len(ext))
+    sdir = os.path.join(root, "suites")
+    if os.path.isdir(sdir):
+        import suites as _suites
+        for row in _suites.summarize_suites(root):
+            if row["missing"]:
+                problems.append("套件 %s 引用了不存在的题：%s" % (row["name"], ", ".join(row["missing"][:5])))
+            if row["n_tasks"] == 0:
+                problems.append("套件 %s 为空" % row["name"])
     print("题目包自检：%d 个任务目录 / manifest.csv %d 行 / manifest.jsonl %d 行 / %d 种判分器"
           % (len(dir_ids), len(csv_ids), len(jsonl_ids), len(KNOWN_GRADERS)))
     print("答案桶：%s" % ("%d 题" % len(bucket) if bucket else "缺失"))

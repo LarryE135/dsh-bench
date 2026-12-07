@@ -1,14 +1,14 @@
-# DSH-Bench v1
+# DSH-Bench v1.2
 
-**用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设」到底省不省钱、掉不掉正确率。**
+**用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
-- **v1 定版**：160 道题（104 主测 + 56 候补），2 臂配对、同一题序、同一随机污染；
+- **题库规模**：170 道自带题（104 v1 主测 + 56 候补 + 10 插件压测），分 5 套预置分级套件（`quick` 24 题 / `v1-core` 104 题 / `plugin-stress` 10 题 / `permissive` 91 题商业友好 / `full` 114 题）；
   另有 8 道 C-Eval 题按上游许可**只披露题号、不随包发布**（§10 有抓回命令）。
-- **净效果**：两臂之间只差工具面，其余（模型、提示词、超时、判分、并发）全部一致 → 差值就是「只换工具面」的净效果。
-- **真 token**：由本机记账代理逐次抓取，按 token 重算费用，不靠面板里的美元数。
-- **全客观判分**：选择题、整数题、文件核对、隐藏单元测试、多步检查项，没有大模型当裁判。
+- **净效果**：两臂之间只差工具面或插件配置，其余（模型、提示词、超时、判分、并发）全部一致 → 差值就是净效果。
+- **真 token + 耗时归因**：本机记账代理逐次抓取 token、工具调用与 API 耗时，自动拆分「API 等待耗时 vs 本地工具执行耗时」并追踪首轮静态开销、峰值上下文与早压缩信号。
+- **全客观判分 + 簇级统计**：选择题、整数题、文件核对、隐藏单元测试、多步检查项，没有大模型当裁判；报告同时给出题级与簇级配对 Bootstrap 置信区间，并自动导出分歧题诊断 `disagreements.md`。
 
-版本：`1.0.0`（见 `VERSION`）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.2.0`（见 [VERSION](VERSION)）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -19,10 +19,54 @@
 | `std` | 出厂 `standard` | 基线：原生执行器 + 官方 read/glob/grep/pwsh/write/edit |
 | `ptc` | 出厂 `ptc`（原生 PTC） | 只换工具面：模型只看到 `run_code`，原生文件工具与 shell 工具都不挂了；无规则、压缩/裁剪参数不动、停用 workflow 两行 |
 
-想加别的臂（例如某个精简预设），照 `config.example.json` 里 `arms` 的写法写清 `patches` 与 `expect`。
-`bench.py` 在建会话前会做「合成配置金丝雀」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
+想加别的臂（例如你自己的 DSH 插件或精简预设），照 `config.example.json` 里 `arms` 的写法新增一条配置即可：
 
-## 2. 环境
+```json
+"my-plugin": {
+  "profile": null,
+  "plugins": ["dsh-flash-presets@0.3.5"],
+  "patches": ["overlays/my-plugin.patch.yml"],
+  "proxy_port": 8703,
+  "preset": "flash-lean-ptc-v3",
+  "expect": {
+    "rules": 13,
+    "marker": "FLASH OPERATING RULES",
+    "ptc": true,
+    "toolsAny": ["run_code"],
+    "toolsNone": ["read"]
+  },
+  "enabled": true
+}
+```
+
+并在 `stages.stage1.arms` / `stages.stage2.arms` 中加入 `"my-plugin"`（基准臂名默认 `"std"`，可通过 `base_arm` 修改）。
+如果你在维护自己的 DSH 预设文件（如 `presets/flash-lean-ptc-v3.patch.yml`），可用工具一键生成与保真门禁对齐的 headless 覆盖层和 `expect` 片段，无需手写翻译：
+
+```bash
+python tools/preset_to_overlay.py \
+  --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3.patch.yml \
+  --preset flash-lean-ptc-v3 \
+  --out overlays/lean-v3.patch.yml \
+  --print-expect
+```
+
+场景配置模板见 `configs/official-deepseek.example.json`（官方 API 开箱模板）与 `configs/plugin-ab.example.json`（三臂插件对照模板），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。
+`bench.py` 在建会话前会做「合成配置金丝雀」与「预设保真检查」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
+
+## 2. 获取与环境
+
+### 方式一：直接下载解压即用包（推荐，无需 git）
+
+前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载 `dsh-bench-v1.2.0.zip`（与 `SHA256SUMS.txt`），解压后直接进入目录：
+
+```bash
+unzip dsh-bench-v1.2.0.zip && cd dsh-bench-v1.2.0
+pip install -r requirements.txt
+export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
+./run.sh doctor                    # 自动生成 config.json 并自检环境
+```
+
+### 方式二：从源码克隆
 
 - Python 3.9+，`pip install -r requirements.txt`
 - 一个可用的 `dsh`（headless CLI）：`dsh --version` 能跑
@@ -38,16 +82,19 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ## 3. 跑起来
 
 ```bash
-./run.sh setup      # 建评测专用 DSH_HOME/profile，启动记账代理
-./run.sh smoke      # 2 道题的冒烟：确认整条链路能跑通
-./run.sh stage1     # 正式：2 臂 × 104 题 × 5 遍（config.example.json 的 stages.stage1.rep_to）
-./run.sh grade      # 判分（grading: after = 全部跑完再判，判分器崩溃也不会白跑）
-./run.sh report     # 报告：正确率、token、费用、配对区间
+./run.sh suites                       # 查看 5 套分级套件（quick / v1-core / plugin-stress / permissive / full）
+./run.sh setup                        # 建评测专用 DSH_HOME/profile，启动金丝雀与保真检查
+./run.sh smoke                        # 2 道题的冒烟：确认整条链路与工具面实测通过
+./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴，适合 PR 迭代）
+./run.sh stage1                       # 正式 v1-core：2 臂 × 104 题 × 5 遍（或 --suite full 跑 114 题）
+./run.sh grade                        # 判分（高安全场景可加 --docker 在 --network none 容器内隔离判分）
+./run.sh report                       # 输出 report.md（含簇级 CI 与插件耗时归因）、disagreements.md 与 scorecard.png
+./run.sh snapshot --arm std --out baselines/std.json  # 可选：冻结基准臂，后续迭代只跑新臂 + --baseline 对比
 ```
 
 分阶段跑、断点续跑都是同一条命令：`stage1` 只补缺的遍数，`retry` 清掉失败状态后重跑。
 
-完整命令：`doctor · setup · smoke · pre · stage1 · stage2 · grade · report · interim · status · manifest · leakcheck · retry · forget · calibrate · gpqa`。
+完整命令：`doctor · setup · smoke · pre · stage1 · stage2 · grade · report · interim · status · suites · snapshot · manifest · leakcheck · retry · forget · calibrate · gpqa`（所有命令均支持全局 `--config <路径>`）。
 
 ## 4. 配置速查
 
@@ -60,7 +107,7 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 | `permission_mode` | 建议 `danger-full-access`：headless 没有审批通道，`workspace-write` 遇到需确认的操作会一直卡住 |
 | `isolation` | `env`（默认，断网变量 + 随机工作目录）或 `docker`（只挂载本题目录、只能连记账代理） |
 | `work_root` / `state_root` / `dsh_home` | 工作目录、会话目录、评测专用 DSH_HOME（默认都在系统临时目录或用户目录下，与日常使用隔离） |
-| `arms` | 每个臂：`patches`（覆盖层）、`proxy_port`（记账代理端口）、`expect`（金丝雀断言） |
+| `arms` / `base_arm` | 每个臂：`plugins`（要装的插件）、`patches`（覆盖层）、`proxy_port`（记账代理端口）、`expect`（金丝雀断言）；`base_arm` 指定报告配对基准臂（默认 `std`） |
 | `stages` | 每阶段跑哪些臂、哪几遍、每臂几个并行槽 |
 | `max_parallel` / `slot_shards` | 全局并发上限；同一臂的槽是否分片排队（防止占满文件句柄） |
 | `pricing_cny_per_mtok` | 计价口径（元/百万 token），一律按高峰价从 token 重算 |
@@ -71,23 +118,34 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ```
 dsh-bench/
 ├─ README.md              本文
+├─ CONTRIBUTING.md        贡献、加臂、加题与本地校验说明
 ├─ LICENSE                MIT（本仓库代码 + 自建题）；第三方题面见 NOTICE / THIRD-PARTY-DATA.md
-├─ VERSION                1.0.0
+├─ VERSION                当前版本号（1.2.0）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
+├─ configs/               场景配置模板（官方 API / 三臂插件对照）
+├─ suites/                分级套件定义（quick / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
-├─ bench/                 Python 脚本（见 docs/技术.md）
-│  ├─ bench.py            主编排：doctor/setup/stage1/grade/report…
+├─ bench/                 评测运行时、判分、统计与自检脚本（见 docs/技术.md）
+│  ├─ bench.py            主编排：doctor/setup/stage1/grade/report/suites/snapshot…
 │  ├─ run_bench.py        单次运行：建会话、发题、抓用量、隔离检查
 │  ├─ usage_proxy.py      记账代理：逐次记录 token 与耗时
-│  ├─ grade.py            判分器（选择/整数/文件/单元测试/检查项）
+│  ├─ grade.py            判分器（选择/整数/文件/多文件工程/单元测试/检查项）
 │  ├─ answers.py          答案桶打包/解包（_answers.bin）
-│  └─ analyze.py          配对统计：bootstrap 区间、McNemar
+│  ├─ analyze.py          配对统计：题级+簇级 bootstrap、McNemar、耗时归因与分歧题导出
+│  ├─ scorecard.py        多维评分卡（8/10 轴雷达 + 分差图 + JSON）
+│  ├─ suites.py           分级套件与独立簇映射
+│  ├─ snapshot.py         冻结基线快照导出/加载
+│  ├─ check_tasks.py      题单 / tasks / 答案桶 / 套件 / 工作区哈希一致性校验
+│  ├─ selftest.py         全题判分器回归自检
+│  └─ mock/               离线演练（fake_api / fake_dsh / rehearse）
+├─ tools/                 题库构建、预设转覆盖层、元数据脱敏、编码检查与打包脚本
+├─ tests/                 核心模块回归单元测试（pytest）
 ├─ overlays/              DSH 覆盖层：common + 每臂一份
 ├─ prompts/               交给被测 AI 的提示词模板（各臂完全一致）
-├─ manifest/              题单（csv / jsonl / 工作区文件清单）
+├─ manifest/              题单（csv / jsonl / upstream.json / 工作区文件清单）
 ├─ tasks/                 每题一个目录：task.json + workspace/（答案在 _answers.bin）
 ├─ docker/                严格隔离模式的镜像
-└─ docs/                  设计、技术、流程与校准记录
+└─ docs/                  设计、技术、流程与审计记录
 ```
 
 ## 6. 判分与统计
@@ -175,17 +233,22 @@ python bench/check_tasks.py                   # 抓回后会提示「已本地�
 抓回来的题按题号前缀写进了 `.gitignore`，不会被误提交；抓取与使用都发生在你自己的机器上、没有再分发，
 署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以「160 道」是本包直接可跑的规模，
 「168 道」是加上这 8 道之后的完整题单。GPQA Diamond 同理（门控数据集，`./run.sh gpqa` 现场生成）。
-逐题的 `source` / `source_id` / `license` 写在 `manifest/manifest.csv`；署名与再分发条件见 [NOTICE](NOTICE) 与 [THIRD-PARTY-DATA.md](THIRD-PARTY-DATA.md)。
 
 **注意**：LiveCodeBench 的 33 道题面版权归 LeetCode / AtCoder，**仅限评测研究**——这 33 道仍在包里，引用分数时请按研究用途对待。商业用途请先自行核对。
 
 ## 11. 贡献
 
-欢迎提 issue / PR。改动题目或判分器后，请先跑：
+欢迎提 issue / PR，细则见 [CONTRIBUTING.md](CONTRIBUTING.md)。改动代码、题目或判分器后，请先跑完以下离线自检：
 
 ```bash
-python bench/selftest.py tasks    # 题目与判分器自检
-./run.sh leakcheck                # 泄漏自检
+python bench/check_tasks.py           # manifest / tasks / 答案桶 / 哈希一致
+python tools/check_package.py         # 打包与题面模板渲染检查
+./run.sh leakcheck                    # 泄漏自检
+python tools/encoding_check.py        # GBK / UTF-16 编码鲁棒性
+python tools/audit_plugin_exec.py     # 插件压测套独立求解审计
+pytest -q tests/                      # 核心单元测试
+python bench/selftest.py tasks        # 题目与判分器回归（离线可设 SKIP_JS=1）
+python bench/mock/rehearse.py --tasks 10  # mock 全流程演练
 ```
 
-再出结论。新增题目请同时更新 `manifest/manifest.csv`、`manifest/manifest.jsonl` 与 `manifest/workspace_files.json`。
+新增题目请同时更新 `manifest/manifest.csv`、`manifest/manifest.jsonl` 与 `manifest/workspace_files.json`。

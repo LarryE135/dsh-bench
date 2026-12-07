@@ -2,20 +2,21 @@
 """DSH-Bench 一键入口。所有步骤都从这里跑，按顺序：
 
     python bench/bench.py doctor      # 1. 体检：Python 包、Node、pytest、dsh 版本、API Key、端口
-    python bench/bench.py setup       # 2. 建五个 profile、装插件、预设保真 + 金丝雀 + 启动探针
+    python bench/bench.py setup       # 2. 建各臂 profile、装插件、预设保真 + 金丝雀 + 启动探针
     python bench/bench.py smoke       # 3. 冒烟：每个臂跑 2 道小题，确认记账、判分、模型版本都对（几分钟、几分钱）
     python bench/bench.py pre         # 4. 预跑：标准臂把候选池跑 2 遍（选题用）
     python bench/bench.py calibrate   # 5. 选题：剔除坏题/全错题、候补补位，并按真实数据重算重复次数
-    python bench/bench.py stage1      # 6. 正式第一段：两臂各跑 3 遍（并行）
+    python bench/bench.py stage1      # 6. 正式第一段：两臂各跑 5 遍（并行）
     python bench/bench.py interim     # 7. 期中看一眼：99% 区间已能下结论就停，否则跑 stage2
-    python bench/bench.py stage2      # 8. 第二段：两臂补到 6 遍（仍不显著再改 rep_to=10）
+    python bench/bench.py stage2      # 8. 第二段：两臂补到 8 遍（仍不显著再改 rep_to=10）
     python bench/bench.py report      # 9. 出报告 report.md + 评分卡 scorecard.png
-其它：leakcheck（泄漏自检：扫描所有会交给模型的内容）、status（进度）、gpqa（下载并生成 GPQA 题，需要 HF_TOKEN）、manifest（按题目目录重建题单）。
+其它：grade（单独评分/重评）、leakcheck（泄漏自检：扫描所有会交给模型的内容）、status（进度）、retry（清失败重跑）、forget（作废指定题）、gpqa（下载并生成 GPQA 题，需要 HF_TOKEN）、manifest（按题目目录重建题单）。
 
 所有命令都可以中断后重跑：已经跑过的 (臂, 题, 第几次) 自动跳过。
 """
 import argparse, atexit, collections, csv, glob, json, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time
 
+os.environ.setdefault("PYTHONUTF8", "1")
 for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 之类字符时不崩，最多显示成 ?
     try:
         _s.reconfigure(errors="replace")
@@ -25,7 +26,7 @@ for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import grade, isolation, leakcheck, run_bench, usage_proxy  # noqa: E402
+import grade, isolation, leakcheck, run_bench, suites, usage_proxy  # noqa: E402
 
 TASKS = os.path.join(ROOT, "tasks")
 CONFIG = os.path.join(ROOT, "config.json")
@@ -103,7 +104,8 @@ def cmd_doctor(a):
                 "agent 自己跑测试要用到；缺了编程题会系统性偏低。各臂一样缺，所以不影响公平，但会压低区分度，并让平台之间不可比")
     except Exception as ex:
         row(None, f"没能探测 agent 工具链：{ex!r}"[:120])
-    for mod, why in (("openpyxl", "表格题判分"), ("pytest", "Python 编程题判分"), ("matplotlib", "评分卡画图（可选）")):
+    for mod, why in (("openpyxl", "表格题判分"), ("pytest", "Python 编程题判分"),
+                     ("yaml", "预设保真检查（pyyaml）"), ("matplotlib", "评分卡画图（可选）")):
         try:
             __import__(mod); row(True, f"Python 包 {mod}")
         except ImportError:
@@ -127,7 +129,7 @@ def cmd_doctor(a):
         "没找到也可能存在网页设置里；smoke 步骤会实际验证。设置方法：环境变量 DEEPSEEK_API_KEY=sk-...")
     soff = shutil.which("soffice") or shutil.which("libreoffice")
     row(True if soff else None, "LibreOffice（可选：表格题里 agent 只写公式没存结果时用来重算）", "不装也能跑；题面已要求写数值")
-    ports = [v["proxy_port"] for v in cfg["arms"].values()]
+    ports = [cfg["arms"][arm]["proxy_port"] for arm in active_arms(cfg)]
     busy = [p for p in ports if not port_free(p)]
     row(not busy, f"记账代理端口 {ports} 空闲", f"被占用：{busy}，改 config.json 里的 proxy_port")
     iso = cfg.get("isolation", "env")
@@ -186,12 +188,13 @@ def dump_config(cfg, arm, sdir):
     """合成配置（不启动）：用和正式跑完全相同的覆盖层组合。"""
     docker = cfg.get("isolation", "env") == "docker"; port = cfg["arms"][arm]["proxy_port"]
     prof = isolation.profile_of(cfg, arm)
+    base = isolation.base_url(cfg, port, docker)
     if docker:
-        patches = isolation.materialize_patches(cfg, arm, sdir, f"http://px{port}:8080/anthropic", isolation.C_STATE + "/s", isolation.C_STATE + "/t")
+        patches = isolation.materialize_patches(cfg, arm, sdir, base, isolation.C_STATE + "/s", isolation.C_STATE + "/t")
         env = isolation.clean_env(cfg, isolation.C_HOME, leakcheck.RX)
         cmd = isolation.docker_cmd(cfg, "dump-" + arm, prof, sdir, sdir, patches, env, "x")[:-2] + ["--dump-config"]
         return sh(cmd, timeout=300)
-    patches = isolation.materialize_patches(cfg, arm, sdir, f"http://127.0.0.1:{port}/anthropic", os.path.join(sdir, "s"), os.path.join(sdir, "t"))
+    patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(sdir, "s"), os.path.join(sdir, "t"))
     cmd = run_bench.resolve_dsh(cfg) + ["--profile", prof] + sum((["--patch", p] for p in patches), []) + ["--dump-config"]
     return sh(cmd, timeout=300, env=isolation.clean_env(cfg, isolation.dsh_home(cfg), leakcheck.RX))
 
@@ -253,6 +256,7 @@ def canary(cfg, arm, text, profile_pkg=""):
         b = row_block(text, rid)
         checks.append((bool(b) and needle in b, f"{rid} 应有「{needle}」"))
     for rid, needle in (ex.get("mustNot") or {}).items():
+        b = row_block(text, rid)
         # mustNot 是「这一行不该带这个参数」：行本身不存在 = 这个参数确实没配，合规。
         # 「整行被漏掉」由 mustHave 与 preset_fidelity 兜（它们 fail-closed）；在这里判失败会误伤
         # 精简配置（演练实测：mock 的合成配置里没有 compaction-basic 行）。
@@ -345,7 +349,7 @@ def cmd_setup(a):
         if "patch: entry" in e:   # v1.7.6：静默丢弃 = 该臂其实没被测到，必须当场失败
             miss = sorted(set(re.findall(r'patch: entry "([^"]+)" not found', e)))
             print(f" {BAD} {arm}: 覆盖层里有 dsh 不认识的插件 id：{', '.join(miss)}（这些条目被丢弃了）")
-            print("     → 覆盖层与当前 dsh 版本不匹配，详见 FIXES.md 的 P5；改好再跑，否则该臂的数据无效")
+            print("     → 覆盖层与当前 dsh 版本不匹配，详见 docs/流程-校准.md；改好再跑，否则该臂的数据无效")
             allok = False
         if rc != 0:
             print(f" {BAD} {arm}: --dump-config 失败（覆盖层可能有当前 DSH 不认识的行）：{(e or o)[-600:]}"); allok = False; continue
@@ -383,11 +387,14 @@ def cmd_setup(a):
 # ---------------------------------------------------------------- 上游健康度（v1.9.2）
 def upstream_key(cfg):
     docker = cfg.get("isolation", "env") == "docker"
+    provider = (cfg.get("llm_provider") or "deepseek").lower()
     try:
-        cred = isolation.load_credentials(isolation.dsh_home(cfg, docker)) or {}
+        cred = isolation.load_credentials(isolation.dsh_home(cfg, docker), include_deepseek=(provider != "wb")) or {}
     except Exception:
         cred = {}
-    return cred.get("WB_PROXY_API_KEY") or os.environ.get("WB_PROXY_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
+    if provider == "wb":
+        return cred.get("WB_PROXY_API_KEY") or os.environ.get("WB_PROXY_API_KEY")
+    return os.environ.get("DEEPSEEK_API_KEY") or cred.get("DEEPSEEK_API_KEY")
 
 
 def probe_upstream(cfg, timeout=90):
@@ -667,7 +674,8 @@ def run_slots(cfg, plan, split, out_dir, only=None):
                 if keep.get("graded", True) is not False and (r.get("ts") or 0) < (keep.get("ts") or 0):
                     continue  # 旧记录，不覆盖新的
             last[k] = r
-    want = [(e[0], t["task_id"], rep) for e in plan for rep in e[1] for t in tasks]  # 兼容分片后的 3 元组槽
+    want = [(e[0], t["task_id"], rep) for e in plan for rep in e[1] for t in tasks
+            if len(e) <= 2 or t["task_id"] in e[2]]  # 分片后每片只对账自己负责的题，避免重复计数
     missing = [k for k in want if k not in last]
     bad = {}
     for k in want:
@@ -693,9 +701,10 @@ def run_slots(cfg, plan, split, out_dir, only=None):
     return False
 
 
-def grade_runs_dir(out_dir, regrade=False, prefix=None):
+def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False):
     return subprocess.call([sys.executable, os.path.join(HERE, "grade_runs.py"), "--runs", out_dir, "--tasks", TASKS]
-                           + (["--regrade"] if regrade else []) + (["--prefix"] + list(prefix) if prefix else []))
+                           + (["--regrade"] if regrade else []) + (["--docker"] if use_docker else [])
+                           + (["--prefix"] + list(prefix) if prefix else []))
 
 
 def cmd_grade(a):
@@ -705,7 +714,7 @@ def cmd_grade(a):
     for d in dirs:
         p = os.path.join(ROOT, d)
         if os.path.isdir(p):
-            rc |= grade_runs_dir(p, a.regrade, a.prefix)
+            rc |= grade_runs_dir(p, a.regrade, a.prefix, use_docker=getattr(a, "docker", False))
     return rc
 
 
@@ -863,9 +872,14 @@ def batch_ids(batch):
 def cmd_pre(a):
     cfg = cfg_load(); reps = list(range(cfg.get("pre_repeats", 2)))
     only = batch_ids(getattr(a, "batch", None))
+    split = "pool"
+    if getattr(a, "suite", None):
+        s_ids = suites.load_suite(a.suite)["task_set"]
+        only = s_ids if only is None else (only & s_ids)
+        split = "all"
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
-    return 0 if run_slots(cfg, [("std", r) for r in split_reps(reps, a.slots or len(reps))], "pool", os.path.join(ROOT, "runs_pre"), only=only) else 1
+    return 0 if run_slots(cfg, [("std", r) for r in split_reps(reps, a.slots or len(reps))], split, os.path.join(ROOT, "runs_pre"), only=only) else 1
 
 
 def cmd_calibrate(a):
@@ -876,7 +890,8 @@ def cmd_calibrate(a):
               "（python bench/bench.py grade --runs runs_pre）。没有预跑结果就没法校准题目、也剔不掉坏题。")
         return 2
     rc = subprocess.call([sys.executable, os.path.join(HERE, "calibrate.py"), "--tasks", TASKS, "--runs", os.path.join(ROOT, "runs_pre"),
-                          "--arm", "std", "--out", os.path.join(ROOT, "manifest", "final_ids.json")] + (["--apply"] if not a.dry else []))
+                          "--arm", cfg.get("base_arm") or "std", "--out", os.path.join(ROOT, "manifest", "final_ids.json")]
+                         + (["--dry"] if a.dry else ["--apply"]))
     if rc == 0 and not a.dry:
         cmd_manifest(a)
         rc2 = subprocess.call([sys.executable, os.path.join(HERE, "sample_size.py"),
@@ -923,15 +938,15 @@ def _kill_eval_containers():
 
 atexit.register(_kill_eval_containers)  # 非正常退出也尽量不留容器
 
-def stage_summary(cfg, plan, out_dir, only=None):
+def stage_summary(cfg, plan, out_dir, only=None, split="main"):
     """v1.9.2 收尾硬校验：这一轮到底跑成了没有。
     三件事：每个臂有没有 plan 要求的那么多 ok；有没有 provider_error 残留；上游错误率是多少。
     任一不达标 → 返回 False（不进入 interim，避免对着 146/990 的数据算区间）。"""
-    # --only / --batch 是「抽查/补遍数」，期望值要按筛选后的题数算，否则跑得再成功也必报「不完整」（审计 R11）
-    _all = run_bench.load_tasks(TASKS, "main")
+    # --only / --batch / --suite 是抽查或分级套件，期望值要按筛选后的题数算（审计 R11）
+    _all = run_bench.load_tasks(TASKS, split)
     tasks = len([t for t in _all if not only or t["task_id"] in only])
     if only:
-        print("（--only 抽查：只跑 %d 题，对账按这个数算）" % tasks)
+        print("（筛选运行：只跑 %d 题，对账按这个数算）" % tasks)
     exp = {}
     for arm, reps in plan:
         exp[arm] = exp.get(arm, 0) + len(reps) * tasks
@@ -1036,8 +1051,10 @@ def cmd_retry(a):
     with open(forg, "a", encoding="utf-8") as f:
         for fp, keep, drop in jobs:
             f.writelines(l if l.endswith("\n") else l + "\n" for l in drop)
-            with open(fp, "w", encoding="utf-8") as g:
+            tmp = fp + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as g:
                 g.writelines(keep)
+            os.replace(tmp, fp)
     print(f"已移入 {os.path.relpath(forg, ROOT)}；重跑同一条命令会补这些。")
     if a.purge_logs:
         n = 0
@@ -1055,60 +1072,107 @@ def cmd_stage(a, which):
         for r in split_reps(list(range(st["rep_from"], st["rep_to"])), st.get("slots_per_arm", 1)):
             plan.append((arm, r))
     only = set(a.only) if getattr(a, "only", None) else None
+    split = "main"
+    if getattr(a, "suite", None):
+        s_ids = suites.load_suite(a.suite)["task_set"]
+        only = s_ids if only is None else (only & s_ids)
+        split = "all"
     b = batch_ids(getattr(a, "batch", None))
     if b is not None:
         only = b if only is None else (only & b)
-        # --only 拼错题号时原来会「✔ ok 0/0」退出 0（审计 P2-2）：空集合 / 未知题号都要报错
-        if only is not None:
-            _have = {t["task_id"] for t in run_bench.load_tasks(TASKS, "main")}
-            if not only:
-                print(f" {BAD} --only/--batch 过滤后没有剩下任何题目")
-                return 2
-            _miss = sorted(set(only) - _have)
-            if _miss:
-                print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
-                return 2
-    print(f"计划 {sum(len(r) for _, r in plan)} 个槽 × {len(run_bench.load_tasks(TASKS, 'main'))} 题；"
+        if split == "main":
+            # 若 batch 指向 suite 角色题（如 plugin_v1），允许从全集加载
+            _main_ids = {t["task_id"] for t in run_bench.load_tasks(TASKS, "main")}
+            if not (b & _main_ids):
+                split = "all"
+    # --only 拼错题号时原来会「✔ ok 0/0」退出 0（审计 P2-2）：空集合 / 未知题号都要报错（无论是否带 --batch）
+    _pool_tasks = run_bench.load_tasks(TASKS, split)
+    if only is not None:
+        _have = {t["task_id"] for t in _pool_tasks}
+        if not only:
+            print(f" {BAD} --only/--batch/--suite 过滤后没有剩下任何题目")
+            return 2
+        _miss = sorted(set(only) - _have)
+        if _miss:
+            print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
+            return 2
+    n_tasks = len(only) if only is not None else len(_pool_tasks)
+    print(f"计划 {len(plan)} 组槽（共 {sum(len(r) for _, r in plan)} 个臂×遍）× {n_tasks} 题；"
           f"全局并发上限 {cfg.get('max_parallel', 4)}")
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
     out_dir = os.path.join(ROOT, "runs")
-    ok = run_slots(cfg, plan, "main", out_dir, only=only)
-    return 0 if (ok and stage_summary(cfg, plan, out_dir, only=only)) else 1
+    ok = run_slots(cfg, plan, split, out_dir, only=only)
+    return 0 if (ok and stage_summary(cfg, plan, out_dir, only=only, split=split)) else 1
 
 
 def cmd_interim(a):
     cfg = cfg_load(); out_dir = os.path.join(ROOT, "runs")
     n = paired_task_count(cfg, out_dir)   # v1.9.2：数据不足时说清楚，别对着 4 道配对题算 99% 区间
     # 演练（bench/mock/rehearse.py）只有十道题，用 DSHB_MIN_PAIRS 放宽；正式跑不要设这个变量
-    need = int(os.environ.get("DSHB_MIN_PAIRS") or 30)
-    if n < need:
+    need = int(os.environ.get("DSHB_MIN_PAIRS") or (10 if getattr(a, "suite", None) in ("quick", "plugin-stress") else 30))
+    if not getattr(a, "baseline", None) and n < need:
         print(f" {BAD} 只有 {n} 道题在各臂上都有有效结果（至少要 {need} 道才值得看区间）。")
         print("    先补齐 stage1：重跑 python bench/bench.py stage1（只补缺的），或用 python bench/bench.py retry 清掉坏记录再跑。")
         return 2
     print(f"配对任务 {n} 道")
-    return subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", out_dir, "--base", "std",
-                            "--margin", str(cfg.get("margin", 5)), "--conf", "0.99", "--out", os.path.join(ROOT, "interim.md")])
+    base_arm = cfg.get("base_arm") or "std"
+    extra = (["--config", CONFIG]
+             + (["--suite", a.suite] if getattr(a, "suite", None) else [])
+             + (["--baseline", a.baseline] if getattr(a, "baseline", None) else []))
+    return subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", out_dir, "--base", base_arm,
+                            "--margin", str(cfg.get("margin", 5)), "--conf", "0.99", "--out", os.path.join(ROOT, "interim.md")] + extra)
 
 
 def cmd_report(a):
-    cfg = cfg_load(); m = str(cfg.get("margin", 5))
-    rc1 = subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", os.path.join(ROOT, "runs"), "--base", "std",
-                     "--margin", m, "--out", os.path.join(ROOT, "report.md")]
-                    + (["--platform", a.platform] if getattr(a, "platform", None) else [])
-                    + (["--batch", a.batch] if getattr(a, "batch", None) else []))
+    cfg = cfg_load(); m = str(cfg.get("margin", 5)); base_arm = cfg.get("base_arm") or "std"
+    filt = (["--config", CONFIG]
+            + (["--platform", a.platform] if getattr(a, "platform", None) else [])
+            + (["--batch", a.batch] if getattr(a, "batch", None) else [])
+            + (["--suite", a.suite] if getattr(a, "suite", None) else [])
+            + (["--baseline", a.baseline] if getattr(a, "baseline", None) else []))
+    dis_path = os.path.join(ROOT, "disagreements.md")
+    rc1 = subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", os.path.join(ROOT, "runs"), "--base", base_arm,
+                     "--margin", m, "--out", os.path.join(ROOT, "report.md"), "--disagreements", dis_path] + filt)
     if rc1 != 0:   # v1.7.6：子进程失败必须传出去，原来会“报错但退出码 0”
         print(f" {BAD} 报告生成失败（analyze.py 退出码 {rc1}）")
         return 1
-    if getattr(a, "platform", None) or getattr(a, "batch", None):
-        print(f" {WARN} 评分卡不支持 --platform/--batch：它是全量混池的，而 report.md 是过滤后的；两处数字不一致时以 report.md 为准。")
-    rc2 = subprocess.call([sys.executable, os.path.join(HERE, "scorecard.py"), "--runs", os.path.join(ROOT, "runs"), "--base", "std",
-                     "--out", os.path.join(ROOT, "scorecard")])
+    rc2 = subprocess.call([sys.executable, os.path.join(HERE, "scorecard.py"), "--runs", os.path.join(ROOT, "runs"), "--base", base_arm,
+                     "--out", os.path.join(ROOT, "scorecard")] + filt)
     if rc2 != 0:
         print(f" {BAD} 评分卡生成失败（scorecard.py 退出码 {rc2}）")
         return 1
-    print(f"报告：{os.path.join(ROOT, 'report.md')}，评分卡：{os.path.join(ROOT, 'scorecard.png')}")
+    print(f"报告：{os.path.join(ROOT, 'report.md')}，分歧诊断：{dis_path}，评分卡：{os.path.join(ROOT, 'scorecard.png')}")
     return 0
+
+
+def cmd_suites(a):
+    rows = suites.summarize_suites(ROOT)
+    if not rows:
+        print("没有找到任何套件（suites/*.json）。")
+        return 1
+    print("== 可用分级套件（用于 pre / stage1 / stage2 / interim / report 的 --suite 参数）")
+    for r in rows:
+        dims = " / ".join(f"{k}:{v}" for k, v in sorted(r["dims"].items()))
+        lics = "，".join(f"{k}:{v}" for k, v in sorted(r["licenses"].items()))
+        print(f"  {r['name']:15s} {r['n_tasks']:3d} 题（{r['n_clusters']:2d} 独立簇） sha={r['sha']}")
+        if r["description"]:
+            print(f"     {r['description']}")
+        print(f"     维度：{dims}｜许可：{lics}")
+        if r["missing"]:
+            print(f"     {BAD} 缺失题号：{r['missing'][:5]}")
+    return 0
+
+
+def cmd_snapshot(a):
+    cfg = cfg_load()
+    arm = a.arm or cfg.get("base_arm") or "std"
+    out = a.out or os.path.join(ROOT, "baselines", f"{arm}.json")
+    return subprocess.call([sys.executable, os.path.join(HERE, "snapshot.py"),
+                            "--runs", os.path.join(ROOT, a.runs), "--arm", arm, "--out", out, "--config", CONFIG]
+                           + (["--suite", a.suite] if a.suite else [])
+                           + (["--platform", a.platform] if a.platform else [])
+                           + (["--batch", a.batch] if a.batch else []))
 
 
 def cmd_status(a):
@@ -1117,19 +1181,25 @@ def cmd_status(a):
         p = os.path.join(ROOT, d)
         if not os.path.isdir(p):
             continue
-        cnt = {}
+        cnt = {}; rids = set()
         for f in glob.glob(os.path.join(p, "results_*.jsonl")):
             for l in open(f, encoding="utf-8"):
                 try:
                     r = json.loads(l)
                 except Exception:
                     continue  # 截断的行跳过，别让 status 整个崩掉（审计 P2-1）
+                if r.get("rid"):
+                    rids.add(r["rid"])
                 c = cnt.setdefault(r["arm"], [0, 0, 0, 0]); c[0] += 1; c[1] += r["pass"]; c[2] += r.get("leak_suspect", False)
                 c[3] += r["status"] == "leak_blocked"
         pend = 0
-        rids = {json.loads(l).get("rid") for f in glob.glob(os.path.join(p, "results_*.jsonl")) for l in open(f, encoding="utf-8")}
         for f in glob.glob(os.path.join(p, "attempts_*.jsonl")):
-            pend += sum(1 for l in open(f, encoding="utf-8") if json.loads(l).get("rid") not in rids)
+            for l in open(f, encoding="utf-8"):
+                try:
+                    if json.loads(l).get("rid") not in rids:
+                        pend += 1
+                except Exception:
+                    continue
         if pend:
             print(f"{d}: 还有 {pend} 份答卷待评分（python bench/bench.py grade）")
         print(f"{d}: " + "；".join(f"{k} 已跑 {v[0]} 次、对 {v[1]}" + (f"、疑似偷看 {v[2]}" if v[2] else "") +
@@ -1164,16 +1234,19 @@ def cmd_gpqa(a):
         req = urllib.request.Request("https://huggingface.co/datasets/Idavidrein/gpqa/resolve/main/gpqa_diamond.csv",
                                      headers={"Authorization": f"Bearer {tok}"})
         open(dst, "wb").write(urllib.request.urlopen(req, timeout=120).read())
-    subprocess.check_call([sys.executable, os.path.join(HERE, "build_public.py"), "--raw", raw, "--out", TASKS, "--only", "gpqa_diamond"])
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "tools", "build_public.py"), "--raw", raw, "--out", TASKS, "--only", "gpqa_diamond"])
     import answers
     answers.pack(TASKS); cmd_manifest()
     print("GPQA 已加入。注意：GPQA 作者要求不要公开转载题目，tasks/ 目录不要推到公开仓库。")
 
 
 def main():
+    global CONFIG
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=None, help="指定配置文件路径（默认仓库根目录 config.json）")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report", "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry"):
+    for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
+                 "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot"):
         sp = sub.add_parser(name)
         if name in ("pre", "smoke", "stage1", "stage2"):
             sp.add_argument("--no-gate", action="store_true", help="跳过上游健康闸门（只用于离线调试）")
@@ -1189,25 +1262,37 @@ def main():
             sp.add_argument("--slots", type=int, default=0, help="并行槽数，默认每个重复一个槽")
         if name in ("stage1", "stage2"):
             sp.add_argument("--only", nargs="*", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
+        if name in ("pre", "stage1", "stage2", "interim", "report", "snapshot"):
+            sp.add_argument("--suite", default=None, help="指定分级套件（如 quick / v1-core / plugin-stress / permissive / full）")
         if name in ("pre", "stage1", "stage2"):
-            sp.add_argument("--batch", default=None, help="v1.8：只跑某一批题，例如 --batch hard2 只跑新加的难题")
+            sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1）")
         if name == "grade":
             sp.add_argument("--runs", default=None, help="只评某个目录：runs_smoke / runs_pre / runs；默认三个都评")
             sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（判分器修好后用，旧结果自动备份）")
             sp.add_argument("--prefix", nargs="*", help="只评这些题号前缀")
+            sp.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分")
         if name == "forget":
             sp.add_argument("prefix", nargs="+", help="题号前缀，例如 long-chain-")
             sp.add_argument("--runs", default="runs", help="runs 或 runs_pre")
             sp.add_argument("--batch", default=None, help="只作废某一批的题，例如 long-lb2- --batch base 只作废原批长文题")
-        if name == "report":
+        if name in ("interim", "report"):
+            sp.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂")
+        if name in ("report", "snapshot"):
             sp.add_argument("--platform", default=None, help="只统计某个平台：windows / wsl / linux")
-            sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2")
+            sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2 / plugin_v1")
+        if name == "snapshot":
+            sp.add_argument("--runs", default="runs", help="源结果目录（默认 runs）")
+            sp.add_argument("--arm", default=None, help="要冻结的基准臂（默认 config.base_arm 或 std）")
+            sp.add_argument("--out", default=None, help="输出快照路径（默认 baselines/<arm>.json）")
         if name == "calibrate":
             sp.add_argument("--dry", action="store_true", help="只看结果，不改题单")
     a = ap.parse_args()
+    if a.config:
+        CONFIG = os.path.abspath(a.config)
     fn = {"grade": cmd_grade, "forget": cmd_forget, "doctor": cmd_doctor, "setup": cmd_setup, "smoke": cmd_smoke, "pre": cmd_pre, "calibrate": cmd_calibrate,
           "stage1": lambda x: cmd_stage(x, "stage1"), "stage2": lambda x: cmd_stage(x, "stage2"), "interim": cmd_interim,
           "report": cmd_report, "status": cmd_status, "manifest": cmd_manifest, "gpqa": cmd_gpqa, "retry": cmd_retry,
+          "suites": cmd_suites, "snapshot": cmd_snapshot,
           "leakcheck": lambda x: subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", TASKS])}[a.cmd]
     sys.exit(fn(a) or 0)
 

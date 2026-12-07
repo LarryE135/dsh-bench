@@ -1,0 +1,2 @@
+﻿order_id,channel,currency,kind,amount,rev,updated_at,status
+000061,ch_b,USD,REFUND,364.54,3,2026-10-14T13:00:00Z,POSTED

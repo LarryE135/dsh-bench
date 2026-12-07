@@ -10,8 +10,14 @@
 
 用法：python calibrate.py --tasks ../tasks --runs runs_pre --arm std --out ../manifest/final_ids.json --apply
 """
-import argparse, json, os
+import argparse, json, os, sys
 from collections import defaultdict
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 
 def main():
@@ -19,6 +25,7 @@ def main():
     ap.add_argument("--tasks", required=True); ap.add_argument("--runs", required=True)
     ap.add_argument("--arm", default="std"); ap.add_argument("--out", required=True)
     ap.add_argument("--apply", action="store_true", help="把结果写回各题 task.json：入选=main，其余=dropped")
+    ap.add_argument("--dry", action="store_true", help="试运行：只打印结果，不写 final_ids.json 也不改 task.json")
     a = ap.parse_args()
     tasks = {}
     for tid in os.listdir(a.tasks):
@@ -67,9 +74,10 @@ def main():
     for tid, v in sorted(verdict.items()):
         if v in ("broken", "all_wrong"):
             log.append(f"剔除 {tid}: {v}")
-    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    json.dump({"final": final, "log": log}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    if a.apply:
+    if not a.dry:
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        json.dump({"final": final, "log": log}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    if a.apply and not a.dry:
         chosen = {f["task_id"]: f["layer"] for f in final}
         for tid, t in tasks.items():
             t["role"] = "main" if tid in chosen else "dropped"; t["layer"] = chosen.get(tid, verdict.get(tid))

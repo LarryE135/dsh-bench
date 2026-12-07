@@ -3,12 +3,18 @@
 证明“非劣效（Δ 下限 > −margin）”的把握（统计功效）。
 
 两种用法：
-  python sample_size.py                       # 用设计阶段的假设分布（见 BENCHMARK.md 第 5.4 节）
+  python sample_size.py                       # 用设计阶段的假设分布（见 docs/设计.md 第 4 节）
   python sample_size.py --pre "runs_pre/results_std_r*.jsonl"   # 预跑后用真实的每题答对率重算
 假设两臂真实正确率相同（Δ=0），这是“插件不掉分”时我们能否把它证明出来的概率。
 """
-import argparse, json, random, statistics
+import argparse, json, random, statistics, sys
 from collections import defaultdict
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 
 def prior(n, rng):

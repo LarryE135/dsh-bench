@@ -1,0 +1,106 @@
+{
+  "_说明": "通用官方渠道模板（DeepSeek Anthropic 协议）。使用前设置环境变量 DEEPSEEK_API_KEY，运行：./run.sh --config configs/official-deepseek.example.json doctor",
+  "base_arm": "std",
+  "model": "deepseek-flash",
+  "llm_provider": "deepseek",
+  "model_version_expected": null,
+  "dsh_version_pin": null,
+  "dsh_command": null,
+  "permission_mode": "danger-full-access",
+  "isolation": "env",
+  "work_root": null,
+  "state_root": null,
+  "dsh_home": null,
+  "block_network_env": true,
+  "upstream": "https://api.deepseek.com",
+  "common_patches": [
+    "overlays/common.patch.yml"
+  ],
+  "arms": {
+    "std": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/standard.patch.yml"
+      ],
+      "proxy_port": 8701,
+      "preset": "standard",
+      "expect": {
+        "rules": 0,
+        "ptc": false,
+        "mustHave": {
+          "tool-subagent": "modelSelection: true"
+        },
+        "mustNot": {
+          "compaction-basic": "thresholdRatio"
+        },
+        "toolsAny": ["read", "glob", "grep", "pwsh", "bash", "write", "edit"],
+        "toolsNone": ["run_code"]
+      },
+      "enabled": true
+    },
+    "ptc": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/native-ptc.patch.yml"
+      ],
+      "proxy_port": 8702,
+      "preset": "ptc",
+      "expect": {
+        "rules": 0,
+        "ptc": true,
+        "mustHave": {
+          "tool-subagent": "modelSelection: true",
+          "tool-workflow": "disabled: true"
+        },
+        "mustNot": {
+          "compaction-basic": "thresholdRatio"
+        },
+        "toolsAny": ["run_code"],
+        "toolsNone": ["read"]
+      },
+      "enabled": true
+    }
+  },
+  "smoke_tasks": [
+    "know-mmlupro-8263",
+    "long-needle-single-S-0"
+  ],
+  "pre_repeats": 2,
+  "stages": {
+    "stage1": {
+      "arms": ["std", "ptc"],
+      "rep_from": 0,
+      "rep_to": 5,
+      "slots_per_arm": 2
+    },
+    "stage2": {
+      "arms": ["std", "ptc"],
+      "rep_from": 5,
+      "rep_to": 8,
+      "slots_per_arm": 2
+    }
+  },
+  "margin": 5,
+  "seed": 20261103,
+  "stagger_arms": 3,
+  "grading": "after",
+  "keep_workdirs": "move",
+  "currency": "CNY",
+  "pricing_cny_per_mtok": {
+    "cache_hit": 0.04,
+    "cache_miss": 2,
+    "output": 8,
+    "off_peak_factor": 0.5
+  },
+  "platform_label": null,
+  "env": {},
+  "provider_retry": 3,
+  "provider_health_probes": 3,
+  "provider_probe_s": 30,
+  "provider_fail_threshold": 3,
+  "adaptive_slots": true,
+  "max_parallel": 6,
+  "slot_shards": 2
+}

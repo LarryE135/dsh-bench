@@ -7,7 +7,7 @@
     python scorecard.py --demo --out demo                                  # 用模拟数据看图长什么样
 依赖：matplotlib（画图）；其余只用标准库。中文字体自动找 微软雅黑/黑体/苹方/Noto CJK，也可 --font 指定字体文件。
 
-算法（通俗版见 BENCHMARK.md 第 10 节）：
+算法（通俗版见 docs/设计.md 与 docs/流程-校准.md）：
   1. 题目得分 s(i,臂) = 该题 r 次重复里答对的比例（0~1）。
   2. 轴分 A(k,臂) = 轴 k 内各题得分的加权平均 ×100。权重默认都为 1；
      难度加权时 w_i = 0.5 + (1 − p_i)，p_i 是标准臂预跑时该题答对率——简单题权重 0.5（仍计分，作防退化底座），最难题 1.5。
@@ -16,14 +16,22 @@
   5. 相对标准：Δ轴分 = A(k,臂) − A(k,标准)，用“配对” bootstrap（同一批题同时重抽），画出 95% 区间和 −5 分非劣效线。
   6. 性价比指数 = (综合分_臂 / 综合分_标准) ÷ (平均每题费用_臂 / 平均每题费用_标准)；>1 表示同样的钱买到更多正确率。
 """
-import argparse, json, os, random
+import argparse, json, os, random, sys
 from collections import defaultdict
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 AXES = [  # (轴名, 所属维度, 判定函数：根据 task_id 前缀)
     ("算法编程", "编程", "code-lcb-"),
     ("工程编程", "编程", "code-poly-"),
+    ("多文件工程", "编程", "code-repo-"),
     ("表格处理", "日常办公", "office-ssb-"),
     ("文件办公", "日常办公", "office-self-"),
+    ("批量管线", "日常办公", "pipe-batch-"),
     ("知识问答", "知识", "know-"),
     ("长文阅读", "长任务注意力", "long-lb2-"),
     ("仓库检索", "长任务注意力", "long-needle-"),
@@ -200,32 +208,52 @@ def main():
     ap.add_argument("--runs", default="runs"); ap.add_argument("--base", default="std"); ap.add_argument("--out", default="scorecard")
     ap.add_argument("--weighting", choices=["none", "difficulty"], default="none"); ap.add_argument("--pre", default=None)
     ap.add_argument("--font", default=None); ap.add_argument("--demo", action="store_true")
+    ap.add_argument("--platform", default=None, help="只统计某个平台的运行（与 analyze.py 口径一致）")
+    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1，与 analyze.py 口径一致）")
+    ap.add_argument("--suite", default=None, help="只统计某个套件的题（与 analyze.py 口径一致）")
+    ap.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
     a = ap.parse_args()
     cost_ratio = {}
     if a.demo:
         recs, cost_ratio = demo_data()
     else:
-        import analyze, glob
-        # 单价只该有一份：原来这里写 0.006/0.3/1.2（比例恰好相同，费用比不受影响，但绝对金额
-        # 比 analyze 小 6.7 倍且没标单位）—— 审计 P3-2
-        price = dict(analyze.PRICE_DEFAULT)
-        if os.path.exists(a.config):
-            _c = json.load(open(a.config, encoding="utf-8"))
-            _t = _c.get("pricing_cny_per_mtok")
-            if not _t and _c.get("pricing_usd_per_mtok"):  # 兼容旧配置
-                _fx = float(_c.get("fx_usd_cny") or 7.0)
-                _t = {k: (v * _fx if isinstance(v, (int, float)) else v) for k, v in _c["pricing_usd_per_mtok"].items()}
-            price = {k: v for k, v in (_t or {}).items() if not k.startswith("_")} or price
+        import analyze, suites
+        price = analyze.load_price(a.config)
         loaded = analyze.load(a.runs, price)
+        if a.baseline:
+            import snapshot as _snap
+            snap_meta, snap_recs = _snap.load_snapshot(a.baseline)
+            loaded[snap_meta.get("arm") or a.base] = snap_recs
+        suite_set = suites.load_suite(a.suite)["task_set"] if a.suite else None
+        if a.platform or a.batch or suite_set is not None:
+            batch_of = {}
+            mf = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "manifest", "manifest.jsonl")
+            if os.path.exists(mf):
+                for l in open(mf, encoding="utf-8"):
+                    t = json.loads(l); batch_of[t["task_id"]] = t.get("batch") or "base"
+            for arm in list(loaded):
+                loaded[arm] = {k: r for k, r in loaded[arm].items()
+                               if (not a.platform or (r.get("host") or "unknown") == a.platform)
+                               and (not a.batch or batch_of.get(k[0], "base") == a.batch)
+                               and (suite_set is None or k[0] in suite_set)}
+                if not loaded[arm]:
+                    del loaded[arm]
         recs = {arm: list(v.values()) for arm, v in loaded.items()}
-        _bs = [r for r in recs.get(a.base, []) if not r.get("usage_missing")]  # 漏记不能按 0 元进基准
-        bc = sum(r["usage"].get("cost", 0) for r in _bs) / max(len(_bs), 1)
-        for arm, rs in recs.items():
-            if arm != a.base and bc > 0:
-                # 代理没记到账的记录不能按 0 元参与（会把费用比拉向 1）
-                paid = [r for r in rs if not r.get("usage_missing")]
-                cost_ratio[arm] = (sum(r["usage"].get("cost", 0) for r in paid) / max(len(paid), 1) / bc) if paid else None
+        # 与 analyze.py 统一费用比口径（审计 R3）：只在「两臂都记到账的共同题」上按题均值之和求比
+        B = loaded.get(a.base, {})
+        for arm, A in loaded.items():
+            if arm == a.base or not B:
+                continue
+            common = {t for t, _ in A} & {t for t, _ in B}
+            Aok = {k: v for k, v in A.items() if k[0] in common and not v.get("usage_missing")}
+            Bok = {k: v for k, v in B.items() if k[0] in common and not v.get("usage_missing")}
+            ccom = {t for t, _ in Aok} & {t for t, _ in Bok}
+            if ccom:
+                ca = analyze.per_item({k: v for k, v in Aok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost", 0))
+                cb = analyze.per_item({k: v for k, v in Bok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost", 0))
+                den = sum(cb.values())
+                cost_ratio[arm] = (sum(ca.values()) / den) if den > 0 else None
     weights = {}
     if a.weighting == "difficulty":
         import glob
@@ -238,8 +266,10 @@ def main():
     order = sorted(recs, key=lambda x: (x != a.base, rank.index(x) if x in rank else 9, x))
     scores = {arm: item_scores(recs[arm]) for arm in order}  # 标准臂放第一列
     res = compute(scores, weights, a.base)
+    if not res["axes"]:
+        return 1
     cost = {arm: {"cost_ratio": cr, "value_index": (res["overall"][arm] / res["overall"][a.base]) / cr}
-            for arm, cr in cost_ratio.items() if cr > 0} if a.base in res["overall"] else None
+            for arm, cr in cost_ratio.items() if cr is not None and cr > 0 and res["overall"].get(a.base, 0) > 0} if a.base in res["overall"] else None
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     title = "DSH-Bench 多维能力评分卡" + ("（模拟数据示例，非真实结果）" if a.demo else "")
     try:  # matplotlib 是可选依赖：没装也要出 md/json，不能让报告整份失败
@@ -250,7 +280,8 @@ def main():
     open(a.out + ".md", "w", encoding="utf-8").write(f"# {title}\n\n权重：{a.weighting}\n\n" + md)
     json.dump({"result": res, "cost": cost, "weighting": a.weighting}, open(a.out + ".json", "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=list)
     print(md)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

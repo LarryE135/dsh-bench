@@ -13,8 +13,8 @@ PROMPTS = os.path.join(os.path.dirname(HERE), "prompts")
 CASE_SECONDS = 6
 
 TEMPLATE_OF = {"mcq": "choice", "exact_int": "integer", "lcb_stdio": "algo_stdio", "lcb_functional": "algo_func",
-               "polyglot_python": "code_project", "polyglot_javascript": "code_project", "ssb_cells": "sheet",
-               "self_chain": "longtask"}  # 其余 self_o_* → office
+               "polyglot_python": "code_project", "polyglot_javascript": "code_project", "repo_python": "code_repo",
+               "ssb_cells": "sheet", "self_chain": "longtask", "self_json_strict": "office"}  # 其余 self_o_* → office
 
 
 def template_name(task):
@@ -52,6 +52,8 @@ def body_and_vars(task):
         m = re.search(r"请修改当前目录下的 (\S+) 完成上述练习", s)
         v = {"file": m.group(1) if m else "源文件", "lang": "Python " if g.endswith("python") else "JavaScript（Node.js）"}
         s = _cut(s, "请修改当前目录下的")
+    elif g == "repo_python":
+        pass  # 多文件工程题面正文已自洽，直接配 prompts/code_repo.md 交付要求
     elif g == "mcq":
         s = _cut(s, "请把你的最终答案只写一个大写选项字母")
         s = re.sub(r"^长文阅读题。材料在当前目录的 (\S+)（很长，请自己决定怎么读）。",

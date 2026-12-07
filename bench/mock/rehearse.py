@@ -10,6 +10,12 @@
 """
 import argparse, glob, json, os, shutil, subprocess, sys, tempfile, time
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(os.path.dirname(HERE))          # 包根目录
 PY = sys.executable
@@ -48,11 +54,13 @@ def pick_tasks(pkg, limit):
 
 
 def build(pkg, root, tids):
-    for d in ("bench", "prompts", "overlays", "manifest", "docker"):
+    for d in ("bench", "prompts", "overlays", "manifest", "docker", "suites"):
         src = os.path.join(pkg, d)
         if os.path.isdir(src):
             shutil.copytree(src, os.path.join(root, d))
     shutil.copy2(os.path.join(pkg, "config.example.json"), os.path.join(root, "config.example.json"))
+    if os.path.exists(os.path.join(pkg, "VERSION")):
+        shutil.copy2(os.path.join(pkg, "VERSION"), os.path.join(root, "VERSION"))
     os.makedirs(os.path.join(root, "tasks"))
     for tid in tids:
         shutil.copytree(os.path.join(pkg, "tasks", tid), os.path.join(root, "tasks", tid))
@@ -72,6 +80,8 @@ def build(pkg, root, tids):
     cfg["stages"]["stage2"]["rep_from"] = 2
     cfg["stages"]["stage2"]["rep_to"] = 4
     cfg["stages"]["stage2"]["slots_per_arm"] = 2
+    cfg["provider_health_probes"] = 1
+    cfg["slot_shards"] = 1
     # mock dsh 提供不了 agent preset（它只合成几行配置），保真检查无法端到端跑；
     # 改成直接调用 compare() 验语义（见 setup 的「保真门禁」一条），所以这里把 preset 留空。
     for _arm in cfg["arms"].values():
@@ -83,7 +93,7 @@ def build(pkg, root, tids):
 
 def run(root, step, extra=(), timeout=3600):
     cmd = [PY, os.path.join(root, "bench", "bench.py"), step, *extra]
-    env = dict(os.environ); env["DSHBENCH_SKIP_JS_CACHE"] = "1"
+    env = dict(os.environ); env["DSHBENCH_SKIP_JS_CACHE"] = "1"; env["PYTHONUTF8"] = "1"
     t0 = time.time()
     p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
     dt = time.time() - t0
@@ -173,6 +183,7 @@ def main():
         p = run(root, "smoke")
         sm = [r for f in glob.glob(os.path.join(root, "runs_smoke", "results_*.jsonl")) for r in jl(f)]
         n_smoke = len(json.load(open(os.path.join(root, "config.json"), encoding="utf-8"))["smoke_tasks"])
+        results.append(check("smoke: 返回码为 0（含工具面实测通过）", p.returncode == 0, f"rc={p.returncode}"))
         results.append(check("smoke: 每臂把每道冒烟题都跑了", len(sm) == len(arm_names) * n_smoke, str(len(sm)) + "/" + str(len(arm_names) * n_smoke)))
         us = [u for f in glob.glob(os.path.join(root, "runs_smoke", "usage_*.jsonl")) for u in jl(f)]
         results.append(check("smoke: 代理记到了请求", len(us) > 0, f"{len(us)} 条"))
@@ -186,7 +197,7 @@ def main():
         got = fin.get("final") or fin.get("ids") or []
         n_keep = len(got)
         results.append(check("calibrate: 选出了正式题单", n_keep > 0, str(n_keep) + " 题"))
-        pre = [json.loads(l) for f in glob.glob(os.path.join(root, "runs_pre", "results_std_r*.jsonl")) for l in open(f)]
+        pre = [json.loads(l) for f in glob.glob(os.path.join(root, "runs_pre", "results_std_r*.jsonl")) for l in open(f, encoding="utf-8")]
         by_task = {}
         for r in pre:
             by_task.setdefault(r["task_id"], []).append(r)
@@ -196,8 +207,17 @@ def main():
                              not [t for t in solved_main if t not in kept_ids],
                              str(len(solved_main)) + " 道全对的正式题，入选 " + str(len([t for t in solved_main if t in kept_ids]))))
         ssb = [t for t in tids if "ssb" in t]
-        results.append(check("calibrate: 判分器报错的题被剔除（无 openpyxl 的表格题）",
-                             all(t not in [g["task_id"] if isinstance(g, dict) else g for g in got] for t in ssb)))
+        try:
+            __import__("openpyxl")
+            has_openpyxl = True
+        except ImportError:
+            has_openpyxl = False
+        if ssb and not has_openpyxl:
+            results.append(check("calibrate: 判分器报错的题被剔除（无 openpyxl 的表格题）",
+                                 all(t not in kept_ids for t in ssb)))
+        elif ssb:
+            results.append(check("calibrate: 有 openpyxl 时表格题未因缺库报错",
+                                 not any("grader_error" in (r.get("detail") or {}) for r in pre if r["task_id"] in ssb)))
 
         p = run(root, "stage1")
         res = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
@@ -223,11 +243,11 @@ def main():
         last_run_end = max((r.get("ts") or 0) + (r.get("wall_s") or 0) for r in att)
         results.append(check("隔离: 评分全部发生在最后一题作答结束之后", all((r.get("graded_at") or 0) >= last_run_end for r in res)))
         ua = [u for f in glob.glob(os.path.join(root, "runs", "usage_*.jsonl")) for u in jl(f)]
-        tot_cost = sum((u.get("cache_read_input_tokens", 0) * 0.006 + u.get("input_tokens", 0) * 0.3 +
-                        u.get("output_tokens", 0) * 1.2) / 1e6 for u in ua)
+        tot_cost = sum((u.get("cache_read_input_tokens", 0) * 0.04 + u.get("input_tokens", 0) * 2.0 +
+                        u.get("output_tokens", 0) * 8.0) / 1e6 for u in ua)
         results.append(check("stage1: 每条用量都打上了 tag（费用能落到题上）",
                              len(ua) > 0 and all(u.get("tag") for u in ua), str(len(ua)) + " 条"))
-        results.append(check("stage1: 费用算出来不是 0", tot_cost > 0, "$%.4f" % tot_cost))
+        results.append(check("stage1: 费用算出来不是 0", tot_cost > 0, "¥%.4f" % tot_cost))
 
         run(root, "interim")
         it = open(os.path.join(root, "interim.md"), encoding="utf-8").read() if os.path.exists(os.path.join(root, "interim.md")) else ""
@@ -269,17 +289,20 @@ def main():
                                 "source": "x", "stratum": "x", "role": "main", "status": "leak_blocked",
                                 "wall_s": 0.1, "pass": False, "frac": 0.0, "detail": {}, "tag": "x",
                                 "graded": False}) + "\n")
+        _env = dict(os.environ); _env["PYTHONUTF8"] = "1"
         p = subprocess.run([PY, os.path.join(root, "bench", "analyze.py"), "--runs", os.path.join(root, "runs"),
-                            "--base", "std"], cwd=root, capture_output=True, text=True, encoding="utf-8")
+                            "--base", "std"], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", env=_env)
         results.append(check("analyze: 被拦下的运行不计入正确率（只在健康度表里）",
-                             "FAKE-BLOCKED" not in p.stdout and "自检拦下" in p.stdout))
+                             "FAKE-BLOCKED" not in (p.stdout or "") and "自检拦下" in (p.stdout or "")))
         run(root, "status")
     finally:
         api.terminate()
     print("\n======= 演练结论 =======")
     print(f"通过 {sum(results)}/{len(results)} 项")
-    if not a.keep:
-        print(f"（演练目录保留在 {root}，方便复查；加 --keep 之外会自动保留）")
+    if a.keep:
+        print(f"（--keep：演练目录保留在 {root}）")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
     return 0 if all(results) else 1
 
 

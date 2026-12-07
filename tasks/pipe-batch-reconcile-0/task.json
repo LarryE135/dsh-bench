@@ -1,0 +1,13 @@
+{
+ "task_id": "pipe-batch-reconcile-0",
+ "license": "自建（CC0）",
+ "batch": "plugin_v1",
+ "role": "suite",
+ "dimension": "日常办公",
+ "source": "自建批量文件管线任务",
+ "source_id": "pipe/reconcile#0",
+ "stratum": "reconcile",
+ "grader": "self_o_region",
+ "prompt": "`settlements/` 下有 60 个分渠道日结 CSV 文件（`settlements/ch_*/day_XX.csv`，全部为 UTF-8 BOM + CRLF），表头为 `order_id,channel,currency,kind,amount,rev,updated_at,status`。\n注意：`order_id` 带前导零（必须按字符串处理），同一订单可能在多个日结文件里重复导出或出现多个修订版本（`rev`）。\n请按以下规则对账并输出 `reconciled.csv`（表头 `channel,currency,valid_orders,net_amount`，按 `(channel, currency)` 升序）：\n1. 按 `order_id` 去重，只保留 `rev` 最大的一条（`rev` 相同时取 `updated_at` 字典序更大的一条）；\n2. 剔除最终状态为 `status == \"VOID\"` 的订单；\n3. 按 `(channel, currency)` 汇总有效订单数 `valid_orders` 和净结算金额 `net_amount`（`CAPTURE` 计正、`REFUND` 计负，保留 2 位小数，须避免浮点误差）。",
+ "timeout_s": 1200
+}
