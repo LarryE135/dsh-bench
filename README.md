@@ -91,8 +91,10 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh snapshot --arm std --out baselines/std.json  # 可选：冻结基准臂，后续迭代只跑新臂 + --baseline 对比
 # 挂载仓库外测试集（例如公开题面 / 私有真值办公套件）：
 ./run.sh suites --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
+# 方式 A（推荐）：先在 config.json 配好 external_grader_cmd（或设 "grading": "manual"），再跑 stage1 + grade：
 ./run.sh stage1 --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
-./run.sh grade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
+# 方式 B：若 stage1 默认以内置结构校验完成初评，事后换用私有真值判分器时务必加 --runs runs --regrade（否则已评 rid 会被跳过）：
+./run.sh grade --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
 ```
 
 分阶段跑、断点续跑都是同一条命令：`stage1` 只补缺的遍数，`retry` 清掉失败状态后重跑。

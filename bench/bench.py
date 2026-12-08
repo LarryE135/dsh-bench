@@ -592,6 +592,48 @@ class Gate:
         self._log("close", paused_s=round(self.paused_total, 1))
 
 
+def _rec_matches_suite(r, want_sha, want_src, is_ext):
+    """核对历史记录与当前题目指纹/题源是否匹配，避免跨外部套件或改题后错误复用旧结果。"""
+    tid = r.get("task_id")
+    if tid not in want_sha:
+        return False
+    rsha = r.get("task_sha")
+    if rsha:
+        return rsha == want_sha[tid]
+    if is_ext:
+        return False
+    if want_src.get(tid) and r.get("source") and r.get("source") != want_src.get(tid):
+        return False
+    return True
+
+
+def _verify_graded_results(out_dir, want, last):
+    """自动评分（grading=after）后核实每份应评作答都有对应 rid 的有效评分记录且无 grader_error。"""
+    res_by_rid = {}
+    for fp in glob.glob(os.path.join(out_dir, "results_*.jsonl")):
+        for l in open(fp, encoding="utf-8"):
+            try:
+                r = json.loads(l)
+            except Exception:
+                continue
+            rid = r.get("rid")
+            if rid:
+                res_by_rid[rid] = r
+    missing_res = []
+    err_res = []
+    for k in want:
+        att = last.get(k)
+        if att is None or att.get("graded", True) is False:
+            continue
+        rid = att.get("rid")
+        res = res_by_rid.get(rid) if rid else None
+        if res is None or res.get("pass") is None:
+            missing_res.append(k)
+        elif "grader_error" in (res.get("detail") or {}):
+            err_res.append(k)
+    return missing_res, err_res
+
+
 # ---------------------------------------------------------------- 跑题（多槽并行）
 def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     """plan: [(arm, [reps...])]。每个槽一个记账代理 + 一个线程；同一臂内题目串行。
@@ -605,7 +647,7 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     if shards > 1:
         ids_all = [t["task_id"] for t in run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))]
-        if only:
+        if only is not None:
             ids_all = [i for i in ids_all if i in only]
         groups = [set(ids_all[j::shards]) for j in range(shards)]
         expanded = []
@@ -686,8 +728,11 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     mode = run_bench.grading_mode(cfg)
     # v1.6 对账：计划跑多少次、实际完成多少次。少跑（崩溃/丢目录/异常）不能当“跑完了”
     tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
-    if only:
+    if only is not None:
         tasks = [t for t in tasks if t["task_id"] in only]
+    is_ext = is_external_dir(tdir)
+    want_sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tdir, t["task_id"])) for t in tasks}
+    want_src = {t["task_id"]: t.get("source") for t in tasks}
     # v1.7：按结果文件对账，而不是按“这一次调用跑了几道”。
     # v1.6 用本次计数，续跑时（大部分题已完成被跳过）必然误报“少跑”；历史上的 crash 行修好重跑后也会永久报错；
     # 而 leak_blocked/dry 也被算成“完成”。这里以每个 (臂, 题, 重复) 的**最后一条**记录为准，只有真正判过分才算完成。
@@ -699,6 +744,8 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
             try:
                 r = json.loads(l)
             except Exception:
+                continue
+            if not _rec_matches_suite(r, want_sha, want_src, is_ext):
                 continue
             k = (r.get("arm"), r.get("task_id"), r.get("rep"))
             if k in last:
@@ -721,7 +768,17 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
         # v1.9：测试与评分隔离。整段作答全部结束、且对账通过后才进入评分（after）；manual 只作答。
         if mode == "after":
             print("\n== 作答阶段结束，开始统一评分（答案此时才逐题临时解出）")
-            grade_runs_dir(out_dir, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"))
+            grc = grade_runs_dir(out_dir, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"))
+            if grc != 0:
+                print(f" {BAD} 自动评分失败（grade_runs.py 退出码 {grc}）：请检查评分报错后重跑 grade。")
+                return False
+            miss_r, err_r = _verify_graded_results(out_dir, want, last)
+            if miss_r or err_r:
+                if miss_r:
+                    print(f" {BAD} 自动评分后仍有 {len(miss_r)} 份答卷缺少有效评分记录（例如 {miss_r[0]}）。")
+                if err_r:
+                    print(f" {BAD} 自动评分后仍有 {len(err_r)} 份答卷存在 grader_error（例如 {err_r[0]}）。")
+                return False
         elif mode == "manual":
             print(f"\n作答完成，尚未评分。评分：python bench/bench.py grade --runs {os.path.basename(out_dir)}（可以在另一台工具齐全的机器上做）")
         return True
@@ -813,11 +870,15 @@ def cmd_smoke(a):
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
     ok = run_slots(cfg, plan, "all", out, only=ids, tasks_dir=tdir)
+    grade_bad = 0
+    if not ok:
+        grade_bad += 1
     if run_bench.grading_mode(cfg) == "manual":  # 冒烟要验证评分也通，manual 模式下这里也顺手评掉
-        grade_runs_dir(out, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"))
+        if grade_runs_dir(out, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd")) != 0:
+            grade_bad += 1
     import analyze
     price = analyze.load_price(CONFIG)  # v1.7.5：跟随 currency/价表，不再写死 usd 键
-    res = analyze.load(out, price); bad = 0
+    res = analyze.load(out, price); bad = grade_bad
     models = set()
     for p in glob.glob(os.path.join(out, "usage_*.jsonl")):
         for l in open(p, encoding="utf-8"):
@@ -926,6 +987,16 @@ def cmd_pre(a):
         s_ids = suites.load_suite(a.suite)["task_set"]
         only = s_ids if only is None else (only & s_ids)
         split = "all"
+    _pool_tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
+    if only is not None:
+        _have = {t["task_id"] for t in _pool_tasks}
+        if not only:
+            print(f" {BAD} --batch/--suite 过滤后没有剩下任何题目")
+            return 2
+        _miss = sorted(set(only) - _have)
+        if _miss:
+            print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
+            return 2
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
     return 0 if run_slots(cfg, [("std", r) for r in split_reps(reps, a.slots or len(reps))], split,
@@ -951,8 +1022,8 @@ def cmd_calibrate(a):
     return rc
 
 
-def latest_records(out_dir, arms=None):
-    """同一 (臂, 题, 重复) 只取最新一条（按 ts），attempts 与 results 一起看。"""
+def latest_records(out_dir, arms=None, predicate=None):
+    """同一 (臂, 题, 重复) 只取最新一条（按 ts），attempts 与 results 一起看；先按 predicate 过滤再去重。"""
     last = {}
     for fp in glob.glob(os.path.join(out_dir, "attempts_*.jsonl")) + glob.glob(os.path.join(out_dir, "results_*.jsonl")):
         for l in open(fp, encoding="utf-8"):
@@ -962,6 +1033,8 @@ def latest_records(out_dir, arms=None):
                 continue
             if arms and r.get("arm") not in arms:
                 continue
+            if predicate and not predicate(r):
+                continue
             k = (r.get("arm"), r.get("task_id"), r.get("rep"))
             if k not in last or (r.get("ts") or 0) >= (last[k].get("ts") or 0):
                 last[k] = r
@@ -969,55 +1042,70 @@ def latest_records(out_dir, arms=None):
 
 
 def _kill_eval_containers():
-    """把还在跑评测的容器（名字 wk-*）停掉。Ctrl+C / SIGTERM 时 kill_tree 只杀 docker CLI，
-    容器本身会活着继续对着已经关掉的代理重试（审计 P1-2 实测）。"""
-    if not shutil.which("docker"):
+    """仅终止本进程实际启动并登记过的评测容器，绝不扫描或误杀其他评测进程/无关项目的 wk-* 容器。"""
+    owned = isolation.owned_containers()
+    if not owned or not shutil.which("docker"):
         return 0
     n = 0
-    try:
-        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True,
-                             text=True, timeout=30).stdout
-        for name in out.split():
-            if name.startswith("wk-") and not name.startswith("wk-px-"):
-                isolation.docker_kill(name[3:])
-                n += 1
-    except Exception:
-        pass
+    for rid in owned:
+        try:
+            isolation.docker_kill(rid)
+            n += 1
+        except Exception:
+            isolation.unregister_container(rid)
     return n
 
 
-atexit.register(_kill_eval_containers)  # 非正常退出也尽量不留容器
+atexit.register(_kill_eval_containers)  # 非正常退出时只清理本进程自己启动的评测容器
+
 
 def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     """v1.9.2 收尾硬校验：这一轮到底跑成了没有。
-    三件事：每个臂有没有 plan 要求的那么多 ok；有没有 provider_error 残留；上游错误率是多少。
-    任一不达标 → 返回 False（不进入 interim，避免对着 146/990 的数据算区间）。"""
-    # --only / --batch / --suite 是抽查或分级套件，期望值要按筛选后的题数算（审计 R11）
-    _all = run_bench.load_tasks(tasks_dir or TASKS, split, grader_cmd=cfg.get("external_grader_cmd"))
-    tasks = len([t for t in _all if not only or t["task_id"] in only])
-    if only:
-        print("（筛选运行：只跑 %d 题，对账按这个数算）" % tasks)
-    exp = {}
-    for arm, reps in plan:
-        exp[arm] = exp.get(arm, 0) + len(reps) * tasks
-    recs = latest_records(out_dir, set(exp))
-    have = collections.Counter(); bad = collections.Counter(); other = collections.Counter()
-    for (arm, _t, _r), r in recs.items():
+    只核对本轮计划内的 (臂, 题, 重复) 集合：每个臂计划项是否全部 ok、有无 provider_error/缺失、上游错误率是否达标。
+    任一不达标 → 返回 False（不进入 interim，避免拿历史成功记录或残缺数据充数）。"""
+    tdir = tasks_dir or TASKS
+    _all = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
+    plan_tasks = [t for t in _all if only is None or t["task_id"] in only]
+    if only is not None:
+        print("（筛选运行：只跑 %d 题，对账按这个数算）" % len(plan_tasks))
+    is_ext = is_external_dir(tdir)
+    want_sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tdir, t["task_id"])) for t in plan_tasks}
+    want_src = {t["task_id"]: t.get("source") for t in plan_tasks}
+    want_keys = set()
+    for entry in plan:
+        arm, reps = entry[0], entry[1]
+        slot_only = entry[2] if len(entry) > 2 else None
+        for rep in reps:
+            for t in plan_tasks:
+                if slot_only is None or t["task_id"] in slot_only:
+                    want_keys.add((arm, t["task_id"], rep))
+    exp = collections.Counter(arm for arm, _, _ in want_keys)
+    recs = latest_records(out_dir, set(exp), predicate=lambda r: _rec_matches_suite(r, want_sha, want_src, is_ext))
+    have = collections.Counter(); bad = collections.Counter(); miss = collections.Counter(); other = collections.Counter()
+    for k in want_keys:
+        arm = k[0]
+        r = recs.get(k)
+        if r is None:
+            miss[arm] += 1
+            continue
         st = str(r.get("status") or "")
         if st == "ok":
             have[arm] += 1
         elif st == "provider_error":
             bad[arm] += 1
-        elif r.get("graded") is False or st not in ("ok", "timeout"):
+        else:
             other[st] += 1
     print("\n== 本轮对账（v1.9.2：供应商错误不算答案）")
     ok = True
     for arm in sorted(exp):
-        line = f" {OK if have[arm] >= exp[arm] else BAD} {arm:9s} ok {have[arm]}/{exp[arm]}"
+        arm_ok = (have[arm] == exp[arm] and bad[arm] == 0 and miss[arm] == 0)
+        line = f" {OK if arm_ok else BAD} {arm:9s} ok {have[arm]}/{exp[arm]}"
         if bad[arm]:
             line += f"；provider_error {bad[arm]}"
+        if miss[arm]:
+            line += f"；缺失 {miss[arm]}"
         print(line)
-        ok &= have[arm] >= exp[arm] and bad[arm] == 0
+        ok &= arm_ok
     if other:
         print(f" {WARN} 其它未完成状态：" + "，".join(f"{k} {v}" for k, v in other.items()))
     # 上游错误率：代理按状态码记过，这里汇总；再加熔断日志里的暂停时长

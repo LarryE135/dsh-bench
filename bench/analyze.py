@@ -46,15 +46,22 @@ def load_price(path):
 
 BLOCKED = {}
 _SEEN = {}  # v1.7.6：去重用（arm, task, rep）→ 最新记录
+TOKEN_KEYS = (
+    "prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
+    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+)
 
 
-def load(runs, price):
+def load(runs, price, platform=None):
     BLOCKED.clear()
     _SEEN.clear()
     res = defaultdict(dict)  # arm -> (task, rep) -> rec
     for p in glob.glob(os.path.join(runs, "results_*.jsonl")):
         for l in open(p, encoding="utf-8"):
             r = json.loads(l)
+            # 先按平台过滤再去重：否则后跑的 Linux 记录会在去重期覆盖同格的 Windows 记录，导致 --platform windows 丢样
+            if platform and (r.get("host") or "unknown") != platform:
+                continue
             # leak_suspect：运行中读到过答案/题号的痕迹。README 承诺「出现即判失败」，
             # 但原来只标记不剔除，读到答案的样本照样进配对（通常还只污染一侧 → 系统性偏差）。
             if r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False or r.get("leak_suspect"):
@@ -77,19 +84,29 @@ def load(runs, price):
             if not u.get("tag"):
                 continue
             m = use[u["tag"]]
-            hit = u.get("prompt_cache_hit_tokens", u.get("cache_read_input_tokens", 0)) or 0
-            miss = u.get("prompt_cache_miss_tokens")
-            if miss is None:
-                miss = max(0, (u.get("prompt_tokens") or u.get("input_tokens") or 0) - (hit if "prompt_tokens" in u else 0)
-                           + (u.get("cache_creation_input_tokens") or 0))  # Anthropic 口径：写缓存的部分单列，按未命中计
-            out = u.get("completion_tokens", u.get("output_tokens", 0)) or 0
             dur = float(u.get("dur_s") or 0.0)
-            m["requests"] += 1; m["hit"] += hit; m["miss"] += miss; m["out"] += out
+            m["requests"] += 1
             m["api_s"] += dur
-            m["reasoning"] += u.get("reasoning_tokens", 0) or 0; m["tool_calls"] += u.get("tool_calls", 0) or 0
-            m["cost"] += (hit * price["cache_hit"] + miss * price["cache_miss"] + out * price["output"]) / 1e6
-            m["cost_nocache"] += ((hit + miss) * price["cache_miss"] + out * price["output"]) / 1e6  # 敏感性：假设缓存全没命中
-            req_seq[u["tag"]].append((float(u.get("ts") or 0.0), float(hit + miss), dur))
+            m["tool_calls"] += u.get("tool_calls", 0) or 0
+            # 区分「记到了请求/耗时」与「记到了真实 token」：只有 HTTP 200+耗时却缺 token 字段时不能当 0 元入账
+            has_tok = any(isinstance(u.get(k), (int, float)) for k in TOKEN_KEYS)
+            st_code = u.get("status")
+            is_ok_http = (st_code is None) or (isinstance(st_code, (int, float)) and 200 <= int(st_code) < 300)
+            if has_tok:
+                m["usage_ok_requests"] += 1
+                hit = u.get("prompt_cache_hit_tokens", u.get("cache_read_input_tokens", 0)) or 0
+                miss = u.get("prompt_cache_miss_tokens")
+                if miss is None:
+                    miss = max(0, (u.get("prompt_tokens") or u.get("input_tokens") or 0) - (hit if "prompt_tokens" in u else 0)
+                               + (u.get("cache_creation_input_tokens") or 0))  # Anthropic 口径：写缓存的部分单列，按未命中计
+                out = u.get("completion_tokens", u.get("output_tokens", 0)) or 0
+                m["hit"] += hit; m["miss"] += miss; m["out"] += out
+                m["reasoning"] += u.get("reasoning_tokens", 0) or 0
+                m["cost"] += (hit * price["cache_hit"] + miss * price["cache_miss"] + out * price["output"]) / 1e6
+                m["cost_nocache"] += ((hit + miss) * price["cache_miss"] + out * price["output"]) / 1e6  # 敏感性：假设缓存全没命中
+                req_seq[u["tag"]].append((float(u.get("ts") or 0.0), float(hit + miss), dur))
+            elif is_ok_http:
+                m["usage_missing_requests"] += 1
     for tag, seq in req_seq.items():
         seq.sort(key=lambda x: x[0])
         prompts = [x[1] for x in seq]
@@ -105,9 +122,9 @@ def load(runs, price):
     for arm in res:
         for k, r in res[arm].items():
             u = use.get(r["tag"])
-            # 代理没记到 ≠ 花了 0 元：留显式标记，统计时把这些记录从费用比里剔除
+            # 代理没记到 token（含「记了请求但 2xx 缺 token 字段」）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比剔除
             r["usage"] = dict(u) if u else {}
-            r["usage_missing"] = u is None
+            r["usage_missing"] = (u is None) or (u.get("usage_ok_requests", 0) == 0) or (u.get("usage_missing_requests", 0) > 0)
             # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
             ev = r.get("events")
             if (not isinstance(ev, dict) or "tool_stats" not in ev) and r.get("rid"):
@@ -180,15 +197,16 @@ def diagnostics(recs):
     """从代理、运行日志与事件流计算插件级诊断指标（轮次、工具密度、首轮/峰值上下文、API vs 本地工具耗时、
     代理早压缩信号，以及 v1.3 事件级工具耗时、裁切返工率与真实压缩事件）。"""
     rs = list(recs.values())
+    with_req = [r for r in rs if (r.get("usage") or {}).get("requests", 0) > 0]
     with_u = [r for r in rs if not r.get("usage_missing") and r.get("usage")]
-    turns = [r["usage"].get("requests", 0.0) for r in with_u]
-    tools = [r["usage"].get("tool_calls", 0.0) for r in with_u]
+    turns = [r["usage"].get("requests", 0.0) for r in with_req]
+    tools = [r["usage"].get("tool_calls", 0.0) for r in with_req]
     first_p = [r["usage"].get("first_prompt", 0.0) for r in with_u if r["usage"].get("first_prompt", 0.0) > 0]
     peak_p = [r["usage"].get("peak_prompt", 0.0) for r in with_u if r["usage"].get("peak_prompt", 0.0) > 0]
-    api_list = [r["usage"].get("api_s", 0.0) for r in with_u if r["usage"].get("api_s", 0.0) > 0]
+    api_list = [r["usage"].get("api_s", 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0]
     local_list = [max(0.0, float(r.get("wall_s") or 0.0) - r["usage"].get("api_s", 0.0))
-                  for r in with_u if r["usage"].get("api_s", 0.0) > 0]
-    wall_with_api = sum(float(r.get("wall_s") or 0.0) for r in with_u if r["usage"].get("api_s", 0.0) > 0)
+                  for r in with_req if r["usage"].get("api_s", 0.0) > 0]
+    wall_with_api = sum(float(r.get("wall_s") or 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0)
     comp_runs = [r for r in with_u if r["usage"].get("compactions", 0) > 0]
     nocomp_runs = [r for r in with_u if r["usage"].get("compactions", 0) == 0]
     tot_turns = sum(turns); tot_tools = sum(tools)
@@ -422,7 +440,7 @@ def main():
     global CONF
     CONF = a.conf
     price = load_price(a.config)
-    res = load(a.runs, price); L = []
+    res = load(a.runs, price, platform=a.platform); L = []
     baseline_notes = []
     try:
         _bench_ver = open(os.path.join(os.path.dirname(HERE), "VERSION"), encoding="utf-8").read().strip()
@@ -534,7 +552,7 @@ def main():
             "exit_nonzero": sum(str(r["status"]).startswith("exit") for r in rs),
             "grader_error": sum("grader_error" in (r.get("detail") or {}) for r in rs),
             "leak_suspect": sum(bool(r.get("leak_suspect", False)) for r in rs),
-            "usage_missing": sum(not r["usage"].get("requests") for r in rs),
+            "usage_missing": sum(bool(r.get("usage_missing", not r["usage"].get("requests"))) for r in rs),
             "blocked": BLOCKED.get(arm, 0),
         }
         report_data["health"].append(hrow)
@@ -674,8 +692,11 @@ def main():
                 "cost_ratio": _jnum(round(cr, 4)), "cost_ci": [_jnum(round(clo, 4)), _jnum(round(chi, 4))],
                 "cost_nocache_ratio": _jnum(round(nr, 4)), "wall_ratio": _jnum(round(wr, 4)),
             })
+            tok_cell = f"{tr:.2f} [{tlo:.2f}, {thi:.2f}]" if cost_items else "-"
+            cost_cell = f"{cr:.2f} [{clo:.2f}, {chi:.2f}]" if cost_items else "-"
+            nr_cell = f"{nr:.2f}" if cost_items else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | [{clo_c:+.1f}, {chi_c:+.1f}] | {ni} | "
-                     f"{b}/{c}, {mp:.3f} | {tr:.2f} [{tlo:.2f}, {thi:.2f}] | {cr:.2f} [{clo:.2f}, {chi:.2f}] | {nr:.2f} | {wr:.2f} |")
+                     f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr:.2f} |")
         for w in cluster_warn:
             report_data["meta"]["warnings"].append(w)
             L.append(f"\n> ⚠ 簇级警示：{w}\n")

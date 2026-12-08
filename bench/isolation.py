@@ -12,7 +12,7 @@
 所有名字都是中性的：工作目录 = <临时目录>/w/<12 位随机 ID>，profile = p + 6 位随机十六进制，
 覆盖层文件 = 1.yml、2.yml……。随机 ID → (臂, 题, 第几次) 的映射只写在 runner 侧的 runs/_map.jsonl。
 """
-import json, os, re, secrets, shutil, subprocess, sys, tempfile
+import json, os, re, secrets, shutil, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -423,5 +423,28 @@ def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt):
     return cmd + ["--json", prompt]
 
 
+# 本进程实际启动过的评测容器 ID 注册表：退出钩子只清理本进程自己创建的容器，绝不误杀其他进程或无关项目的 wk-* 容器
+_CONTAINER_LOCK = threading.Lock()
+OWNED_CONTAINERS = set()
+
+
+def register_container(rid):
+    if rid:
+        with _CONTAINER_LOCK:
+            OWNED_CONTAINERS.add(str(rid))
+
+
+def unregister_container(rid):
+    if rid:
+        with _CONTAINER_LOCK:
+            OWNED_CONTAINERS.discard(str(rid))
+
+
+def owned_containers():
+    with _CONTAINER_LOCK:
+        return sorted(OWNED_CONTAINERS)
+
+
 def docker_kill(rid):
     docker("kill", f"wk-{rid}", timeout=60)
+    unregister_container(rid)

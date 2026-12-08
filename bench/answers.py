@@ -69,6 +69,8 @@ def _load(tasks_dir):
 def pack(tasks_dir):
     buf = io.BytesIO(); n = 0
     old = _load(tasks_dir)
+    packed_hidden = []
+    packed_entries = set()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         if old:  # 保留已打包的题（增量加入新题，例如 GPQA）
             for info in old.infolist():
@@ -77,6 +79,7 @@ def pack(tasks_dir):
                     continue  # 题已从磁盘删掉（例如查出许可问题）：答案也要一起消失
                 if not os.path.isdir(os.path.join(tasks_dir, tid, "hidden")):
                     z.writestr(info, old.read(info))
+                    packed_entries.add(info.filename)
         for tid in sorted(os.listdir(tasks_dir)):
             hid = os.path.join(tasks_dir, tid, "hidden")
             if not os.path.isdir(hid):
@@ -84,9 +87,42 @@ def pack(tasks_dir):
             for root, _, files in os.walk(hid):
                 for f in files:
                     full = os.path.join(root, f)
-                    z.write(full, f"{tid}/" + os.path.relpath(full, hid).replace(os.sep, "/"))
-            shutil.rmtree(hid); n += 1
-    open(os.path.join(tasks_dir, PACK), "wb").write(_xor(buf.getvalue()))
+                    arc = f"{tid}/" + os.path.relpath(full, hid).replace(os.sep, "/")
+                    z.write(full, arc)
+                    packed_entries.add(arc)
+            packed_hidden.append(hid); n += 1
+    payload = _xor(buf.getvalue())
+    dst = os.path.join(tasks_dir, PACK)
+    fd, tmp = tempfile.mkstemp(prefix=".answers_", suffix=".tmp", dir=tasks_dir)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        # 写盘后重读并校验 ZIP 完整性，确认所有收录条目均可解出后再原子替换并清理明文 hidden/
+        with open(tmp, "rb") as vf:
+            raw_back = vf.read()
+        with zipfile.ZipFile(io.BytesIO(_xor(raw_back)), "r") as vz:
+            bad_member = vz.testzip()
+            if bad_member is not None:
+                raise RuntimeError(f"新答案包校验失败（损坏成员：{bad_member}）")
+            got_names = set(vz.namelist())
+            if not packed_entries.issubset(got_names):
+                raise RuntimeError("新答案包校验失败（缺少已打包条目）")
+        os.replace(tmp, dst)
+        _CACHE.clear()
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    for hid in packed_hidden:
+        shutil.rmtree(hid)
     print(f"packed {n} tasks -> {PACK}")
 
 
@@ -97,6 +133,7 @@ def unpack(tasks_dir):
         dst = os.path.join(tasks_dir, tid, "hidden", rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True); open(dst, "wb").write(z.read(info))
     os.remove(os.path.join(tasks_dir, PACK))
+    _CACHE.clear()
     print("unpacked —— 注意：_answers.bin 已被删除、答案现在是 tasks/<题>/hidden/ 明文；"
           "改完题务必 python bench/answers.py pack <tasks_dir> 收回，否则会把答案一起发出去")
 

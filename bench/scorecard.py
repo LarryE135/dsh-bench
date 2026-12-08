@@ -227,7 +227,7 @@ def main():
     else:
         import analyze, suites
         price = analyze.load_price(a.config)
-        loaded = analyze.load(a.runs, price)
+        loaded = analyze.load(a.runs, price, platform=a.platform)
         if a.baseline:
             import snapshot as _snap
             snap_meta, snap_recs = _snap.load_snapshot(a.baseline)

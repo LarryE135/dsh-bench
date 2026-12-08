@@ -676,5 +676,348 @@ class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
         self.assertAlmostEqual(sc["overall"]["ptc"], 100.0, places=2)
 
 
+class TestExternalAuditV13Fixes(unittest.TestCase):
+    def test_01_kill_eval_containers_only_kills_owned_containers(self):
+        import isolation
+        from unittest import mock
+
+        isolation.OWNED_CONTAINERS.clear()
+        killed = []
+        with mock.patch("shutil.which", return_value="/usr/bin/docker"), \
+             mock.patch.object(isolation, "docker_kill", side_effect=lambda rid: (killed.append(rid), isolation.unregister_container(rid))), \
+             mock.patch("subprocess.run", side_effect=AssertionError("should not enumerate docker ps")):
+            # No owned containers -> 0 kills, never touches wk-unrelated
+            self.assertEqual(bench_mod._kill_eval_containers(), 0)
+            self.assertEqual(killed, [])
+
+            isolation.register_container("owned1234567")
+            self.assertEqual(bench_mod._kill_eval_containers(), 1)
+            self.assertEqual(killed, ["owned1234567"])
+            self.assertEqual(isolation.owned_containers(), [])
+
+    def test_02_docker_grading_refuses_silent_host_fallback_with_external_grader(self):
+        import grade_runs
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            tasks_dir = os.path.join(td, "tasks")
+            tdir = os.path.join(tasks_dir, "O01")
+            runs_dir = os.path.join(td, "runs")
+            wdir = os.path.join(runs_dir, "_logs", "rid1", "work")
+            os.makedirs(os.path.join(tdir, "inputs"))
+            os.makedirs(os.path.join(wdir, "deliverables"))
+            open(os.path.join(tdir, "prompt.md"), "w", encoding="utf-8").write("test")
+            json.dump({"task_id": "O01", "outputs": {"a.csv": {"headers": ["id"]}}},
+                      open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
+            att = {"arm": "std", "task_id": "O01", "rep": 0, "rid": "rid1", "graded": True, "status": "ok"}
+
+            with mock.patch.object(grade, "grade") as m_host, \
+                 mock.patch.object(grade_runs, "_grade_in_docker") as m_docker:
+                with self.assertRaises(ValueError):
+                    grade_runs.grade_one(att, tasks_dir, runs_dir, use_docker=True, grader_cmd="echo ok")
+                self.assertEqual(m_host.call_count, 0)
+                self.assertEqual(m_docker.call_count, 0)
+
+            # CLI also fails fast with rc=2
+            env = dict(os.environ, PYTHONUTF8="1")
+            p = subprocess.run(
+                [sys.executable, os.path.join(BENCH, "grade_runs.py"),
+                 "--runs", runs_dir, "--tasks", tasks_dir, "--docker", "--grader-cmd", "echo ok"],
+                capture_output=True, text=True, encoding="utf-8", env=env,
+            )
+            self.assertEqual(p.returncode, 2)
+
+    def test_03_answers_pack_preserves_hidden_on_write_failure(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            hid = os.path.join(td, "T1", "hidden")
+            os.makedirs(hid)
+            ans = os.path.join(hid, "answer.json")
+            open(ans, "w", encoding="utf-8").write('{"answer":"A"}')
+
+            # Simulate failure at atomic replace: original hidden/ MUST survive and no .tmp left behind
+            with mock.patch("os.replace", side_effect=OSError("simulated disk full")):
+                with self.assertRaises(OSError):
+                    answers.pack(td)
+            self.assertTrue(os.path.isfile(ans))
+            self.assertFalse(os.path.exists(os.path.join(td, answers.PACK)))
+            self.assertEqual([f for f in os.listdir(td) if f.endswith(".tmp")], [])
+
+            # Normal pack succeeds and removes hidden/ after verification
+            answers.pack(td)
+            self.assertTrue(os.path.isfile(os.path.join(td, answers.PACK)))
+            self.assertFalse(os.path.exists(hid))
+
+    def test_04_rehearse_refuses_nonempty_root_and_preserves_existing_files(self):
+        mock_dir = os.path.join(BENCH, "mock")
+        if mock_dir not in sys.path:
+            sys.path.insert(0, mock_dir)
+        import rehearse
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            keep = os.path.join(td, "important.txt")
+            open(keep, "w", encoding="utf-8").write("do not delete")
+            with mock.patch("shutil.rmtree", side_effect=AssertionError("must never rmtree existing root")):
+                with self.assertRaises(SystemExit):
+                    rehearse.prepare_root(td)
+            self.assertTrue(os.path.isfile(keep))
+
+            empty = os.path.join(td, "empty_dir")
+            os.makedirs(empty)
+            rpath, owned = rehearse.prepare_root(empty)
+            self.assertEqual(os.path.abspath(rpath), os.path.abspath(empty))
+            self.assertFalse(owned)
+
+    def test_05_external_suite_change_triggers_rerun_via_task_sha(self):
+        import external_suite
+        import run_bench
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            suite_a = os.path.join(td, "suite_a")
+            tdir = os.path.join(suite_a, "O01")
+            os.makedirs(os.path.join(tdir, "inputs"))
+            open(os.path.join(tdir, "inputs", "in.csv"), "w", encoding="utf-8").write("id\n1\n")
+            open(os.path.join(tdir, "prompt.md"), "w", encoding="utf-8").write("Prompt version ONE")
+            json.dump({"task_id": "O01", "outputs": {"out.csv": {"headers": ["id"]}}},
+                      open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
+
+            runs_dir = os.path.join(td, "runs")
+            cfg = {
+                "seed": 1, "isolation": "env", "grading": "manual", "stagger_arms": False,
+                "work_root": os.path.join(td, "w"), "state_root": os.path.join(td, "st"),
+                "dsh_home": os.path.join(td, "h"), "common_patches": [],
+                "arms": {"std": {"profile": "p1", "patches": []}},
+            }
+            t1 = external_suite.load_task_dir(tdir)
+            sha1 = external_suite.task_fingerprint(t1, tdir)
+            os.makedirs(runs_dir)
+            # Pre-seed an attempt with sha1 (as if v1 already completed)
+            open(os.path.join(runs_dir, "attempts_std_r0_p8701.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"arm": "std", "task_id": "O01", "task_sha": sha1, "rep": 0, "rid": "r1",
+                            "graded": True, "status": "ok", "ts": 1.0}) + "\n"
+            )
+            with mock.patch.object(run_bench, "resolve_dsh", return_value=["echo"]), \
+                 mock.patch.object(run_bench, "tag"):
+                # Same content -> skipped (0 runs)
+                n_same = run_bench.run_slot(cfg, "std", [0], "all", suite_a, runs_dir, 8701, dry_run=True, log=lambda *_: None)
+                self.assertEqual(n_same, 0)
+
+                # Mutate prompt (same task_id + rep) -> fingerprint changes -> MUST run (1 run)
+                open(os.path.join(tdir, "prompt.md"), "w", encoding="utf-8").write("Prompt version TWO")
+                n_changed = run_bench.run_slot(cfg, "std", [0], "all", suite_a, runs_dir, 8701, dry_run=True, log=lambda *_: None)
+                self.assertEqual(n_changed, 1)
+
+    def test_06_tokenless_http200_usage_marked_missing_not_zero_cost_ratio(self):
+        with tempfile.TemporaryDirectory() as td:
+            res_std = [{"arm": "std", "task_id": "know-mmlupro-1", "rep": 0, "rid": "s1", "dimension": "知识",
+                        "status": "ok", "wall_s": 10.0, "graded": True, "pass": True, "tag": "s1", "ts": 100.0, "host": "linux", "detail": {}}]
+            res_ptc = [{"arm": "ptc", "task_id": "know-mmlupro-1", "rep": 0, "rid": "p1", "dimension": "知识",
+                        "status": "ok", "wall_s": 8.0, "graded": True, "pass": True, "tag": "p1", "ts": 100.0, "host": "linux", "detail": {}}]
+            # std has real tokens; ptc only logged HTTP 200 + dur_s with NO token fields!
+            usage_std = [{"tag": "s1", "status": 200, "dur_s": 2.0, "input_tokens": 100, "output_tokens": 50}]
+            usage_ptc = [{"tag": "p1", "status": 200, "dur_s": 1.5}]
+            for fn, rows in (("results_std_r0.jsonl", res_std), ("results_ptc_r0.jsonl", res_ptc),
+                             ("usage_std_r0.jsonl", usage_std), ("usage_ptc_r0.jsonl", usage_ptc)):
+                with open(os.path.join(td, fn), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+            loaded = analyze.load(td, analyze.PRICE_DEFAULT)
+            ptc_rec = loaded["ptc"][("know-mmlupro-1", 0)]
+            self.assertTrue(ptc_rec["usage_missing"])
+            self.assertEqual(ptc_rec["usage"]["requests"], 1)
+            self.assertAlmostEqual(ptc_rec["usage"]["api_s"], 1.5, places=4)
+
+            dg = analyze.diagnostics(loaded["ptc"])
+            self.assertTrue(dg["has_api_timing"])
+            self.assertAlmostEqual(dg["api_h"], 1.5 / 3600.0, places=6)
+
+            out_json = os.path.join(td, "report.json")
+            env = dict(os.environ, PYTHONUTF8="1")
+            p = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                "--runs", td, "--base", "std", "--json-out", out_json],
+                               capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            rep = json.load(open(out_json, encoding="utf-8"))
+            health_by_arm = {h["arm"]: h for h in rep["health"]}
+            self.assertEqual(health_by_arm["ptc"]["usage_missing"], 1)
+            self.assertIsNone(rep["paired"][0]["cost_ratio"])
+
+    def test_07_pre_empty_filter_returns_error_and_empty_only_runs_zero(self):
+        import run_bench
+        import types
+        from unittest import mock
+
+        orig_cfg = bench_mod.cfg_load
+        try:
+            bench_mod.cfg_load = lambda: {"pre_repeats": 1, "arms": {"std": {"enabled": True, "proxy_port": 8701}}}
+            args = types.SimpleNamespace(suite="plugin-stress", batch="base", slots=1, no_gate=False, sub_suite_dir=None, suite_dir=None)
+            with mock.patch.object(bench_mod, "health_gate", side_effect=AssertionError("must fail before health_gate")), \
+                 mock.patch.object(bench_mod, "run_slots", side_effect=AssertionError("must fail before run_slots")):
+                self.assertEqual(bench_mod.cmd_pre(args), 2)
+        finally:
+            bench_mod.cfg_load = orig_cfg
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = {"seed": 1, "isolation": "env", "grading": "manual",
+                   "work_root": td, "state_root": td, "dsh_home": td,
+                   "arms": {"std": {"profile": "p1", "patches": []}}}
+            with mock.patch.object(run_bench, "resolve_dsh", return_value=["echo"]):
+                n = run_bench.run_slot(cfg, "std", [0], "all", os.path.join(ROOT, "tasks"), td, 8701, only=set(), dry_run=True)
+                self.assertEqual(n, 0)
+
+    def test_08_run_slots_propagates_auto_grading_failure(self):
+        import run_bench
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            tasks_dir = os.path.join(td, "tasks")
+            tdir = os.path.join(tasks_dir, "T1")
+            os.makedirs(os.path.join(tdir, "workspace"))
+            json.dump({"task_id": "T1", "role": "main", "dimension": "知识", "source": "self",
+                       "grader": "exact_int", "prompt": "1+1"}, open(os.path.join(tdir, "task.json"), "w", encoding="utf-8"))
+            import external_suite
+            sha = external_suite.task_fingerprint(external_suite.load_task_dir(tdir), tdir)
+            out_dir = os.path.join(td, "runs")
+            os.makedirs(out_dir)
+            open(os.path.join(out_dir, "attempts_std_r0_p8701.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"arm": "std", "task_id": "T1", "task_sha": sha, "rep": 0, "rid": "r1",
+                            "graded": True, "status": "ok", "ts": 10.0}) + "\n"
+            )
+            cfg = {"isolation": "env", "grading": "after", "slot_shards": 1,
+                   "arms": {"std": {"proxy_port": 8791}}}
+
+            class DummyGate:
+                paused_total = 0.0
+                path = os.path.join(out_dir, "_gate.jsonl")
+                def close(self): pass
+
+            class DummySrv:
+                dropped = 0
+                def shutdown(self): pass
+
+            with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
+                 mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
+                 mock.patch.object(bench_mod, "port_free", return_value=True), \
+                 mock.patch.object(run_bench, "run_slot", return_value=0), \
+                 mock.patch.object(bench_mod, "grade_runs_dir", return_value=1):
+                self.assertFalse(bench_mod.run_slots(cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+
+            # Even if grade_runs_dir returns 0 without producing results_*.jsonl, verification must fail!
+            with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
+                 mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
+                 mock.patch.object(bench_mod, "port_free", return_value=True), \
+                 mock.patch.object(run_bench, "run_slot", return_value=0), \
+                 mock.patch.object(bench_mod, "grade_runs_dir", return_value=0):
+                self.assertFalse(bench_mod.run_slots(cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+
+    def test_09_platform_filter_applied_before_dedupe_across_tools(self):
+        import snapshot
+
+        with tempfile.TemporaryDirectory() as td:
+            # Windows run (ts=100) overwritten by later Linux run (ts=200) on the same (arm, task_id, rep)
+            rows_std = [
+                {"arm": "std", "task_id": "know-mmlupro-1", "rep": 0, "rid": "sw", "dimension": "知识",
+                 "status": "ok", "wall_s": 5.0, "graded": True, "pass": True, "tag": "sw", "ts": 100.0, "host": "windows", "detail": {}},
+                {"arm": "std", "task_id": "know-mmlupro-1", "rep": 0, "rid": "sl", "dimension": "知识",
+                 "status": "ok", "wall_s": 5.0, "graded": True, "pass": False, "tag": "sl", "ts": 200.0, "host": "linux", "detail": {}},
+            ]
+            rows_ptc = [
+                {"arm": "ptc", "task_id": "know-mmlupro-1", "rep": 0, "rid": "pw", "dimension": "知识",
+                 "status": "ok", "wall_s": 5.0, "graded": True, "pass": True, "tag": "pw", "ts": 100.0, "host": "windows", "detail": {}},
+                {"arm": "ptc", "task_id": "know-mmlupro-1", "rep": 0, "rid": "pl", "dimension": "知识",
+                 "status": "ok", "wall_s": 5.0, "graded": True, "pass": False, "tag": "pl", "ts": 200.0, "host": "linux", "detail": {}},
+            ]
+            for fn, rows in (("results_std_r0.jsonl", rows_std), ("results_ptc_r0.jsonl", rows_ptc)):
+                with open(os.path.join(td, fn), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+            win = analyze.load(td, analyze.PRICE_DEFAULT, platform="windows")
+            self.assertEqual(win["std"][("know-mmlupro-1", 0)]["rid"], "sw")
+            self.assertEqual(win["ptc"][("know-mmlupro-1", 0)]["rid"], "pw")
+
+            snap_p = os.path.join(td, "win.snap.json")
+            snap = snapshot.export_snapshot(td, "std", snap_p, platform="windows")
+            self.assertEqual(snap["n_records"], 1)
+            self.assertEqual(snap["records"][0]["rid"], "sw")
+
+            out_json = os.path.join(td, "win_rep.json")
+            sc_out = os.path.join(td, "win_sc")
+            env = dict(os.environ, PYTHONUTF8="1")
+            p1 = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                 "--runs", td, "--base", "std", "--platform", "windows", "--json-out", out_json],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            rep = json.load(open(out_json, encoding="utf-8"))
+            self.assertEqual(rep["paired"][0]["n_items"], 1)
+
+            p2 = subprocess.run([sys.executable, os.path.join(BENCH, "scorecard.py"),
+                                 "--runs", td, "--base", "std", "--platform", "windows", "--out", sc_out],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            sc = json.load(open(sc_out + ".json", encoding="utf-8"))
+            self.assertEqual(sc["result"]["overall"]["std"], 100.0)
+
+    def test_10_stage_summary_ignores_historical_unrelated_ok_records(self):
+        with tempfile.TemporaryDirectory() as td:
+            tasks_dir = os.path.join(td, "tasks")
+            for tid in ("T_PLAN", "T_HIST"):
+                os.makedirs(os.path.join(tasks_dir, tid, "workspace"))
+                json.dump({"task_id": tid, "role": "main", "dimension": "知识", "source": "self",
+                           "grader": "exact_int", "prompt": tid}, open(os.path.join(tasks_dir, tid, "task.json"), "w", encoding="utf-8"))
+            import external_suite
+            sha_plan = external_suite.task_fingerprint(external_suite.load_task_dir(os.path.join(tasks_dir, "T_PLAN")), os.path.join(tasks_dir, "T_PLAN"))
+            sha_hist = external_suite.task_fingerprint(external_suite.load_task_dir(os.path.join(tasks_dir, "T_HIST")), os.path.join(tasks_dir, "T_HIST"))
+            out_dir = os.path.join(td, "runs")
+            os.makedirs(out_dir)
+            with open(os.path.join(out_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8") as f:
+                # Historical OK on unrelated task + timeout on the single planned task
+                f.write(json.dumps({"arm": "std", "task_id": "T_HIST", "task_sha": sha_hist, "rep": 0, "rid": "h1", "status": "ok", "graded": True, "ts": 1.0}) + "\n")
+                f.write(json.dumps({"arm": "std", "task_id": "T_PLAN", "task_sha": sha_plan, "rep": 0, "rid": "p1", "status": "timeout", "graded": True, "ts": 2.0}) + "\n")
+
+            ok = bench_mod.stage_summary({}, [("std", [0])], out_dir, only={"T_PLAN"}, split="all", tasks_dir=tasks_dir)
+            self.assertFalse(ok)
+
+    def test_11_external_regrade_workflow_and_readme_doc(self):
+        readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        self.assertIn("--regrade --suite-dir", readme)
+
+        with tempfile.TemporaryDirectory() as td:
+            suite_dir = os.path.join(td, "ext")
+            tdir = os.path.join(suite_dir, "O01")
+            runs_dir = os.path.join(td, "runs")
+            wdir = os.path.join(runs_dir, "_logs", "rid1", "work")
+            os.makedirs(os.path.join(tdir, "inputs"))
+            os.makedirs(os.path.join(wdir, "deliverables"))
+            open(os.path.join(tdir, "prompt.md"), "w", encoding="utf-8").write("deliver out.csv")
+            json.dump({"task_id": "O01", "outputs": {"out.csv": {"headers": ["id"], "key": "id"}}},
+                      open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
+            open(os.path.join(wdir, "deliverables", "out.csv"), "w", encoding="utf-8").write("id\n1\n")
+            open(os.path.join(runs_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"arm": "std", "task_id": "O01", "rep": 0, "rid": "rid1", "graded": True, "status": "ok", "ts": 1.0}) + "\n"
+            )
+            env = dict(os.environ, PYTHONUTF8="1")
+            # 1) Initial structural grade
+            p1 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"), "--runs", runs_dir, "--tasks", suite_dir],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            r1 = json.loads(open(os.path.join(runs_dir, "results_std_r0.jsonl"), encoding="utf-8").read().strip())
+            self.assertEqual(r1["detail"].get("mode"), "structural_only")
+
+            # 2) Regrade with external grader cmd actually replaces structural score with external score
+            ext_cmd = json.dumps([sys.executable, "-c", 'import json; print(json.dumps({"task_id":"O01","Q":88.0,"valid":True}))'])
+            p2 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"),
+                                 "--runs", runs_dir, "--tasks", suite_dir, "--regrade", "--grader-cmd", ext_cmd],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            r2 = json.loads(open(os.path.join(runs_dir, "results_std_r0.jsonl"), encoding="utf-8").read().strip())
+            self.assertEqual(r2["detail"].get("schema"), "office_v5")
+            self.assertAlmostEqual(r2["frac"], 0.88, places=4)
+
+
 if __name__ == "__main__":
     unittest.main()

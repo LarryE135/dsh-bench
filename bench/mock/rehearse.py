@@ -120,14 +120,33 @@ def jl(path):
     return out
 
 
+def prepare_root(arg_root):
+    """准备演练根目录：绝不递归删除已有目录或已有文件。
+
+    - 未指定 `--root`：新建临时目录；
+    - 指定了不存在的路径：创建该目录；
+    - 指定了已存在的空目录：直接使用（退出清理时也不删除该父目录本身）；
+    - 指定了已存在的非空目录或文件：直接拒绝报错，防止误删用户数据。
+    返回 `(root_path, owned_root)`。
+    """
+    if not arg_root:
+        return tempfile.mkdtemp(prefix="rhrs_"), True
+    root = os.path.abspath(arg_root)
+    if os.path.exists(root):
+        if not os.path.isdir(root):
+            raise SystemExit(f"✘ --root 目标不是目录：{root}")
+        if os.listdir(root):
+            raise SystemExit(f"✘ 拒绝使用非空目录作为 --root：{root}（请指定不存在的新目录或空目录，避免误删已有文件）")
+        return root, False
+    os.makedirs(root)
+    return root, True
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--keep", action="store_true")
     ap.add_argument("--tasks", type=int, default=14); ap.add_argument("--root", default=None)
     a = ap.parse_args()
-    root = a.root or tempfile.mkdtemp(prefix="rhrs_")
-    if os.path.exists(root):
-        shutil.rmtree(root)
-    os.makedirs(root)
+    root, owned_root = prepare_root(a.root)
     tids = pick_tasks(PKG, a.tasks)
     build(PKG, root, tids)
     print(f"演练根目录 {root}\n题目 {len(tids)} 道：" + ", ".join(tids))
@@ -307,8 +326,18 @@ def main():
     print(f"通过 {sum(results)}/{len(results)} 项")
     if a.keep:
         print(f"（--keep：演练目录保留在 {root}）")
-    else:
+    elif owned_root:
         shutil.rmtree(root, ignore_errors=True)
+    else:
+        for entry in os.listdir(root):
+            p = os.path.join(root, entry)
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
     return 0 if all(results) else 1
 
 

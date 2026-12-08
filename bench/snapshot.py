@@ -32,7 +32,7 @@ import suites  # noqa: E402
 def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, platform=None, batch=None, tasks_dir=None):
     tasks_dir = tasks_dir or os.path.join(ROOT, "tasks")
     price = analyze.load_price(cfg_path)
-    loaded = analyze.load(runs_dir, price)
+    loaded = analyze.load(runs_dir, price, platform=platform)
     if arm not in loaded:
         raise SystemExit(f"在 {runs_dir} 里找不到臂「{arm}」的有效结果（可用：{sorted(loaded)}）")
     recs = loaded[arm]

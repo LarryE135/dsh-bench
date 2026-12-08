@@ -1,5 +1,24 @@
 # 变更记录
 
+## 1.3.1 — v1.3.0 深度审计修复（11 项 P1/P2）
+
+### P1 修复（安全、隔离与数据正确性）
+
+- **Docker 容器归属隔离（`bench/isolation.py`、`bench/run_bench.py`、`bench/bench.py`）**：维护本进程实际创建的评测容器注册表 `OWNED_CONTAINERS`，退出钩子仅清理本进程登记过的容器，绝不枚举 `docker ps` 或误杀其他评测进程与无关项目的 `wk-*` 容器。
+- **Docker 判分禁止静默回退宿主机（`bench/grade_runs.py`）**：同时指定 `--docker` 与外部判分器（`--grader-cmd` / `external_grader_cmd` / `external_cmd`）时明确拒绝执行并报错退出，按实际执行环境准确记录 `graded_on`。
+- **答案包原子写入与写后校验（`bench/answers.py`）**：`pack()` 先写入同目录临时文件、`fsync` 并重新读取执行 `ZipFile.testzip()` 与条目完整性校验，原子替换 `_answers.bin` 成功后再清理源 `hidden/` 目录，避免写盘失败导致原始答案丢失。
+- **演练目录防误删（`bench/mock/rehearse.py`）**：`--root` 指向已存在的非空目录或文件时直接拒绝并保留原文件，绝不对其执行 `shutil.rmtree`。
+- **题面与输入指纹续跑核对（`bench/external_suite.py`、`bench/run_bench.py`、`bench/bench.py`）**：为每条作答/结果持久化 `task_sha`（覆盖题面、判分器与全部输入文件），跨外部套件或改题后同题号不再误复用旧作答。
+- **缺 token 请求不再按 0 元计费（`bench/analyze.py`）**：分别追踪请求数/耗时与是否带有效 token 字段；仅记到 HTTP 200 与耗时但缺少 token 字段的样本保留耗时统计、健康度表如实记入缺账数，并从费用比/token 比中剔除，不再产出 `0.0` 费用比。
+- **预跑空筛选快速报错（`bench/bench.py`、`bench/run_bench.py`）**：`pre` 在健康探针与启动代理前拦截空交集（如 `--suite plugin-stress --batch base`）并返回退出码 2；底层统一区分 `only is None` 与空集合 `set()`，杜绝静默扩成全库 170 题。
+- **自动判分失败向上传播（`bench/bench.py`）**：`grading="after"` 下校验 `grade_runs_dir` 返回码并逐条核实应评作答均已落盘有效评分且无 `grader_error`，任一异常即返回失败；`smoke` 同步检查评分退出码。
+
+### P2 修复（统计口径、对账与文档）
+
+- **先按平台过滤再去重（`bench/analyze.py`、`bench/scorecard.py`、`bench/snapshot.py`）**：`analyze.load(..., platform=...)` 先按 `--platform` 过滤再按 `(arm, task_id, rep)` 取最新时间戳，避免后跑的其他平台记录覆盖目标平台样本，报告、快照与评分卡三处口径完全一致。
+- **阶段对账限定本轮计划集合（`bench/bench.py`）**：`stage_summary` 仅统计本轮期望的 `(arm, task_id, rep)` 集合（并核对 `task_sha`），历史无关题目的 `ok` 记录不再掩盖当前轮次的超时/缺失。
+- **更新外部判分示例（`README.md`）**：明确区分预先配置外部判分器（或 `grading: "manual"`）与事后换真值判分必须加 `--runs runs --regrade`。
+
 ## 1.3.0 — 事件级诊断归因、外部套件挂载、通用 Provider 抽象与单文件交互式 HTML 报告
 
 ### 新增能力

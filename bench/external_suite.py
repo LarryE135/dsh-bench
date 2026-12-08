@@ -109,6 +109,62 @@ def load_tasks_from_dir(tasks_dir, split="all", grader_cmd=None):
     return out
 
 
+def task_fingerprint(task, tdir=None):
+    """计算单题内容指纹（题面 + 判分器 + 全部输入文件），防止跨外部套件或改题后错误复用旧作答。"""
+    tdir = os.path.abspath(tdir or (task.get("_task_dir") if isinstance(task, dict) else ""))
+    h = hashlib.sha256()
+    tid = str(task.get("task_id") or os.path.basename(tdir))
+    h.update(tid.encode("utf-8"))
+    h.update(b"\0")
+    h.update(str(task.get("grader") or "").encode("utf-8"))
+    h.update(b"\0")
+    try:
+        import prompting
+        prompt_text = prompting.render(task)
+    except Exception:
+        prompt_text = str(task.get("prompt") or "")
+    h.update(prompt_text.encode("utf-8", "replace"))
+    h.update(b"\0")
+    layout = task.get("_layout") if isinstance(task, dict) else None
+    if layout == "office_manifest" or (
+        not os.path.isdir(os.path.join(tdir, "workspace")) and os.path.isdir(os.path.join(tdir, "inputs"))
+    ):
+        in_dir = os.path.join(tdir, "inputs")
+        h.update(b"office_manifest\0")
+        outputs = task.get("outputs")
+        if outputs:
+            h.update(json.dumps(outputs, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+            h.update(b"\0")
+    else:
+        in_dir = os.path.join(tdir, "workspace")
+        h.update(b"standard\0")
+    if os.path.isdir(in_dir):
+        entries = []
+        for root, dirs, files in os.walk(in_dir):
+            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git", "__pycache__"))
+            for f in sorted(files):
+                fp = os.path.join(root, f)
+                rel = os.path.relpath(fp, in_dir).replace(os.sep, "/")
+                entries.append((rel, fp))
+        entries.sort(key=lambda x: x[0])
+        for rel, fp in entries:
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            try:
+                fh = hashlib.sha256()
+                with open(fp, "rb") as rf:
+                    while True:
+                        chunk = rf.read(65536)
+                        if not chunk:
+                            break
+                        fh.update(chunk)
+                h.update(fh.hexdigest().encode("ascii"))
+            except OSError:
+                h.update(b"UNREADABLE")
+            h.update(b"\n")
+    return h.hexdigest()[:16]
+
+
 def stage_workspace(task, tdir, wdir):
     """按题目布局准备被测 agent 的干净工作目录。
 

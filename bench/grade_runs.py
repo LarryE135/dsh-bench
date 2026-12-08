@@ -65,11 +65,21 @@ def _grade_in_docker(tdir, cp):
         return grade.result(False, grader_error=f"docker_grade_json: {ex!r}")
 
 
+def _task_uses_external_cmd(tdir, grader_cmd=None):
+    if grader_cmd:
+        return True
+    t = external_suite.load_task_dir(tdir)
+    if t and t.get("grader") == "external_cmd":
+        return True
+    return False
+
+
 def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None):
     """一条作答记录 → 一条结果记录（作答字段原样保留，补上 pass/frac/detail 和评分信息）。"""
     r = dict(att)
-    r["graded_at"] = time.time(); r["graded_on"] = _host() + ("+docker" if use_docker else ""); r["grader_node"] = socket.gethostname()
+    r["graded_at"] = time.time(); r["grader_node"] = socket.gethostname()
     if att.get("graded") is False:  # 没真正跑过（被拦下 / 崩溃 / dry），不判分
+        r["graded_on"] = _host() + ("+docker" if use_docker else "")
         r.update({"pass": False, "frac": 0.0})
         r["detail"] = att.get("detail") or {"skipped": att.get("status")}
         return r
@@ -81,14 +91,26 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None):
                 break
     work = os.path.join(runs_dir, "_logs", att["rid"], "work")
     if not os.path.isdir(tdir) or not os.path.isdir(work):
+        r["graded_on"] = _host() + ("+docker" if use_docker else "")
         r.update({"pass": False, "frac": 0.0, "graded": False, "status": "work_missing",
                   "detail": {"error": "题目目录或答卷存档不存在", "task_dir": os.path.isdir(tdir), "work": os.path.isdir(work)}})
         return r
+    if use_docker and _task_uses_external_cmd(tdir, grader_cmd=grader_cmd):
+        raise ValueError(
+            "不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd / external_cmd）混用："
+            "外部判分器依赖宿主机私有路径与脚本，不能静默回退到宿主机运行并记为 +docker。"
+            "请去掉 --docker 在宿主机运行外部判分器，或改用内置判分器。"
+        )
     tmp = tempfile.mkdtemp(prefix="dshb_regrade_")
     try:
         cp = os.path.join(tmp, "work")
         shutil.copytree(work, cp, symlinks=True)  # 在副本上判：判分器会往目录里放测试、跑代码，存档要保持原样
-        g = _grade_in_docker(tdir, cp) if (use_docker and not grader_cmd) else grade.grade(tdir, cp, grader_cmd=grader_cmd)
+        if use_docker:
+            r["graded_on"] = _host() + "+docker"
+            g = _grade_in_docker(tdir, cp)
+        else:
+            r["graded_on"] = _host()
+            g = grade.grade(tdir, cp, grader_cmd=grader_cmd)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"]})
@@ -115,6 +137,9 @@ def main():
             grader_cmd = json.load(open(a.config, encoding="utf-8")).get("external_grader_cmd")
         except Exception:
             grader_cmd = None
+    if a.docker and grader_cmd:
+        print("✘ 不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd）同时使用：外部判分器不能静默回退到宿主机运行。请去掉 --docker，或改用内置判分器。")
+        return 2
     runs = os.path.abspath(a.runs)
     atts = []
     for fp in sorted(glob.glob(os.path.join(runs, "attempts_*.jsonl"))):
