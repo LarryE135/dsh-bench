@@ -86,7 +86,7 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh smoke                        # 2 道题的冒烟：确认整条链路与工具面实测通过
 ./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴，适合 PR 迭代）
 ./run.sh stage1                       # 正式 v1-core：2 臂 × 104 题 × 5 遍（或 --suite full 跑 114 题）
-./run.sh grade                        # 判分（高安全场景可加 --docker 在 --network none 容器内隔离判分）
+./run.sh grade                        # 判分（Docker 作答默认容器判分，宿主机作答可加 --docker）
 ./run.sh report                       # 输出 report.md、交互式 report.html、disagreements.md 与 scorecard.png
 ./run.sh snapshot --arm std --out baselines/std.json  # 可选：冻结基准臂，后续迭代只跑新臂 + --baseline 对比
 # 挂载仓库外测试集（例如公开题面 / 私有真值办公套件）：
@@ -94,12 +94,14 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 # 方式 A（推荐）：先在 config.json 配好 external_grader_cmd（或设 "grading": "manual"），再跑 stage1 + grade：
 ./run.sh stage1 --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
 # 方式 B：若 stage1 默认以内置结构校验完成初评，事后换用私有真值判分器时务必加 --runs runs --regrade（否则已评 rid 会被跳过）：
-./run.sh grade --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
+./run.sh grade --host --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
 ```
 
-`stage1` 按模型、题目版本、臂和重复号续跑。切换模型会重新作答；旧记录缺少模型名时，报告会注明归属未确认。判分器故障后，修复评分环境并再次执行 `grade` 即可补评。
+`stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。
 
-内置题库的 `calibrate` 使用 `base_arm` 的预跑结果，已开始预跑的题需收齐 `pre_repeats` 个重复号。外部套件沿用自己的选题流程。
+Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的容器内评分。使用外部判分器时，设置 `"manual"` 并对可信答卷显式执行 `grade --host`。判分故障后，修复评分环境并再次执行 `grade` 即可补评。
+
+内置题库的 `calibrate` 使用 `base_arm` 在所选实验中与当前题目指纹匹配的成绩。已开始预跑的题需收齐 `pre_repeats` 个重复号。外部套件沿用自己的选题流程。
 
 完整命令：`doctor · setup · smoke · pre · stage1 · stage2 · grade · report · interim · status · suites · snapshot · manifest · leakcheck · retry · forget · calibrate · gpqa`（所有命令均支持全局 `--config <路径>`）。
 
@@ -163,9 +165,9 @@ dsh-bench/
 
 - **判分全部客观**：选择题比字母、整数题比数值、文件题按脚本核对单元格/字段/目录结构、编程题跑隐藏测试用例、多步任务按检查项逐条算。
 - **配对设计**：同一道题、同一随机种子（`seed`）、同一提示词模板；各臂在同一随机题序上错开起点。
-- **区间**：题级配对 bootstrap（默认 10000 次重采样）给正确率差与费用比的 95% 置信区间；配对正确率用 McNemar 精确检验。
+- **区间**：题级配对 bootstrap（默认 10000 次重采样）给正确率差与费用比的 95% 置信区间。配对正确率用 McNemar 精确检验。只有至少两个独立题簇时，才计算簇级置信区间和非劣效结论。
 - **非劣界**：默认 `margin: 5`，即「正确率差的下限 > −5 个百分点」才算不掉分。
-- **费用**：代理逐次记录 `cache_hit / cache_miss / output` 三类 token，按 `pricing_cny_per_mtok` 重算；半价时段不影响结论（一律按高峰价折算）。
+- **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
 
 ### 答案放在哪里
 
@@ -263,3 +265,5 @@ python bench/mock/rehearse.py --tasks 10  # mock 全流程演练
 ```
 
 新增题目请同时更新 `manifest/manifest.csv`、`manifest/manifest.jsonl` 与 `manifest/workspace_files.json`。
+
+`python tools/pack_package.py --sha256` 从当前 Git 提交打包。也可用 `--ref <标签或提交>`，包内 `SOURCE_COMMIT` 记录所用提交。无 Git 源码目录可用 `--release-manifest <JSON>` 提供相对路径及其 SHA-256 映射，清单须包含 `VERSION`。

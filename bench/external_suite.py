@@ -80,6 +80,7 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None):
             "cluster": str(mf.get("cluster") or tid),
             "grader": grader_name,
             "grader_cmd": effective_cmd,
+            "grader_version": mf.get("grader_version"),
             "license": str(mf.get("license") or "external"),
             "timeout_s": int(mf.get("timeout_s") or 1200),
             "prompt": prompt,

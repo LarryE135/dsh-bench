@@ -1,5 +1,5 @@
 # 严格隔离模式用的镜像（bench.py setup 在 isolation=docker 时自动构建）。镜像里没有任何测试相关的文件。
-FROM node:22-bookworm-slim
+FROM node:24-bookworm-slim
 ARG DSH_VERSION=latest
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip git ca-certificates \
     && rm -rf /var/lib/apt/lists/*

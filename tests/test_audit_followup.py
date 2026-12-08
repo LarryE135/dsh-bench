@@ -1,10 +1,15 @@
 """Regression coverage for grading, provenance and paired reporting."""
+import gzip
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
+import zlib
 
 import pytest
 
@@ -19,6 +24,7 @@ import external_suite
 import grade
 import selftest
 import suites
+import usage_proxy
 
 
 def write(path, value):
@@ -158,6 +164,93 @@ def test_cache_and_zero_denominator(tmp_path):
     assert pair["tok_ratio"] is None and pair["cost_ratio"] is None
 
 
+def test_anthropic_cache_writes_survive_aggregation_and_snapshot_repricing(tmp_path):
+    std, ptc = row("std", "T"), row("ptc", "T")
+    rows(tmp_path / "results_log.jsonl", [std, ptc])
+    rows(tmp_path / "usage_log.jsonl", [
+        {"tag": std["tag"], "input_tokens": 1_000_000, "output_tokens": 0},
+        {"tag": ptc["tag"], "input_tokens": 0, "output_tokens": 0,
+         "cache_creation_input_tokens": 1_000_000,
+         "cache_creation": {"ephemeral_5m_input_tokens": 600_000, "ephemeral_1h_input_tokens": 400_000}},
+        {"tag": ptc["tag"], "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000},
+    ])
+    cfg = ROOT / "configs" / "anthropic.example.json"
+    dest = tmp_path / "report.json"
+    cli("analyze.py", "--runs", tmp_path, "--config", cfg, "--json-out", dest)
+    report_data = read(dest)
+    pair = report_data["paired"][0]
+    assert pair["tok_ratio"] == 2
+    assert pair["cost_ratio"] == 2.8
+    assert pair["cost_nocache_ratio"] == 2
+    snap_path = tmp_path / "snapshot.json"
+    cli("snapshot.py", "--runs", tmp_path, "--arm", "ptc", "--config", cfg, "--out", snap_path)
+    snap = read(snap_path)
+    use = snap["records"][0]["usage"]
+    assert (use["miss"], use["write_5m"], use["write_1h"], use["first_prompt"]) == (0, 1_600_000, 400_000, 1_000_000)
+    new_price = dict(snap["pricing"], cache_write_1h=10)
+    repriced, note, recorded = analyze.reprice_snapshot(snap, {("T", "v1", 0): snap["records"][0]}, new_price, "$")
+    assert note and recorded == 8.4
+    assert repriced[("T", "v1", 0)]["usage"]["cost"] == 10
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_usage_proxy_relays_and_accounts_for_gzip(tmp_path, stream, monkeypatch):
+    message = {"type": "message", "model": "test-model", "usage": {
+        "input_tokens": 4, "cache_creation_input_tokens": 3,
+        "cache_creation": {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2},
+    }}
+    prefix = b"data: " + json.dumps({"type": "message_start", "message": message}).encode() + b"\n\n"
+    suffix = b'data: {"type":"message_delta","usage":{"output_tokens":5}}\n\n'
+    if stream:
+        encoder = zlib.compressobj(wbits=16 + zlib.MAX_WBITS)
+        first = encoder.compress(prefix) + encoder.flush(zlib.Z_SYNC_FLUSH)
+        rest = encoder.compress(suffix) + encoder.flush()
+        decoded = prefix + suffix
+    else:
+        message["usage"]["output_tokens"] = 5
+        decoded = json.dumps(message).encode()
+        first, rest = gzip.compress(decoded), b""
+    proceed = threading.Event()
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(first) + len(rest)))
+            self.end_headers()
+            self.wfile.write(first)
+            self.wfile.flush()
+            if rest and proceed.wait(10):
+                self.wfile.write(rest)
+
+    log = tmp_path / "usage.jsonl"
+    monkeypatch.setattr(usage_proxy.Server, "daemon_threads", False)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        proxy = usage_proxy.start(0, str(log), f"http://127.0.0.1:{upstream.server_port}")
+        conn = http.client.HTTPConnection("127.0.0.1", proxy.server_port, timeout=6)
+        try:
+            conn.request("GET", "/test", headers={"Connection": "close"})
+            response = conn.getresponse()
+            assert response.getheader("Content-Encoding") == "gzip"
+            initial = response.read(len(first))
+            assert initial == first
+            proceed.set()
+            assert gzip.decompress(initial + response.read()) == decoded
+        finally:
+            proceed.set()
+            conn.close()
+            proxy.shutdown()
+            proxy.server_close()
+            upstream.shutdown()
+            thread.join()
+    result = read(log)
+    assert result["input_tokens"] == 4 and result["output_tokens"] == 5
+    assert result["cache_creation"] == message["usage"]["cache_creation"]
+    assert result["resp_model"] == "test-model"
+
+
 def test_multiarm_scorecard_coverage(tmp_path):
     shared = [row(a, t) for a in ("std", "ptc", "third") for t in ("know-one", "O01")]
     extra = [row(a, "know-extra") for a in ("std", "ptc")]
@@ -184,6 +277,9 @@ def test_calibration_incomplete_and_external(tmp_path, monkeypatch):
     cli("calibrate.py", *args, expected=2)
     assert not out.exists() and read(td / "task.json")["role"] == "main"
     rows(log, [one, row("std", "T", 1)])
+    cli("calibrate.py", *args, expected=2)
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(td)))
+    rows(log, [dict(r, task_sha=sha) for r in [one, row("std", "T", 1)]])
     cli("calibrate.py", *args)
     assert read(out)["final"] == [{"task_id": "T", "layer": "easy"}]
     monkeypatch.setattr(bench, "cfg_load", lambda: {"suite_dir": str(tmp_path / "external")})
@@ -198,6 +294,41 @@ def test_multiframe_events(tmp_path, monkeypatch):
     path.write_bytes(b"".join(compressed.compress((json.dumps({"i": i}) + "\n").encode())
                               for i in range(3)))
     assert [r["i"] for r in events.iter_jsonl(str(path))] == [0, 1, 2]
+
+
+def test_missing_zstd_decoder_preserves_plain_event_fallback(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "compression", None)
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    session = tmp_path / "session"
+    session.mkdir()
+    (session / "v4.jsonl.zstd").write_bytes(b"compressed placeholder")
+    summary = events.summarize_run(None, session)
+    assert summary["source"] == "none"
+    assert summary["event_read_errors"] == {"session/v4.jsonl.zstd": "missing_zstd_decoder"}
+    plain = tmp_path / "events.jsonl"
+    rows(plain, [{"type": "tool_result", "toolName": "read", "durationMs": 20}])
+    summary = events.summarize_run(plain, session)
+    assert summary["source"] == "events"
+    assert summary["tool_stats"]["read"]["dur_ms"] == 20
+    assert analyze.diagnostics({0: {"events": summary}})["event_read_errors"] == {"missing_zstd_decoder": 1}
+
+
+@pytest.mark.parametrize("with_id", [False, True])
+def test_completed_tool_calls_are_removed_from_both_matchers(with_id):
+    original = {"type": "tool_call", "callId": "1", "toolName": "read"}
+    matched = {"type": "tool_result", "durationMs": 100, "toolName": "read"}
+    if with_id:
+        matched["callId"] = "1"
+    subsequent = {"type": "tool_result", "durationMs": 200, "toolName": "fl_bash"}
+    if not with_id:
+        subsequent["callId"] = "1"
+    streams = [[original, matched, subsequent]]
+    if with_id:
+        streams.append([original, subsequent, matched])
+    for stream in streams:
+        stats = events.analyze_events(stream)["tool_stats"]
+        assert (stats["read"]["calls"], stats["read"]["dur_ms"]) == (1, 100)
+        assert (stats["fl_bash"]["calls"], stats["fl_bash"]["dur_ms"]) == (1, 200)
 
 
 def test_model_change_requires_new_attempt_and_preserves_attribution(tmp_path, monkeypatch):
@@ -222,13 +353,43 @@ def test_model_change_requires_new_attempt_and_preserves_attribution(tmp_path, m
     assert read(tmp_path / "r.json")["meta"]["model"] == "A"
 
 
+def test_upstream_change_requires_new_attempt(tmp_path, monkeypatch):
+    import run_bench
+
+    td = tmp_path / "suite" / "T"
+    (td / "workspace").mkdir(parents=True)
+    write(td / "task.json", {"task_id": "T", "grader": "exact_int", "source": "audit",
+                             "dimension": "audit", "prompt": "1+1"})
+    cfg = {"seed": 1, "model": "same-model", "grading": "manual", "dsh_command": [sys.executable],
+           "dsh_home": str(tmp_path / "home"), "work_root": str(tmp_path / "work"),
+           "state_root": str(tmp_path / "state"), "arms": {"std": {"profile": "p", "patches": []}}}
+    original = run_bench.prepare_experiment(dict(cfg, upstream="https://old.example"))
+    changed = run_bench.prepare_experiment(dict(cfg, upstream="https://new.example"))
+    assert original["_experiment"]["id"] != changed["_experiment"]["id"]
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(td)))
+    rows(tmp_path / "attempts_std_r0.jsonl", [row("std", "T", task_sha=sha, experiment=original["_experiment"])])
+    monkeypatch.setattr(run_bench, "tag", lambda *args: None)
+    assert run_bench.run_slot(original, "std", [0], "all", str(td.parent), str(tmp_path), 1, dry_run=True) == 0
+    assert run_bench.run_slot(changed, "std", [0], "all", str(td.parent), str(tmp_path), 1, dry_run=True) == 1
+
+
 def test_smoke_checks_each_served_model(tmp_path, monkeypatch):
+    import run_bench
+
     out = tmp_path / "runs_smoke"
     out.mkdir()
-    records = [row(a, "T") for a in ("std", "ptc")]
+    task_dir = tmp_path / "tasks" / "T"
+    task_dir.mkdir(parents=True)
+    write(task_dir / "task.json", {"task_id": "T", "grader": "exact_int"})
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(task_dir)))
+    experiment = {"id": "current"}
+    records = [row(a, "T", task_sha=sha, experiment=experiment) for a in ("std", "ptc")]
     rows(out / "results_runs.jsonl", records)
-    cfg = {"model_version_expected": "expected", "smoke_tasks": ["T"], "arms": {"std": {}, "ptc": {}}}
+    cfg = {"model_version_expected": "expected", "smoke_tasks": ["T"], "arms": {"std": {}, "ptc": {}},
+           "_experiment": experiment}
     monkeypatch.setattr(bench, "ROOT", str(tmp_path))
+    monkeypatch.setattr(bench, "TASKS", str(task_dir.parent))
+    monkeypatch.setattr(bench, "CONFIG", str(tmp_path / "config.json"))
     monkeypatch.setattr(bench, "cfg_load", lambda: cfg)
     monkeypatch.setattr(bench, "run_slots", lambda *args, **kwargs: True)
     opts = SimpleNamespace(arms=None, no_gate=True)
@@ -236,6 +397,14 @@ def test_smoke_checks_each_served_model(tmp_path, monkeypatch):
         rows(out / "usage_log.jsonl", [dict(usage(records[0], 10), resp_model="expected"),
                                        dict(usage(records[1], 10), resp_model=model)])
         assert bench.cmd_smoke(opts) == expected_rc
+    cfg["arms"]["ptc"]["expect"] = {"toolsAny": ["read"]}
+    old = dict(records[1], rid="old", experiment={"id": "old"})
+    rows(out / "_map.jsonl", [old, records[1]])
+    for r, tool in ((old, "read"), (records[1], "fl_bash")):
+        log = out / "_logs" / r["rid"] / "events.jsonl"
+        log.parent.mkdir(parents=True)
+        rows(log, [{"toolName": tool}])
+    assert bench.cmd_smoke(opts) == 1
 
 
 def test_nondefault_pilot_arm(tmp_path, monkeypatch):
@@ -255,7 +424,9 @@ def test_nondefault_pilot_arm(tmp_path, monkeypatch):
     assert bench.cmd_calibrate(SimpleNamespace(dry=False)) == 2
 
 
-def test_legacy_regrade_remains_pending_after_exception(office, tmp_path):
+def test_legacy_regrade_remains_pending_after_exception(office, tmp_path, monkeypatch):
+    import grade_runs
+
     manifest = office / "task_manifest.json"
     write(manifest, dict(read(manifest), grader_cmd=grader({"valid": True, "Q": 100})))
     att = row("std", "O01")
@@ -264,13 +435,34 @@ def test_legacy_regrade_remains_pending_after_exception(office, tmp_path):
     dest = tmp_path / "results_std_r0.jsonl"
     rows(dest, [att])
     args = ("--tasks", office.parent, "--runs", tmp_path, "--legacy-unhashed", "include")
-    cli("grade_runs.py", *args, "--regrade", "--docker", expected=1)
+    cli("grade_runs.py", *args, "--regrade", "--docker", expected=2)
+    assert read(dest) == att
+    assert not list(tmp_path.glob("_regrade_backup_*"))
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("grader unavailable")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "argv", ["grade_runs.py", *map(str, args), "--regrade", "--host"])
+        m.setattr(grade_runs, "grade_one", interrupted)
+        assert grade_runs.main() == 1
     assert read(next(tmp_path.glob("_regrade_backup_*/results_std_r0.jsonl"))) == att
     cli("grade_runs.py", *args)
     result = read(dest)
     assert result["rid"] == att["rid"] and result["pass"] and result["detail"]["Q"] == 100
     cli("grade_runs.py", *args)
     assert read(dest) == result
+
+
+def test_grade_lock_prevents_a_second_process_from_entering(tmp_path):
+    import grade_runs
+
+    cmd = [sys.executable, "-c",
+           "import sys; from grade_runs import grade_lock\nwith grade_lock(sys.argv[1]): print('acquired')",
+           str(tmp_path)]
+    with grade_runs.grade_lock(str(tmp_path)):
+        other = subprocess.run(cmd, cwd=BENCH, capture_output=True, timeout=10)
+        assert other.returncode != 0 and not other.stdout
+    after = subprocess.run(cmd, cwd=BENCH, capture_output=True, timeout=10)
+    assert after.returncode == 0 and after.stdout.strip() == b"acquired"
 
 
 @pytest.mark.parametrize("script,output_arg", [("analyze.py", "--json-out"), ("scorecard.py", "--out")])
@@ -282,6 +474,21 @@ def test_report_rejects_wrong_baseline_arm(tmp_path, script, output_arg):
                  output_arg, tmp_path / "rejected", expected=1)
     assert "ptc" in result.stderr and "std" in result.stderr
     assert not list(tmp_path.glob("rejected*"))
+
+
+def test_report_uses_frozen_baseline_before_selecting_the_live_experiment(tmp_path):
+    current = {"id": "current", "environment_id": "env"}
+    rows(tmp_path / "results_std.jsonl", [row("std", "T", experiment=current)])
+    snap = tmp_path / "snap.json"
+    cli("snapshot.py", "--runs", tmp_path, "--arm", "std", "--out", snap)
+    historical = {"id": "previous", "environment_id": "other"}
+    rows(tmp_path / "results_std.jsonl", [row("std", "T", experiment=historical)])
+    rows(tmp_path / "results_ptc.jsonl", [row("ptc", "T", experiment=current)])
+    dest = tmp_path / "report.json"
+    cli("analyze.py", "--runs", tmp_path, "--baseline", snap, "--json-out", dest)
+    summary = read(dest)
+    assert summary["meta"]["experiment"] == "current"
+    assert summary["paired"][0]["n_items"] == 1
 
 
 def test_power_follows_arm_design_and_confidence(tmp_path):

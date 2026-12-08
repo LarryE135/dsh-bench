@@ -10,8 +10,10 @@
 
 用法：python calibrate.py --tasks ../tasks --runs runs_pre --arm std --out ../manifest/final_ids.json --apply
 """
-import argparse, json, os, sys
-from collections import defaultdict
+import argparse, glob, json, os, sys
+from collections import Counter, defaultdict
+
+import external_suite, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -26,36 +28,62 @@ def main():
     ap.add_argument("--arm", default="std"); ap.add_argument("--out", required=True)
     ap.add_argument("--apply", action="store_true", help="把结果写回各题 task.json：入选=main，其余=dropped")
     ap.add_argument("--dry", action="store_true", help="试运行：只打印结果，不写 final_ids.json 也不改 task.json")
+    ap.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
     ap.add_argument("--repeats", type=int, default=2)
     a = ap.parse_args()
     if a.repeats < 1:
         ap.error("--repeats must be positive")
     tasks = {}
-    for tid in os.listdir(a.tasks):
-        p = os.path.join(a.tasks, tid, "task.json")
-        if os.path.isfile(p):
-            tasks[tid] = json.load(open(p, encoding="utf-8"))
+    hashes = {}
+    for entry in os.listdir(a.tasks):
+        tdir = os.path.join(a.tasks, entry)
+        if os.path.isfile(os.path.join(tdir, "task.json")):
+            t = external_suite.load_task_dir(tdir)
+            tid = t["task_id"]
+            tasks[tid] = t
+            hashes[tid] = external_suite.task_fingerprint(t, tdir)
+    candidates = []
+    skipped = Counter()
+    for fp in sorted(glob.glob(os.path.join(a.runs, f"results_{a.arm}_r*.jsonl"))):
+        with open(fp, encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                if r.get("graded", True) is False or r.get("status") in ("leak_blocked", "dry") or r.get("leak_suspect"):
+                    continue
+                tid, rep = r.get("task_id"), r.get("rep")
+                if r.get("arm") != a.arm or tid not in tasks or rep not in range(a.repeats):
+                    continue
+                if r.get("task_sha") != hashes[tid]:
+                    skipped["题目指纹不同或缺失"] += 1
+                    continue
+                candidates.append(r)
+    experiment = provenance.select_experiment(candidates, a.experiment)
     runs = defaultdict(dict)
-    import glob
-    for fp in glob.glob(os.path.join(a.runs, f"results_{a.arm}_r*.jsonl")):
-        for l in open(fp, encoding="utf-8"):
-            r = json.loads(l)
-            if r.get("graded", True) is False or r.get("status") in ("leak_blocked", "dry"):
-                continue  # v1.5：没真正跑过的不参与选题（否则会被当成“坏题”剔除）
-            rep = r.get("rep")
-            if r.get("arm") == a.arm and r["task_id"] in tasks and rep in range(a.repeats):
-                by_rep = runs[r["task_id"]]
-                if rep not in by_rep or r.get("ts", 0) >= by_rep[rep].get("ts", 0):
-                    by_rep[rep] = r
+    for r in candidates:
+        if provenance.experiment_id(r) != experiment:
+            skipped["另一实验"] += 1
+            continue
+        by_rep = runs[r["task_id"]]
+        rep = r["rep"]
+        if rep not in by_rep or (r.get("ts", 0), r.get("graded_at", 0)) >= (by_rep[rep].get("ts", 0), by_rep[rep].get("graded_at", 0)):
+            by_rep[rep] = r
+    for reason, count in skipped.items():
+        print(f"忽略预跑记录 {count} 条（{reason}）")
     incomplete = {tid: sorted(set(range(a.repeats)) - set(rs)) for tid, rs in runs.items()
                   if len(rs) < a.repeats}
     if not runs or incomplete:
         print(f"预跑数据不足，需补跑：{incomplete or a.arm}")
         return 0 if a.dry else 2
+    inconsistent = sorted(tid for tid, rs in runs.items()
+                          if len({provenance.grading_key(r) for r in rs.values()
+                                  if "grader_error" not in (r.get("detail") or {})}) > 1)
+    if inconsistent:
+        print(f"预跑评分标准不一致，需要重新判分：{inconsistent}")
+        return 0 if a.dry else 2
     verdict = {}
     for tid, repeats in runs.items():
         rs = repeats.values()
-        if any("grader_error" in r["detail"] for r in rs) or all(r["status"] != "ok" for r in rs):
+        if any("grader_error" in (r.get("detail") or {}) for r in rs) or all(r["status"] != "ok" for r in rs):
             verdict[tid] = "broken"
         elif not any(r["pass"] for r in rs):
             verdict[tid] = "all_wrong"
@@ -89,12 +117,16 @@ def main():
             log.append(f"剔除 {tid}: {v}")
     if not a.dry:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-        json.dump({"final": final, "log": log}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        pilot_passes = {tid: [r["pass"] for _, r in sorted(rs.items())]
+                        for tid, rs in runs.items() if verdict[tid] != "broken"}
+        json.dump({"final": final, "log": log, "experiment": experiment, "pilot_passes": pilot_passes}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if a.apply and not a.dry:
         chosen = {f["task_id"]: f["layer"] for f in final}
         for tid, t in tasks.items():
             t["role"] = "main" if tid in chosen else "dropped"; t["layer"] = chosen.get(tid, verdict.get(tid))
-            json.dump(t, open(os.path.join(a.tasks, tid, "task.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            dst = os.path.join(t["_task_dir"], "task.json")
+            json.dump({k: v for k, v in t.items() if k not in ("_task_dir", "_orig_grader", "_layout")},
+                      open(dst, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     lay = defaultdict(int)
     for f in final:
         lay[f["layer"]] += 1

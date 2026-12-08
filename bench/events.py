@@ -4,7 +4,7 @@
 兼容三种输入：
   1. `events.jsonl`（`dsh --json` 标准输出，以及 mock `fake_dsh.py` 输出）；
   2. `session/**/*.jsonl`（未压缩 JSONL 会话）；
-  3. `session/**/*.jsonl.zstd`（DSH v4 多帧追加 zstd 会话，Python 3.14 内置 `compression.zstd` 或可选 `zstandard`）。
+  3. `session/**/*.jsonl.zstd`（DSH v4 多帧追加 zstd 会话，由 `compression.zstd` 或 `zstandard` 读取）。
 
 保持与 v1.1/v1.2 `events_summary` 完全向后兼容（`final` / `status_events` / `ev_*` 字段不变），
 同时新增：
@@ -26,8 +26,6 @@ for _s in (sys.stdout, sys.stderr):
         _s.reconfigure(errors="replace")
     except Exception:
         pass
-
-ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 # DSH tool-result-pruner 原始与落盘补丁 marker（详见 dsh-flash-presets/docs/补丁-工具结果裁切落盘.md）
 PRUNE_MARKER_RX = re.compile(
@@ -178,79 +176,71 @@ def _flatten_text(val, limit=65536):
     return "\n".join(parts)
 
 
-def _decompress_zstd_frames(raw):
-    """解压 DSH 多帧拼接的 .jsonl.zstd 文件。无解压库时安静返回空字节串。"""
-    decomp = None
+def _read_zstd(path, limit):
+    """Read concatenated frames and bound the decompressed size."""
     try:
-        from compression import zstd as _stdlib_zstd  # Python 3.14+
-        decomp = _stdlib_zstd.decompress
-    except Exception:
+        from compression import zstd
+    except ImportError:
+        import zstandard
         try:
-            import zstandard as _zstd_pkg  # 可选三方库
-            _d = _zstd_pkg.ZstdDecompressor()
-            def _dec_pkg(b):
-                with _d.stream_reader(b, read_across_frames=True) as sr:
-                    return sr.read()
-            decomp = _dec_pkg
-        except Exception:
-            return b""
+            with open(path, "rb") as source:
+                with zstandard.ZstdDecompressor().stream_reader(source, read_across_frames=True) as reader:
+                    # RawIOBase may stop at a frame boundary before reaching EOF.
+                    chunks = bytearray()
+                    while len(chunks) < limit:
+                        chunk = reader.read(min(65536, limit - len(chunks)))
+                        if not chunk:
+                            if not chunks and os.path.getsize(path):
+                                raise ValueError("invalid_zstd")
+                            break
+                        chunks.extend(chunk)
+                    return chunks
+        except zstandard.ZstdError as exc:
+            raise ValueError("invalid_zstd") from exc
     try:
-        return decomp(raw)
-    except Exception:
-        # 逐帧回退（处理尾部半截帧或库不支持串联帧的情况）
-        out = bytearray()
-        pos = raw.find(ZSTD_MAGIC)
-        while pos != -1:
-            nxt = raw.find(ZSTD_MAGIC, pos + 4)
-            chunk = raw[pos:] if nxt == -1 else raw[pos:nxt]
+        with zstd.open(path, "rb") as reader:
+            return reader.read(limit)
+    except (zstd.ZstdError, EOFError) as exc:
+        raise ValueError("invalid_zstd") from exc
+
+
+def _json_rows(lines):
+    for line in lines:
+        line = line.lstrip()
+        if line.startswith("{"):
             try:
-                out.extend(decomp(chunk))
-            except Exception:
-                pass
-            pos = nxt
-        return bytes(out)
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
 
 
-def iter_jsonl(path, max_bytes=40_000_000):
+def iter_jsonl(path, max_bytes=40_000_000, read_errors=None):
     """逐行产出 JSON 对象，支持 .jsonl 与 .jsonl.zstd。"""
-    if not path or not os.path.isfile(path):
+    if not path:
         return
     try:
         if os.path.getsize(path) > max_bytes:
+            raise ValueError("size_limit")
+        if os.fspath(path).lower().endswith((".zstd", ".zst")):
+            data = _read_zstd(path, max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError("size_limit")
+            yield from _json_rows(data.decode("utf-8", "replace").splitlines())
             return
+        with open(path, encoding="utf-8", errors="replace") as source:
+            yield from _json_rows(source)
+    except ImportError:
+        reason = "missing_zstd_decoder"
+    except ValueError as exc:
+        reason = str(exc)
     except OSError:
+        reason = "read_failed"
+    else:
         return
-    if path.lower().endswith((".zstd", ".zst")):
-        try:
-            raw = open(path, "rb").read()
-        except OSError:
-            return
-        dec = _decompress_zstd_frames(raw)
-        if not dec:
-            return
-        for line in dec.decode("utf-8", "replace").splitlines():
-            line = line.strip()
-            if line.startswith("{"):
-                try:
-                    obj = json.loads(line)
-                    if isinstance(obj, dict):
-                        yield obj
-                except Exception:
-                    continue
-        return
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("{"):
-                    try:
-                        obj = json.loads(line)
-                        if isinstance(obj, dict):
-                            yield obj
-                    except Exception:
-                        continue
-    except OSError:
-        return
+    if read_errors is not None:
+        read_errors[path] = reason
 
 
 def _dur_ms_from(e, d):
@@ -323,7 +313,7 @@ def analyze_events(events):
     }
     tool_stats = {}
     pending = {}  # call_id -> info
-    open_stack = []  # 无 call_id 时按栈兜底配对
+    open_calls = {}  # call_idx -> info，保留登记顺序以匹配没有 ID 的事件
     seq_to_call = {}  # seq -> {"name": ..., "targets": set, "idx": int, "counted_prune": bool}
     pruned_events = []  # list of {"idx": int, "targets": set, "reworked": bool}
     pruned_seqs = set()
@@ -479,10 +469,11 @@ def analyze_events(events):
                 st["errors"] += 1
                 s["tool_errors"] += 1
 
-            info = {"name": name, "ts": ts, "targets": targets, "idx": call_idx, "has_dur": dms is not None}
+            cid = str(cid) if cid is not None else None
+            info = {"name": name, "ts": ts, "targets": targets, "idx": call_idx, "id": cid, "has_dur": dms is not None}
             if cid is not None:
-                pending[str(cid)] = info
-            open_stack.append(info)
+                pending[cid] = info
+            open_calls[call_idx] = info
             if seq is not None:
                 seq_to_call[seq] = info
             continue
@@ -497,19 +488,19 @@ def analyze_events(events):
                 e.get("toolName") or e.get("name") or e.get("tool_name") or e.get("tool")
                 or d.get("toolName") or d.get("name") or d.get("tool_name") or d.get("tool")
             )
-            info = None
-            if cid is not None and str(cid) in pending:
-                info = pending.pop(str(cid))
-            elif open_stack:
-                if isinstance(name, str):
-                    for i in range(len(open_stack) - 1, -1, -1):
-                        if open_stack[i]["name"] == name:
-                            info = open_stack.pop(i)
-                            break
-                if info is None:
-                    info = open_stack.pop()
+            name = (name.strip() or None) if isinstance(name, str) else None
+            info = pending.get(str(cid)) if cid is not None else None
+            if info is not None and name and info["name"] != name:
+                info = None
+            if info is None:
+                info = next((call for call in reversed(open_calls.values())
+                             if (cid is None or call["id"] is None) and (not name or call["name"] == name)), None)
+            if info is not None:
+                del open_calls[info["idx"]]
+                if pending.get(info["id"]) is info:
+                    del pending[info["id"]]
 
-            tname = (info["name"] if info else None) or (name.strip() if isinstance(name, str) and name.strip() else None)
+            tname = info["name"] if info else name
             if tname:
                 st = ensure_tool(tname)
                 if info is None:
@@ -589,18 +580,27 @@ def summarize_run(ev_path, session_dir=None):
     - 工具调用耗时、裁切返工与真实压缩事件优先取 `session/`（更完整），若 session 里没有工具/压缩事件则回退 `events.jsonl`。
     """
     has_ev = bool(ev_path and os.path.isfile(ev_path))
-    ev_s = analyze_events(iter_jsonl(ev_path)) if has_ev else analyze_events(())
-
+    ev_errors = {}
+    ev_s = analyze_events(iter_jsonl(ev_path, read_errors=ev_errors)) if has_ev else analyze_events(())
+    has_ev = has_ev and not ev_errors
+    ev_s["source"] = "events" if has_ev else "none"
+    ev_s["event_read_errors"] = {os.path.basename(p): reason for p, reason in ev_errors.items()}
     sfiles = _session_files(session_dir)
     if not sfiles:
-        ev_s["source"] = "events" if has_ev else "none"
         return ev_s
 
+    session_errors = {}
     def _all_sess():
         for fp in sfiles:
-            yield from iter_jsonl(fp)
+            yield from iter_jsonl(fp, read_errors=session_errors)
 
     sess_s = analyze_events(_all_sess())
+    ev_s["event_read_errors"].update({
+        "session/" + os.path.relpath(p, session_dir).replace(os.sep, "/"): reason
+        for p, reason in session_errors.items()
+    })
+    if len(session_errors) == len(sfiles):
+        return ev_s
     out = dict(ev_s)
     out["source"] = "session+events" if has_ev else "session"
     if not has_ev or out["ev_total"] == 0:

@@ -9,7 +9,7 @@
 用法：python grade_runs.py --runs runs [--tasks ../tasks] [--regrade] [--prefix long-lb2-]
 每份答卷存放在 <runs>/_logs/<随机ID>/work。判分在它的临时副本上做，存档本身不会被改，所以可以反复重评。
 """
-import argparse, glob, json, os, shutil, socket, subprocess, sys, tempfile, time
+import argparse, contextlib, glob, json, os, shutil, socket, subprocess, sys, tempfile, time
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -19,7 +19,7 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import answers, external_suite, grade, isolation  # noqa: E402
+import answers, external_suite, grade, isolation, provenance  # noqa: E402
 
 TASKS = os.path.join(os.path.dirname(HERE), "tasks")
 
@@ -40,38 +40,63 @@ def _host():
         return sys.platform
 
 
-def _grade_in_docker(tdir, cp):
+@contextlib.contextmanager
+def grade_lock(runs):
+    """Hold a cross-process lock from reading the queue through publishing grades."""
+    os.makedirs(runs, exist_ok=True)
+    with open(os.path.join(runs, "_grade.lock"), "a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as ex:
+            raise SystemExit(f"无法锁定评分目录 {runs}（可能已有评分进程）：{ex}") from ex
+        yield
+
+
+def _grade_in_docker(tdir, cp, image=None):
     """在断网一次性容器里运行判分器：被测代码无法访问宿主机文件、网络或 _answers.bin。"""
+    name = f"wk-grade-{isolation.new_id()}"
     with answers.view(tdir) as v:
         cmd = [
-            "docker", "run", "--rm", "--network", "none",
+            "docker", "run", "--rm", "--name", name, "--network", "none",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
             *isolation.docker_user(),
             "--tmpfs", "/tmp:rw,size=512m",
-            "-e", "HOME=/tmp",
+            "-e", "HOME=/tmp", "-e", "DSHB_NODEKIT=/opt/nodekit", "-e", "PYTHONUTF8=1",
             "-v", f"{HERE}:/app:ro",
             "-v", f"{v}:/task:ro",
             "-v", f"{cp}:/work:rw",
             "-w", "/work",
-            isolation.IMAGE,
+            image or isolation.IMAGE,
             "python3", "/app/grade.py", "/task", "/work",
         ]
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=420)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=420)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            isolation.docker("rm", "-f", name, timeout=15)
+            raise
     out = (p.stdout or "").strip().splitlines()
     if p.returncode != 0 or not out:
         return grade.result(False, grader_error=f"docker_grade rc={p.returncode}: {(p.stderr or p.stdout)[-240:]}")
     try:
-        return json.loads(out[-1])
+        obj = json.loads(out[-1])
+        score = grade.external_score(obj, {}, p.returncode)
+        if obj.get("grading_id"):
+            score["detail"].pop("grading_id", None)
+            score["grading_id"] = obj["grading_id"]
+        return score
     except Exception as ex:
         return grade.result(False, grader_error=f"docker_grade_json: {ex!r}")
 
 
 def _task_uses_external_cmd(tdir, grader_cmd=None):
-    if grader_cmd:
-        return True
-    t = external_suite.load_task_dir(tdir)
-    if t and t.get("grader") == "external_cmd":
-        return True
-    return False
+    task = external_suite.load_task_dir(tdir, grader_cmd=grader_cmd)
+    return task is not None and task.get("grader") == "external_cmd"
 
 
 def _suite_catalog(tasks_dir, grader_cmd=None):
@@ -128,7 +153,7 @@ def _needs_regrading(row):
     return row.get("status") == "work_missing" or "grader_error" in (row.get("detail") or {})
 
 
-def _replace_failed_results(path, rid, replacement=None):
+def _replace_failed_results(path, rid, replacement=None, *, needs_grade=_needs_regrading):
     """Atomically replace failed grades, preserving other attempts and raw log lines."""
     tmp = path + ".retry.tmp"
     with open(tmp, "w", encoding="utf-8") as dst, open(path, encoding="utf-8") as src:
@@ -137,14 +162,15 @@ def _replace_failed_results(path, rid, replacement=None):
                 row = json.loads(line)
             except ValueError:
                 row = {}
-            if row.get("rid") != rid or not _needs_regrading(row):
+            if row.get("rid") != rid or not needs_grade(row):
                 dst.write(line.rstrip("\n") + "\n")
         if replacement is not None:
             dst.write(json.dumps(replacement, ensure_ascii=False) + "\n")
     os.replace(tmp, path)
 
 
-def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catalog=None):
+def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catalog=None,
+              grader_version=None, image=None):
     """一条作答记录 → 一条结果记录（作答字段原样保留，补上 pass/frac/detail 和评分信息）。"""
     r = dict(att)
     r["graded_at"] = time.time(); r["grader_node"] = socket.gethostname()
@@ -191,8 +217,7 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
     if use_docker and _task_uses_external_cmd(tdir, grader_cmd=grader_cmd):
         raise ValueError(
             "不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd / external_cmd）混用："
-            "外部判分器依赖宿主机私有路径与脚本，不能静默回退到宿主机运行并记为 +docker。"
-            "请去掉 --docker 在宿主机运行外部判分器，或改用内置判分器。"
+            "外部判分请显式使用 --host，或选用内置判分器。"
         )
     tmp = tempfile.mkdtemp(prefix="dshb_regrade_")
     try:
@@ -200,13 +225,14 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
         shutil.copytree(work, cp, symlinks=True)  # 在副本上判：判分器会往目录里放测试、跑代码，存档要保持原样
         if use_docker:
             r["graded_on"] = _host() + "+docker"
-            g = _grade_in_docker(tdir, cp)
+            g = _grade_in_docker(tdir, cp, image=image)
         else:
             r["graded_on"] = _host()
-            g = grade.grade(tdir, cp, grader_cmd=grader_cmd)
+            g = grade.grade(tdir, cp, grader_cmd=grader_cmd, grader_version=grader_version)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"]})
+    r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"],
+              "grading_id": g.get("grading_id")})
     return r
 
 
@@ -215,7 +241,11 @@ def main():
     ap.add_argument("--runs", required=True); ap.add_argument("--tasks", default=TASKS)
     ap.add_argument("--regrade", action="store_true", help="已评过的也重新评（仅限当前 --tasks 套件范围，旧结果先备份）")
     ap.add_argument("--prefix", nargs="+", help="只评这些题号前缀")
-    ap.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分（防被测代码读宿主机）")
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分")
+    modes.add_argument("--host", action="store_true", help="明确选择在宿主机判分（用于受信任的外部判分器）")
+    ap.add_argument("--experiment", help="只评指定的实验标识")
+    ap.add_argument("--image", help=argparse.SUPPRESS)
     ap.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（也可在 config.json 设 external_grader_cmd）")
     ap.add_argument("--config", default=None, help="可选配置文件路径，用于读取 external_grader_cmd")
     ap.add_argument("--legacy-unhashed", choices=["auto", "include", "skip"], default="auto",
@@ -227,15 +257,33 @@ def main():
             grader_cmd = json.loads(grader_cmd)
         except Exception:
             pass
-    if not grader_cmd and a.config and os.path.isfile(a.config):
-        try:
-            grader_cmd = json.load(open(a.config, encoding="utf-8")).get("external_grader_cmd")
-        except Exception:
-            grader_cmd = None
-    if a.docker and grader_cmd:
-        print("✘ 不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd）同时使用：外部判分器不能静默回退到宿主机运行。请去掉 --docker，或改用内置判分器。")
-        return 2
+    cfg = {}
+    if a.config and os.path.isfile(a.config):
+        with open(a.config, encoding="utf-8") as f:
+            cfg = json.load(f)
+    grader_cmd = grader_cmd or cfg.get("external_grader_cmd")
     runs = os.path.abspath(a.runs)
+    with grade_lock(runs):
+        return grade_directory(a, cfg, runs, grader_cmd)
+
+
+def grade_directory(a, cfg, runs, grader_cmd):
+    def docker_for(row):
+        attempt = att_by_rid.get(row.get("rid"), {})
+        return not a.host and (a.docker or row.get("isolation") == "docker"
+                               or attempt.get("isolation") == "docker" or cfg.get("isolation") == "docker")
+
+    def needs_grade(row):
+        return (_needs_regrading(row) or
+                (docker_for(row) and row.get("graded") is not False and not str(row.get("graded_on", "")).endswith("+docker")))
+
+    def selected(row):
+        return not a.experiment or provenance.experiment_id(row) == a.experiment
+
+    def incompatible(rows):
+        return any(r.get("graded") is not False and docker_for(r)
+                   and catalog[r["task_id"]]["task"]["grader"] == "external_cmd" for r in rows)
+
     catalog, is_ext = _suite_catalog(a.tasks, grader_cmd=grader_cmd)
     all_atts = []
     for fp in sorted(glob.glob(os.path.join(runs, "attempts_*.jsonl"))):
@@ -257,7 +305,7 @@ def main():
     atts = []
     skip_counts = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
     for x in all_atts:
-        if a.prefix and not any(x.get("task_id", "").startswith(p) for p in a.prefix):
+        if not selected(x) or (a.prefix and not any(x.get("task_id", "").startswith(p) for p in a.prefix)):
             continue
         matched, reason = _record_scope_status(x, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
         if matched:
@@ -279,13 +327,13 @@ def main():
             for r in _lines(fp):
                 pref_ok = (not a.prefix) or any(r.get("task_id", "").startswith(p) for p in a.prefix)
                 in_scope, reason = _record_scope_status(r, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
-                hit = pref_ok and in_scope
+                hit = pref_ok and in_scope and selected(r)
                 if pref_ok and not in_scope:
                     regrade_skip[reason] = regrade_skip.get(reason, 0) + 1
                 rid = r.get("rid")
                 if hit and rid not in att_rids and os.path.isdir(os.path.join(runs, "_logs", str(rid), "work")):
                     # 旧版（跑完马上评分）留下的结果没有作答记录：在当前套件范围内且答卷还在的，转成待重评作答
-                    x = {k: v for k, v in r.items() if k not in ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node")}
+                    x = {k: v for k, v in r.items() if k not in ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node", "grading_id")}
                     extra_atts.append(x); att_rids.add(rid)
                     fp_removed += 1
                 elif hit and rid in att_rids:
@@ -295,6 +343,9 @@ def main():
             if fp_removed:
                 plan_writes.append((fp, keep))
                 removed_count += fp_removed
+        if incompatible(atts) or incompatible(extra_atts):
+            print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
+            return 2
         if plan_writes:
             bak = tempfile.mkdtemp(prefix=f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}_", dir=runs)
             for fp in res_files:
@@ -336,7 +387,7 @@ def main():
     for fp in res_files:
         for r in _lines(fp):
             # work_missing 不占位：归档目录恢复后重新运行普通 grade 即可补评
-            if _needs_regrading(r):
+            if selected(r) and needs_grade(r):
                 retry_paths.setdefault(r.get("rid"), set()).add(fp)
             elif r.get("rid"):
                 done.add(r["rid"])
@@ -345,7 +396,7 @@ def main():
         for fp in res_files:
             for r in _lines(fp):
                 rid = r.get("rid")
-                if not rid or rid in att_rids or not _needs_regrading(r):
+                if not rid or rid in att_rids or not selected(r) or not needs_grade(r):
                     continue
                 if a.prefix and not any(r["task_id"].startswith(p) for p in a.prefix):
                     continue
@@ -354,6 +405,9 @@ def main():
                     atts.append(r)
                     att_rids.add(rid)
     todo = [x for x in atts if x.get("rid") not in done]
+    if incompatible(todo):
+        print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
+        return 2
     if not todo:
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
         return 0
@@ -361,7 +415,8 @@ def main():
     n_pass = n_err = 0; t0 = time.time()
     for i, x in enumerate(todo, 1):
         try:
-            r = grade_one(x, a.tasks, runs, use_docker=a.docker, grader_cmd=grader_cmd, catalog=catalog)
+            r = grade_one(x, a.tasks, runs, use_docker=docker_for(x), grader_cmd=grader_cmd, catalog=catalog,
+                          grader_version=cfg.get("external_grader_version"), image=a.image)
         except Exception as ex:  # 评分阶段的异常不影响作答记录，修好后再跑 grade 即可补评
             print(f"  ✘ {x.get('task_id')} {x.get('rid')} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
             n_err += 1; continue
@@ -371,12 +426,12 @@ def main():
         fp = os.path.join(runs, f"results_{r['arm']}_r{r['rep']}.jsonl")
         stale = retry_paths.get(r["rid"], set())
         if fp in stale:
-            _replace_failed_results(fp, r["rid"], r)
+            _replace_failed_results(fp, r["rid"], r, needs_grade=needs_grade)
         else:
             with open(fp, "a", encoding="utf-8") as f:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
         for old_path in stale - {fp}:
-            _replace_failed_results(old_path, r["rid"])
+            _replace_failed_results(old_path, r["rid"], needs_grade=needs_grade)
         if i % 25 == 0 or i == len(todo):
             print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.time() - t0:.0f}s")
     if n_err:

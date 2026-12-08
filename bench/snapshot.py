@@ -27,38 +27,18 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import analyze  # noqa: E402
-import suites  # noqa: E402
 
 
-def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, platform=None, batch=None, tasks_dir=None):
-    tasks_dir = tasks_dir or os.path.join(ROOT, "tasks")
+def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, platform=None, batch=None,
+                    tasks_dir=None, experiment=None):
     price = analyze.load_price(cfg_path)
-    loaded = analyze.load(runs_dir, price, platform=platform)
-    if arm not in loaded:
-        raise SystemExit(f"在 {runs_dir} 里找不到臂「{arm}」的有效结果（可用：{sorted(loaded)}）")
-    recs = analyze.VERSIONED.get(arm) or analyze.versioned_map_from_records(loaded[arm])
-    suite_set = suites.load_suite(suite_name, ROOT)["task_set"] if suite_name else None
-    batch_of = {}
-    mf = os.path.join(ROOT, "manifest", "manifest.jsonl")
-    if os.path.exists(mf):
-        for l in open(mf, encoding="utf-8"):
-            if l.strip():
-                t = json.loads(l)
-                batch_of[t["task_id"]] = t.get("batch") or "base"
-    filtered = {}
-    for k, r in recs.items():
-        tid = k[0]
-        if suite_set is not None and tid not in suite_set:
-            continue
-        if platform and (r.get("host") or "unknown") != platform:
-            continue
-        if batch and batch_of.get(tid, "base") != batch:
-            continue
-        filtered[k] = r
+    scope = analyze.report_scope(cfg_path, tasks_dir, suite_name, batch, platform)
+    analyze.load(runs_dir, price, scope=lambda r: scope(r) if r.get("arm") == arm else None, experiment=experiment)
+    filtered = analyze.VERSIONED.get(arm, {})
     if not filtered:
         raise SystemExit("过滤后没有任何可导出的基准记录")
 
-    cfg = json.load(open(cfg_path, encoding="utf-8")) if cfg_path and os.path.exists(cfg_path) else {}
+    provenance = next((r["experiment"] for r in filtered.values() if r.get("experiment")), None)
 
     tids = sorted({k[0] for k in filtered})
     hosts = sorted({r.get("host") or "unknown" for r in filtered.values()})
@@ -69,6 +49,8 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "task_id": tid,
             "task_sha": sha,
             "model": r.get("model"),
+            "experiment": r.get("experiment"),
+            "grading_id": r.get("grading_id"),
             "cluster": r.get("cluster"),
             "rep": rep,
             "rid": r.get("rid"),
@@ -102,10 +84,12 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "n_tasks": len(tids),
         "n_records": len(compact),
         "hosts": hosts,
-        "dsh_version": analyze.measured_dsh_version(runs_dir),
-        "llm_provider": cfg.get("llm_provider"),
+        "dsh_version": provenance.get("dsh_version") if provenance else analyze.measured_dsh_version(runs_dir),
+        "experiment": provenance,
+        "llm_provider": provenance.get("provider") if provenance else None,
+        "upstream": provenance.get("upstream") if provenance else None,
         "model": next(iter(models)) if len(models) == 1 else None,
-        "model_version_expected": cfg.get("model_version_expected"),
+        "model_version_expected": provenance.get("model_version_expected") if provenance else None,
         "currency": analyze.CUR,
         "pricing": price,
         "records": compact,
@@ -150,11 +134,13 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
     ap.add_argument("--suite", default=None)
+    ap.add_argument("--suite-dir", help="只导出与当前题库指纹匹配的成绩")
+    ap.add_argument("--experiment", help="只导出指定实验，旧记录可用 legacy")
     ap.add_argument("--platform", default=None)
     ap.add_argument("--batch", default=None)
     a = ap.parse_args()
     snap = export_snapshot(a.runs, a.arm, a.out, cfg_path=a.config, suite_name=a.suite,
-                           platform=a.platform, batch=a.batch)
+                           platform=a.platform, batch=a.batch, tasks_dir=a.suite_dir, experiment=a.experiment)
     print(f"已导出基线快照：{a.out}（臂 {snap['arm']}，{snap['n_tasks']} 题 / {snap['n_records']} 条，sha={snap['suite_sha256']}）")
     return 0
 

@@ -333,6 +333,12 @@ def _unlink_dir(p):
 
 def js_cache(pkg_json):
     """所有 JS 题共用一份 jest/babel（约 300 MB），只在第一次判 JS 题时安装。"""
+    preinstalled = os.environ.get("DSHB_NODEKIT")
+    if preinstalled:
+        jest = os.path.join(preinstalled, "node_modules", "jest", "bin", "jest.js")
+        if not os.path.isfile(jest):
+            raise RuntimeError(f"预装 JS 测试工具缺少 Jest：{jest}")
+        return preinstalled, jest
     cache = os.path.join(os.path.expanduser("~"), ".cache", "nodekit")  # 中性名字：工作目录里的 node_modules 链接会指向这里
     jest = os.path.join(cache, "node_modules", "jest", "bin", "jest.js")
     if not os.path.isfile(jest):
@@ -779,32 +785,51 @@ def g_external_cmd(task, tdir, rdir):
     if p.returncode < 0 or p.returncode >= 2:
         return result(False, grader_error=f"external_cmd rc={p.returncode}: {(p.stderr or p.stdout)[-300:]}")
     obj = _parse_external_json(p.stdout)
-    if obj is None:
-        return result(p.returncode == 0, 1.0 if p.returncode == 0 else 0.0,
-                      rc=p.returncode, stdout=(p.stdout or "")[-400:], stderr=(p.stderr or "")[-400:])
+    try:
+        return external_score(obj, task, p.returncode)
+    except ValueError as ex:
+        return result(False, grader_error=f"external_cmd 评分输出无效：{ex}", rc=p.returncode)
+
+
+def score_number(value, maximum):
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not 0 <= value <= maximum):
+        raise ValueError(f"分数必须是 0 到 {maximum} 的有限数值")
+    return float(value)
+
+
+def external_score(obj, task, returncode):
+    if not obj:
+        raise ValueError("缺少结构化 JSON 成绩")
     if "pass" in obj:
-        ok = bool(obj["pass"])
-        frac = obj.get("frac", 1.0 if ok else 0.0)
-        det = obj.get("detail") if isinstance(obj.get("detail"), dict) else {k: v for k, v in obj.items() if k not in ("pass", "frac")}
-        return result(ok, frac, **det)
-    if "Q" in obj and "valid" in obj:
-        q = float(obj.get("Q") or 0.0)
-        q_min = float(task.get("pass_q_min") or 0.0)
-        ok = bool(obj.get("valid")) and (q >= q_min)
-        return result(ok, q / 100.0, schema="office_v5", Q=q, valid=bool(obj.get("valid")),
-                      dimensions=obj.get("dimensions"), issues=obj.get("issues"))
-    if "score_percent" in obj and "exact" in obj:
-        sp = float(obj.get("score_percent") or 0.0)
-        ok = bool(obj.get("exact"))
-        return result(ok, sp / 100.0, schema="office_v5.5", score_percent=sp, exact=ok,
-                      matched_cells=obj.get("matched_cells"), total_cells=obj.get("total_cells"),
-                      issues=obj.get("issues"))
-    if p.returncode != 0 and "passed" not in obj:
-        return result(False, grader_error=f"external_cmd error rc={p.returncode}: {json.dumps(obj, ensure_ascii=False)[:240]}")
-    ok = bool(obj.get("passed", p.returncode == 0))
-    sc = obj.get("frac", obj.get("score", 1.0 if ok else 0.0))
-    sc = float(sc) / 100.0 if isinstance(sc, (int, float)) and 1.0 < float(sc) <= 100.0 else float(sc)
-    return result(ok, sc, **obj)
+        ok = obj["pass"]
+        if not isinstance(ok, bool):
+            raise ValueError("pass 必须是布尔值")
+        frac = score_number(obj.get("frac", float(ok)), 1)
+        detail = obj.get("detail", {})
+        if not isinstance(detail, dict):
+            raise ValueError("detail 必须是 JSON 对象")
+        detail = {**{k: v for k, v in obj.items() if k not in ("pass", "frac", "detail")}, **detail}
+        score = {"pass": ok, "frac": frac, "detail": detail}
+    elif "Q" in obj and isinstance(obj.get("valid"), bool):
+        q = score_number(obj["Q"], 100)
+        q_min = score_number(task.get("pass_q_min", 0), 100)
+        score = result(obj["valid"] and q >= q_min, q / 100.0, schema="office_v5", Q=q, valid=obj["valid"],
+                       dimensions=obj.get("dimensions"), issues=obj.get("issues"))
+    elif "score_percent" in obj and isinstance(obj.get("exact"), bool):
+        sp = score_number(obj["score_percent"], 100)
+        score = result(obj["exact"], sp / 100.0, schema="office_v5.5", score_percent=sp, exact=obj["exact"],
+                       matched_cells=obj.get("matched_cells"), total_cells=obj.get("total_cells"),
+                       issues=obj.get("issues"))
+    elif isinstance(obj.get("passed"), bool):
+        ok = obj["passed"]
+        frac = score_number(obj["frac"], 1) if "frac" in obj else score_number(obj.get("score", float(ok)), 100)
+        score = {"pass": ok, "frac": frac / 100 if frac > 1 else frac, "detail": obj}
+    else:
+        raise ValueError("未识别评分协议或布尔字段类型错误")
+    if score["pass"] and returncode != 0:
+        raise ValueError("退出码与通过结果冲突")
+    return score
 
 
 def g_office_structural(task, tdir, rdir):
@@ -901,22 +926,45 @@ GRADERS = {"mcq": g_mcq, "exact_int": g_exact_int, "lcb_stdio": g_lcb_stdio, "lc
            "external_cmd": g_external_cmd, "office_structural": g_office_structural}
 
 
-def grade(tdir, rdir, grader_cmd=None):
-    import answers, external_suite  # 答案平时打包混淆存放（见 answers.py），判分时才临时解出这一题
+def _score_task(task, tdir, rdir, grader_version=None):
+    import provenance
+
+    criteria = {k: v for k, v in task.items()
+                if not k.startswith("_") and k not in ("role", "layer", "source", "grader_cmd")}
+    if task["grader"] == "external_cmd":
+        template = task.get("grader_cmd") or os.environ.get("DSHB_EXTERNAL_GRADER")
+        criteria["command"] = template
+        criteria["version"] = (grader_version or task.get("grader_version") or
+                               os.environ.get("DSHB_EXTERNAL_GRADER_VERSION"))
+        criteria["private_root"] = os.environ.get("OFFICE_BENCH_PRIVATE") or os.environ.get("DSHB_PRIVATE_ROOT")
+        # Record readable command/script files alongside the template. The version can identify an
+        # externally managed private dataset or files that the command resolves dynamically.
+        args = template if isinstance(template, list) else shlex.split(template or "", posix=os.name != "nt")
+        paths = [str(arg).strip('"') for arg in args]
+        criteria["scripts"] = {path: provenance.file_digest(path) for path in paths
+                               if os.path.isabs(path) and os.path.isfile(path)}
+    rubric = []
+    hidden_dir = os.path.join(tdir, "hidden")
+    for root, _, files in os.walk(hidden_dir):
+        for f in files:
+            path = os.path.join(root, f)
+            rubric.append((os.path.relpath(path, hidden_dir).replace(os.sep, "/"), provenance.file_digest(path)))
+    grading_id = provenance.digest([provenance.file_digest(__file__), criteria, sorted(rubric)])
+    try:
+        score = GRADERS[task["grader"]](task, tdir, rdir)
+    except Exception as ex:
+        score = result(False, grader_error=repr(ex)[:300])
+    return {**score, "grading_id": grading_id}
+
+
+def grade(tdir, rdir, grader_cmd=None, grader_version=None):
+    import answers, external_suite
     if external_suite.is_office_task_dir(tdir) and not external_suite.is_standard_task_dir(tdir):
         task = external_suite.load_task_dir(tdir, grader_cmd=grader_cmd)
-        try:
-            return GRADERS[task["grader"]](task, tdir, rdir)
-        except Exception as ex:
-            return result(False, grader_error=repr(ex)[:300])
+        return _score_task(task, tdir, rdir, grader_version)
     with answers.view(tdir) as v:
-        task = json.load(open(os.path.join(v, "task.json"), encoding="utf-8"))
-        if grader_cmd and task.get("grader") == "external_cmd" and not task.get("grader_cmd"):
-            task["grader_cmd"] = grader_cmd
-        try:
-            return GRADERS[task["grader"]](task, v, rdir)
-        except Exception as ex:  # 判分器异常记为错，并留下原因，便于发现“坏题”
-            return result(False, grader_error=repr(ex)[:300])
+        task = external_suite.load_task_dir(v, grader_cmd=grader_cmd)
+        return _score_task(task, v, rdir, grader_version)
 
 
 if __name__ == "__main__":
