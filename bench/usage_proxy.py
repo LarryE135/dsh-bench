@@ -90,6 +90,11 @@ class H(BaseHTTPRequestHandler):
         conn = cls(up.hostname, up.port or (443 if up.scheme == "https" else 80), timeout=900, **kw)
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "accept-encoding", "connection")}
         hdrs["Host"] = up.netloc
+        extra_hdrs = getattr(self.server, "extra_headers", None) or {}
+        existing_low = {k.lower() for k in hdrs}
+        for hk, hv in extra_hdrs.items():
+            if hk.lower() not in existing_low:
+                hdrs[hk] = hv
         if getattr(self.server, "inject_usage", False) and body and "/chat/completions" in self.path:
             try:  # v1.7.2：走 OpenAI 兼容网关时，流式默认不带 usage；不注入就无法记账
                 o = json.loads(body)
@@ -123,7 +128,7 @@ class H(BaseHTTPRequestHandler):
             if not gone:
                 try:
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk)); self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     gone = True; self.server.dropped = getattr(self.server, "dropped", 0) + 1
             buf += chunk
             if sum(map(len, full)) < 8_000_000:
@@ -143,7 +148,7 @@ class H(BaseHTTPRequestHandler):
         if not gone:
             try:
                 self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 gone = True; self.server.dropped = getattr(self.server, "dropped", 0) + 1
         model = None
         try:
@@ -164,10 +169,11 @@ class Server(ThreadingHTTPServer):
         self.dropped = getattr(self, "dropped", 0) + 1
 
 
-def start(port, log, upstream="https://api.deepseek.com", inject_usage=False):
+def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, extra_headers=None):
     """在后台线程里起一个代理（bench.py 用）。每个代理有自己的“当前题号”，互不串。返回 server，用完调 shutdown()。"""
     srv = Server(("127.0.0.1", port), H)
-    srv.upstream = upstream; srv.log = log; srv.tag = None; srv.inject_usage = inject_usage
+    srv.upstream = upstream; srv.log = log; srv.tag = None
+    srv.inject_usage = inject_usage; srv.extra_headers = dict(extra_headers or {})
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -178,6 +184,9 @@ if __name__ == "__main__":
     ap.add_argument("--upstream", default="https://api.deepseek.com")
     ap.add_argument("--bind", default="127.0.0.1", help="监听地址；docker 严格模式在容器里用 0.0.0.0")
     ap.add_argument("--inject-usage", action="store_true", help="OpenAI 兼容流式：自动加 stream_options.include_usage 才能记账")
+    ap.add_argument("--headers-json", default=None, help="附加转发请求头 JSON 对象（如 OpenRouter/自定义网关头）")
     a = ap.parse_args()
-    srv = Server((a.bind, a.port), H); srv.upstream = a.upstream; srv.log = a.log; srv.tag = None; srv.inject_usage = a.inject_usage
+    srv = Server((a.bind, a.port), H); srv.upstream = a.upstream; srv.log = a.log; srv.tag = None
+    srv.inject_usage = a.inject_usage
+    srv.extra_headers = json.loads(a.headers_json) if a.headers_json else {}
     print(f"usage proxy :{a.port} -> {a.upstream}, log {a.log}"); srv.serve_forever()

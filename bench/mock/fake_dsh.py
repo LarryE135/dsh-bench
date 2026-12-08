@@ -152,8 +152,26 @@ def main():
             u = call_model(url, prompt)
         except Exception as ex:
             print(json.dumps({"type": "error", "error": repr(ex)[:200]})); return 1
-        ev.append({"type": "tool_use", "toolName": "run_code" if is_ptc_arm(a) else "read"})
-        ev.append({"type": "status", "ts": 1})
+        ptc = is_ptc_arm(a)
+        h = int(hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:8], 16)
+        tname = "run_code" if ptc else "read"
+        ev.append({"type": "tool_use", "callId": "c1", "toolName": tname,
+                   "args": {"path": "data/input.txt"}, "ts": 1000.0})
+        res_txt = "ok"
+        if (h % 3) == 0:
+            res_txt = "head... [... 12400 chars pruned; full output: spill/pruned/mock-1.txt ] ...tail"
+        ev.append({"type": "tool_result", "callId": "c1", "toolName": tname,
+                   "durationMs": 42.0 if ptc else 18.5, "content": res_txt, "ts": 1000.04})
+        if (h % 3) == 0 and not ptc:
+            # 模拟原生臂裁切后发生一次重读返工，便于演练验证裁切返工归因链路
+            ev.append({"type": "tool_use", "callId": "c2", "toolName": "read",
+                       "args": {"path": "data/input.txt"}, "ts": 1000.10})
+            ev.append({"type": "tool_result", "callId": "c2", "toolName": "read",
+                       "durationMs": 14.0, "content": "reread ok", "ts": 1000.114})
+        if (h % 5) == 0:
+            ev.append({"type": "compaction/start", "ts": 1000.2})
+            ev.append({"type": "compaction/end", "durationMs": 650.0, "ts": 1000.85})
+        ev.append({"type": "status", "ts": 1001.0})
         ev.append({"type": "final", "usage": {"inputTokens": u.get("input_tokens", 0),
                                               "cacheReadTokens": u.get("cache_read_input_tokens", 0),
                                               "outputTokens": u.get("output_tokens", 0),

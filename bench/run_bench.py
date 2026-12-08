@@ -16,7 +16,7 @@
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
 import argparse, glob, json, os, random, re, shutil, signal, subprocess, sys, time, traceback, urllib.request
-import grade, isolation, leakcheck, prompting
+import events, external_suite, grade, isolation, leakcheck, prompting
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -141,29 +141,9 @@ def run_proc(cmd, cwd, env, timeout, out_path, err_path, on_timeout=None):
             ACTIVE.discard(p)
 
 
-def events_summary(path):
-    """读 DSH --json 事件流：是否正常结束、轮数，以及事件里自报的 token（只作代理记账的交叉核对）。"""
-    s = {"final": False, "status_events": 0, "ev_input": 0, "ev_cache_read": 0, "ev_output": 0, "ev_total": 0}
-    try:
-        for line in open(path, encoding="utf-8", errors="replace"):
-            if not line.startswith("{"):
-                continue
-            try:
-                e = json.loads(line)
-            except Exception:
-                continue
-            u = e.get("usage") if isinstance(e, dict) else None
-            if isinstance(u, dict):
-                for k, kk in (("inputTokens", "ev_input"), ("cacheReadTokens", "ev_cache_read"), ("outputTokens", "ev_output"), ("totalTokens", "ev_total")):
-                    if isinstance(u.get(k), (int, float)):
-                        s[kk] += u[k]
-            if e.get("type") == "status":
-                s["status_events"] += 1
-            if e.get("type") == "final":
-                s["final"] = True
-    except FileNotFoundError:
-        pass
-    return s
+def events_summary(path, session_dir=None):
+    """读 DSH --json 事件流与会话日志：正常结束、token 核对、工具级耗时、裁切返工与真实压缩归因。"""
+    return events.summarize_run(path, session_dir)
 
 
 def tag(port, value):
@@ -174,16 +154,8 @@ def tag(port, value):
         print("  ! 记账代理没响应，这次的 token 将无法计入：", ex)
 
 
-def load_tasks(tdir, split):
-    out = []
-    for tid in sorted(os.listdir(tdir)):
-        p = os.path.join(tdir, tid, "task.json")
-        if os.path.isfile(p):
-            t = json.load(open(p, encoding="utf-8"))
-            role = t.get("role", "main")
-            if split == "all" or (split == "pool" and role in ("main", "reserve")) or role == split:
-                out.append(t)
-    return out
+def load_tasks(tdir, split, grader_cmd=None):
+    return external_suite.load_tasks_from_dir(tdir, split=split, grader_cmd=grader_cmd)
 
 
 def leak_patterns():
@@ -193,7 +165,7 @@ def leak_patterns():
     return re.compile("|".join(pats), re.I)
 
 
-def preflight(prompt, wdir, env, cmd, patches):
+def preflight(prompt, wdir, env, cmd, patches, keep_keys=None):
     """启动前泄漏自检：任何一处命中关键词都不启动（被测模型一个字也看不到）。"""
     found = []
     leakcheck.hits(prompt, "prompt", found)
@@ -205,7 +177,8 @@ def preflight(prompt, wdir, env, cmd, patches):
             leakcheck.hits(os.path.relpath(os.path.join(root, n), wdir), "path", found)
         if ".git" in dirs:
             found.append({"where": "git", "term": ".git", "context": root})
-    leakcheck.scan_env({k: v for k, v in env.items() if k not in isolation.KEEP_ENV}, found)
+    ignore_keys = set(isolation.KEEP_ENV) | set(keep_keys or ())
+    leakcheck.scan_env({k: v for k, v in env.items() if k not in ignore_keys}, found)
     for a in cmd:
         if a != prompt:
             leakcheck.hits(a, "launch:argv", found)
@@ -234,7 +207,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
             r = json.loads(l)
             if r.get("graded", True) is not False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上（v1.5）
                 done.add((r["task_id"], r["rep"]))
-    tasks = load_tasks(tasks_dir, split)
+    tasks = load_tasks(tasks_dir, split, grader_cmd=cfg.get("external_grader_cmd"))
     if only:
         tasks = [t for t in tasks if t["task_id"] in only]
     prof = isolation.profile_of(cfg, arm_name); home = isolation.dsh_home(cfg, docker)
@@ -256,12 +229,12 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
             if (tid, rep) in done:
                 continue
             try:  # v1.6：单题出错不能把整个槽静默停机（v1.5 打包丢空目录就是这样丢了 24 道题）
-                rid = isolation.new_id(); tdir = os.path.join(tasks_dir, tid)
+                rid = isolation.new_id(); tdir = t.get("_task_dir") or os.path.join(tasks_dir, tid)
                 # 每题独占一层父目录：原来是 <tmp>/w/<rid>，所有 run 互为兄弟目录 —— env 模式下读权限不受限，
                 # 一句 `ls ..` 就能看到别的臂/别的遍已经写好的 ANSWER.txt / output.xlsx（P0-1）。
                 wdir = os.path.join(wroot, rid, "work")
                 sdir, ldir = os.path.join(sroot, rid), os.path.join(out_dir, "_logs", rid)
-                shutil.copytree(os.path.join(tdir, "workspace"), wdir); os.makedirs(ldir, exist_ok=True)
+                external_suite.stage_workspace(t, tdir, wdir); os.makedirs(ldir, exist_ok=True)
                 with open(map_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"rid": rid, "arm": arm_name, "task_id": tid, "rep": rep, "ts": time.time()}, ensure_ascii=False) + "\n")
                 if docker:
@@ -281,7 +254,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     dsh + ["--profile", prof] + sum((["--patch", p] for p in patches), []) + ["--json", prompt]
                 # 臂自己的覆盖层（例如 v3 规则原文）是对照臂的“处理”本身，按插件原样交给模型，不参与拦截；公共层和本次运行层要查
                 n_common = len(cfg.get("common_patches", []))
-                leaks = leakcheck.filter_allowed(tid, preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:]), leakcheck.load_allow())
+                leaks = leakcheck.filter_allowed(tid, preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg)), leakcheck.load_allow(tasks_dir))
                 ev_path, err_path = os.path.join(ldir, "events.jsonl"), os.path.join(ldir, "stderr.txt")
                 t0 = time.time(); tag(proxy_port, rid)
                 if leaks:
@@ -314,7 +287,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         log(f"  ! [{arm_name} r{rep}] {tid:40s} 供应商不可用（{prov_code or '?'}），{wait_s:.0f}s 后第 {retried}/{max_retry} 次重试")
                         t_sleep(wait_s, stop)
                         shutil.rmtree(wdir, ignore_errors=True)
-                        shutil.copytree(os.path.join(tdir, "workspace"), wdir)
+                        external_suite.stage_workspace(t, tdir, wdir)
                         for _p in (ev_path, err_path):
                             try: open(_p, "w").close()
                             except OSError: pass
@@ -326,11 +299,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 if deferred:  # v1.9：这里不评分；答案在整个作答阶段都不会被解出来
                     g = {"pass": None, "frac": None, "detail": {"pending": True} if graded else {"skipped": status}}
                 else:
-                    g = grade.grade(tdir, wdir) if graded else {"pass": False, "frac": 0.0, "detail": {"skipped": status}}
-                ev = events_summary(ev_path)
-                for sub_ in ("s", "t"):  # 会话记录移到 runner 侧日志，工作区外的临时状态删掉
+                    g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd")) if graded else {"pass": False, "frac": 0.0, "detail": {"skipped": status}}
+                for sub_ in ("s", "t"):  # 会话记录先移到 runner 侧日志，再统一做事件级工具/裁切/压缩归因
                     if os.path.isdir(os.path.join(sdir, sub_)):
                         shutil.move(os.path.join(sdir, sub_), os.path.join(ldir, "session" if sub_ == "s" else "storage"))
+                ev = events_summary(ev_path, os.path.join(ldir, "session"))
                 shutil.rmtree(sdir, ignore_errors=True)
                 kw = cfg.get("keep_workdirs", "move")
                 kw = {True: "move", False: "keep", None: "move"}.get(kw, kw) if not isinstance(kw, str) else kw  # v1.7.9：true 曾被当成“留在原地”

@@ -394,5 +394,287 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
             self.assertEqual(expect["mustHave"]["compaction-basic"], "thresholdRatio: 0.25")
 
 
+class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
+    def test_events_tool_timing_pruning_rework_and_compaction(self):
+        import events
+        stream = [
+            {"type": "tool/call", "seq": 10, "callId": "c1", "toolName": "fl_bash",
+             "args": {"command": "cat logs/app.log"}, "time": "2026-12-01T10:00:00.000Z"},
+            {"type": "tool/result", "seq": 11, "callId": "c1", "toolName": "fl_bash",
+             "content": "head [... 19191 chars pruned; full output: spill/pruned/a1.txt ] tail",
+             "time": "2026-12-01T10:00:00.250Z"},
+            # Immediate re-read of the pruned target file within 4 calls -> rework!
+            {"type": "tool/call", "seq": 12, "callId": "c2", "toolName": "read",
+             "args": {"path": "logs/app.log"}, "time": "2026-12-01T10:00:01.000Z"},
+            {"type": "tool/result", "seq": 13, "callId": "c2", "toolName": "read",
+             "durationMs": 15.0, "content": "full text"},
+            # Error call
+            {"type": "tool/call", "seq": 14, "callId": "c3", "toolName": "pwsh",
+             "args": {"command": "exit 1"}, "time": "2026-12-01T10:00:02.000Z"},
+            {"type": "tool/result", "seq": 15, "callId": "c3", "toolName": "pwsh",
+             "exitCode": 1, "time": "2026-12-01T10:00:02.500Z"},
+            # Explicit compaction/prune on a new seq (with shadowedTokens) + spill file reread
+            {"type": "tool/call", "seq": 20, "callId": "c4", "toolName": "grep",
+             "args": {"path": "src/main.py"}, "time": "2026-12-01T10:00:03.000Z"},
+            {"type": "tool/result", "seq": 21, "callId": "c4", "toolName": "grep",
+             "durationMs": 30.0, "content": "long match"},
+            {"type": "compaction/prune", "seq": 22, "data": {"shadowedSeqs": [21], "shadowedTokens": 3200}},
+            # Real compaction start/summary/end + retry
+            {"type": "llm/retry", "seq": 23, "data": {"delayMs": 500}},
+            {"type": "compaction/start", "seq": 24, "time": "2026-12-01T10:00:10.000Z"},
+            {"type": "compaction/summary", "seq": 25},
+            {"type": "compaction/end", "seq": 26, "time": "2026-12-01T10:00:14.500Z"},
+            {"type": "final", "usage": {"inputTokens": 100, "cacheReadTokens": 50, "outputTokens": 20, "totalTokens": 170}},
+        ]
+        s = events.analyze_events(stream)
+        self.assertTrue(s["final"])
+        self.assertEqual(s["ev_total"], 170)
+        self.assertEqual(s["tool_calls_ev"], 4)
+        self.assertEqual(s["tool_errors"], 1)
+        self.assertAlmostEqual(s["tool_stats"]["fl_bash"]["dur_ms"], 250.0, places=1)
+        self.assertAlmostEqual(s["tool_stats"]["read"]["dur_ms"], 15.0, places=1)
+        self.assertAlmostEqual(s["tool_stats"]["pwsh"]["dur_ms"], 500.0, places=1)
+        self.assertEqual(s["tool_stats"]["pwsh"]["errors"], 1)
+        self.assertEqual(s["pruned_count"], 2)
+        self.assertEqual(s["pruned_chars"], 19191)
+        self.assertEqual(s["pruned_tokens"], 3200)
+        self.assertEqual(s["reread_after_prune"], 1)
+        self.assertEqual(s["compaction_events"], 1)
+        self.assertAlmostEqual(s["compaction_dur_s"], 4.5, places=1)
+        self.assertEqual(s["llm_retries"], 1)
+
+        # Also test multi-frame .jsonl.zstd reading when stdlib compression.zstd is available
+        try:
+            from compression import zstd as _zstd
+        except Exception:
+            _zstd = None
+        if _zstd is not None:
+            with tempfile.TemporaryDirectory() as td:
+                sdir = os.path.join(td, "session")
+                os.makedirs(sdir)
+                f1 = _zstd.compress((json.dumps(stream[0]) + "\n").encode("utf-8"))
+                f2 = _zstd.compress((json.dumps(stream[1]) + "\n" + json.dumps(stream[2]) + "\n").encode("utf-8"))
+                open(os.path.join(sdir, "session.v4.jsonl.zstd"), "wb").write(f1 + f2)
+                rs = events.summarize_run(None, sdir)
+                self.assertEqual(rs["tool_calls_ev"], 2)
+                self.assertEqual(rs["pruned_count"], 1)
+                self.assertEqual(rs["reread_after_prune"], 1)
+
+    def test_external_suite_office_manifest_isolation_and_graders(self):
+        import external_suite
+        import leakcheck
+        import prompting
+        with tempfile.TemporaryDirectory() as td:
+            suite_dir = os.path.join(td, "office_ext")
+            tdir = os.path.join(suite_dir, "O99")
+            os.makedirs(os.path.join(tdir, "inputs"))
+            open(os.path.join(tdir, "inputs", "data.csv"), "w", encoding="utf-8").write("id,val\n1,10\n")
+            open(os.path.join(tdir, "任务说明.md"), "w", encoding="utf-8").write(
+                "输入在 inputs/，请输出到 deliverables/out.csv。\n"
+            )
+            json.dump({
+                "task_id": "O99", "version": "5.0.0", "title": "演示",
+                "outputs": {"out.csv": {"headers": ["id", "val"], "key": "id"}},
+            }, open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
+            # Also put an input_manifest.json in task root that must NOT be copied to workdir
+            open(os.path.join(tdir, "input_manifest.json"), "w", encoding="utf-8").write("{}")
+
+            tasks = external_suite.load_tasks_from_dir(suite_dir)
+            self.assertEqual(len(tasks), 1)
+            t = tasks[0]
+            self.assertEqual(t["task_id"], "O99")
+            self.assertEqual(t["grader"], "office_structural")
+            rendered = prompting.render(t)
+            self.assertIn("deliverables/out.csv", rendered)
+
+            # Stage workspace: ONLY inputs/ copied + deliverables/ & scratch/ created; no manifest files!
+            wdir = os.path.join(td, "work")
+            external_suite.stage_workspace(t, tdir, wdir)
+            self.assertTrue(os.path.isfile(os.path.join(wdir, "inputs", "data.csv")))
+            self.assertTrue(os.path.isdir(os.path.join(wdir, "deliverables")))
+            self.assertTrue(os.path.isdir(os.path.join(wdir, "scratch")))
+            self.assertFalse(os.path.exists(os.path.join(wdir, "task_manifest.json")))
+            self.assertFalse(os.path.exists(os.path.join(wdir, "input_manifest.json")))
+            self.assertEqual(leakcheck.check_task(tdir), [])
+
+            # Structural grader: valid CSV passes; duplicate key fails; extra deliverable fails
+            out_csv = os.path.join(wdir, "deliverables", "out.csv")
+            open(out_csv, "w", encoding="utf-8").write("id,val\n1,10\n2,20\n")
+            self.assertTrue(grade.grade(tdir, wdir)["pass"])
+
+            open(out_csv, "w", encoding="utf-8").write("id,val\n1,10\n1,20\n")
+            self.assertFalse(grade.grade(tdir, wdir)["pass"])
+
+            open(out_csv, "w", encoding="utf-8").write("id,val\n1,10\n")
+            open(os.path.join(wdir, "deliverables", "extra.txt"), "w", encoding="utf-8").write("x")
+            self.assertFalse(grade.grade(tdir, wdir)["pass"])
+
+            # External command grader supporting v5 (Q + valid), v5.5 (score_percent + exact), and native pass/frac
+            v5_cmd = [sys.executable, "-c",
+                      'import json; print(json.dumps({"task_id":"O99","Q":92.5,"valid":True,"issues":[]}))']
+            g_v5 = grade.grade(tdir, wdir, grader_cmd=v5_cmd)
+            self.assertTrue(g_v5["pass"])
+            self.assertAlmostEqual(g_v5["frac"], 0.925, places=4)
+
+            v55_cmd = [sys.executable, "-c",
+                       'import json; print(json.dumps({"task_id":"O99","score_percent":80.0,"exact":False,"matched_cells":8,"total_cells":10}))']
+            g_v55 = grade.grade(tdir, wdir, grader_cmd=v55_cmd)
+            self.assertFalse(g_v55["pass"])
+            self.assertAlmostEqual(g_v55["frac"], 0.80, places=4)
+
+    def test_generic_provider_abstraction_and_key_isolation(self):
+        import isolation
+        import leakcheck
+        with tempfile.TemporaryDirectory() as td:
+            # OpenAI provider
+            cfg_oai = {
+                "llm_provider": "openai",
+                "model": "gpt-4o",
+                "upstream": "https://api.openai.com",
+                "provider_config": {"api_key_env": "MY_OAI_KEY", "context_window": 128000, "max_tokens": 8192},
+                "common_patches": [],
+                "arms": {"std": {"patches": []}},
+            }
+            spec = isolation.provider_spec(cfg_oai)
+            self.assertEqual(spec["protocol"], "openai")
+            self.assertEqual(spec["api_key_env"], "MY_OAI_KEY")
+            self.assertTrue(spec["inject_usage"])
+            self.assertEqual(isolation.base_url(cfg_oai, 8701, False), "http://127.0.0.1:8701")
+            patches = isolation.materialize_patches(cfg_oai, "std", td, "http://127.0.0.1:8701", td + "/s", td + "/t")
+            txt = open(patches[-1], encoding="utf-8").read()
+            self.assertIn("api: openai-completions", txt)
+            self.assertIn("apiKeyEnv: MY_OAI_KEY", txt)
+            self.assertIn("baseURL: http://127.0.0.1:8701/v1", txt)
+            self.assertIn("contextWindow: 128000", txt)
+
+            # Anthropic provider
+            cfg_ant = {
+                "llm_provider": "anthropic",
+                "model": "claude-sonnet-4-20250514",
+                "common_patches": [],
+                "arms": {"std": {"patches": []}},
+            }
+            spec_a = isolation.provider_spec(cfg_ant)
+            self.assertEqual(spec_a["protocol"], "anthropic")
+            self.assertEqual(spec_a["pi_ai_api"], "anthropic-messages")
+            self.assertFalse(spec_a["inject_usage"])
+            patches_a = isolation.materialize_patches(cfg_ant, "std", td, "http://127.0.0.1:8702", td + "/s", td + "/t")
+            txt_a = open(patches_a[-1], encoding="utf-8").read()
+            self.assertIn("api: anthropic-messages", txt_a)
+            self.assertIn("apiKeyEnv: ANTHROPIC_API_KEY", txt_a)
+
+            # Key isolation + private truth env stripping
+            old_env = {k: os.environ.get(k) for k in ("DEEPSEEK_API_KEY", "MY_OAI_KEY", "OFFICE_BENCH_PRIVATE", "DSHB_EXTERNAL_GRADER")}
+            try:
+                os.environ["DEEPSEEK_API_KEY"] = "sk-ds-secret"
+                os.environ["MY_OAI_KEY"] = "sk-oai-secret"
+                os.environ["OFFICE_BENCH_PRIVATE"] = "/secret/private/truth"
+                os.environ["DSHB_EXTERNAL_GRADER"] = "python /secret/score.py"
+                env = isolation.clean_env(cfg_oai, td, leakcheck.RX)
+                self.assertEqual(env.get("MY_OAI_KEY"), "sk-oai-secret")
+                self.assertNotIn("DEEPSEEK_API_KEY", env)
+                self.assertNotIn("OFFICE_BENCH_PRIVATE", env)
+                self.assertNotIn("DSHB_EXTERNAL_GRADER", env)
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+    def test_html_report_self_contained_and_xss_safe(self):
+        import html_report
+        malicious = '</script><img src=x onerror=alert("xss")>'
+        data = {
+            "meta": {"bench_version": "1.3.0", "conf": 0.95, "margin": 5.0, "base": "std",
+                     "currency": "¥", "route": "deepseek", "model": "deepseek-flash", "hosts": {"std": ["linux"], "ptc": ["linux"]},
+                     "baseline_notes": [], "warnings": []},
+            "health": [{"arm": "std", "ok": 2, "timeout": 0, "exit_nonzero": 0, "grader_error": 0, "leak_suspect": 0, "usage_missing": 0, "blocked": 0},
+                       {"arm": "ptc", "ok": 2, "timeout": 0, "exit_nonzero": 0, "grader_error": 0, "leak_suspect": 0, "usage_missing": 0, "blocked": 0}],
+            "overview": [{"arm": "std", "n": 2, "correct": 2, "acc_pct": 100.0, "hit_m": 0.1, "miss_m": 0.02, "out_m": 0.01, "cost": 0.12, "wall_h": 0.05, "tool_calls": 6, "requests": 4, "cost_per_correct": 0.06, "output_cost_pct": 66.0},
+                         {"arm": "ptc", "n": 2, "correct": 1, "acc_pct": 50.0, "hit_m": 0.08, "miss_m": 0.01, "out_m": 0.008, "cost": 0.08, "wall_h": 0.03, "tool_calls": 2, "requests": 2, "cost_per_correct": 0.08, "output_cost_pct": 80.0}],
+            "paired": [{"arm": "ptc", "n_items": 2, "n_clusters": 2, "delta_pp": -50.0, "item_ci": [-100.0, 0.0], "cluster_ci": [-100.0, 0.0],
+                        "non_inferior": "未能证明", "mcnemar_b": 0, "mcnemar_c": 1, "mcnemar_p": 1.0,
+                        "tok_ratio": 0.75, "tok_ci": [0.7, 0.8], "cost_ratio": 0.67, "cost_ci": [0.6, 0.7], "cost_nocache_ratio": 0.7, "wall_ratio": 0.6}],
+            "diagnostics": {
+                "std": {"turns_p50": 2, "turns_p90": 3, "tools_per_turn": 1.5, "first_p50": 5000, "peak_p50": 8000, "comp_n": 0, "has_api_timing": True, "local_h": 0.02,
+                        "ev_tool_calls": 4, "ev_tool_dur_s": 0.4, "ev_tool_errors": 0, "pruned_count": 1, "reread_after_prune": 1, "reread_rate": 1.0, "real_comp_events": 0, "real_comp_dur_s": 0.0, "llm_retries": 0,
+                        "tool_stats": {"read": {"calls": 4, "dur_s": 0.4, "avg_ms": 100.0, "errors": 0, "pruned": 1}}},
+                "ptc": {"turns_p50": 1, "turns_p90": 1, "tools_per_turn": 1.0, "first_p50": 4500, "peak_p50": 6000, "comp_n": 0, "has_api_timing": True, "local_h": 0.01,
+                        "ev_tool_calls": 2, "ev_tool_dur_s": 0.2, "ev_tool_errors": 0, "pruned_count": 0, "reread_after_prune": 0, "reread_rate": 0.0, "real_comp_events": 0, "real_comp_dur_s": 0.0, "llm_retries": 0,
+                        "tool_stats": {"run_code": {"calls": 2, "dur_s": 0.2, "avg_ms": 100.0, "errors": 0, "pruned": 0}}},
+            },
+            "dimensions": [{"dimension": "编程", "arms": {"std": {"n": 2, "acc_pct": 100.0, "cost": 0.12}, "ptc": {"n": 2, "acc_pct": 50.0, "cost": 0.08}}}],
+            "disagreements": {"ptc": {"n_common": 2, "rows": [
+                {"arm": "ptc", "base": "std", "task_id": "code-repo-ledger-0", "cluster": "code-repo-ledger", "dimension": "编程",
+                 "base_rate": 1.0, "base_ok": 1, "base_n": 1, "arm_rate": 0.0, "arm_ok": 0, "arm_n": 1, "delta_pp": -100.0,
+                 "base_turns": 2.0, "arm_turns": 1.0, "base_peak": 8000, "arm_peak": 6000,
+                 "base_pruned": 0, "arm_pruned": 0, "base_reread": 0, "arm_reread": 0, "base_comp": 0, "arm_comp": 0,
+                 "fail_status": "ok", "fail_detail": {"got": malicious}, "why": malicious}
+            ]}},
+        }
+        doc = html_report.render_html(data)
+        self.assertIn('<meta name="color-scheme" content="light dark">', doc)
+        self.assertIn('id="report-data"', doc)
+        self.assertIn("setHTML", doc)
+        self.assertNotIn("<script src=", doc)
+        self.assertNotIn("<link ", doc)
+        # Raw </script> and <img must be escaped inside the JSON data block!
+        self.assertNotIn(malicious, doc)
+        self.assertIn("\\u003c/script\\u003e", doc)
+
+    def test_v13_audit_regressions(self):
+        import events
+        import isolation
+        import yaml
+
+        # 1) Python 3.9 ISO fractional digits + no double-count on attempt/retry + no numeric false rework
+        self.assertIsNotNone(events._parse_ts("2026-12-01T10:00:00.5Z"))
+        self.assertIsNotNone(events._parse_ts("2026-12-01T10:00:00.123456789Z"))
+        s = events.analyze_events([
+            {"type": "tool/call", "callId": "a1", "toolName": "bash", "args": {"command": "echo 0.25 127.0.0.1"}, "time": "2026-12-01T10:00:00.5Z"},
+            {"type": "tool/result", "callId": "a1", "toolName": "bash", "content": "[... 9000 chars pruned]", "time": "2026-12-01T10:00:01.0Z"},
+            {"type": "tool/call", "callId": "a2", "toolName": "bash", "args": {"command": "echo 0.25 127.0.0.1"}, "time": "2026-12-01T10:00:02.0Z"},
+            {"type": "tool/result", "callId": "a2", "toolName": "bash", "content": "ok", "time": "2026-12-01T10:00:02.2Z"},
+            {"type": "assistant/attempt", "data": {"finish": "error"}},
+            {"type": "llm/retry", "data": {"delayMs": 500}},
+            {"type": "compaction/start", "time": "2026-12-01T10:00:10.0Z"},
+            {"type": "compaction/summary", "durationMs": 2000.0},
+            {"type": "compaction/end", "durationMs": 2000.0, "time": "2026-12-01T10:00:12.0Z"},
+        ])
+        self.assertEqual(s["reread_after_prune"], 0)
+        self.assertEqual(s["llm_retries"], 1)
+        self.assertAlmostEqual(s["compaction_dur_s"], 2.0, places=2)
+
+        # 2) YAML quoting for model IDs with colons (OpenRouter / Ollama)
+        with tempfile.TemporaryDirectory() as td:
+            cfg = {"llm_provider": "openai", "model": "qwen2.5:72b", "common_patches": [], "arms": {"std": {"patches": []}},
+                   "provider_config": {"display_name": "Local: Ollama"}}
+            patches = isolation.materialize_patches(cfg, "std", td, "http://127.0.0.1:8701", td + "/s", td + "/t")
+            parsed = yaml.safe_load(open(patches[-1], encoding="utf-8").read())
+            self.assertEqual(parsed[1]["config"]["model"], "qwen2.5:72b")
+            self.assertEqual(parsed[0]["config"]["providers"]["openai-compat"]["displayName"], "Local: Ollama")
+
+        # 3) External grader crash (rc=2) sets grader_error; non-CSV structural deliverable passes
+        with tempfile.TemporaryDirectory() as td:
+            tdir = os.path.join(td, "T1")
+            rdir = os.path.join(td, "run")
+            os.makedirs(os.path.join(tdir, "inputs"))
+            os.makedirs(os.path.join(rdir, "deliverables"))
+            open(os.path.join(tdir, "prompt.md"), "w", encoding="utf-8").write("deliver summary.md")
+            json.dump({"task_id": "T1", "outputs": {"summary.md": {}}},
+                      open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
+            open(os.path.join(rdir, "deliverables", "summary.md"), "w", encoding="utf-8").write("# Done\n")
+            self.assertTrue(grade.grade(tdir, rdir)["pass"])
+            crash = grade.grade(tdir, rdir, grader_cmd=[sys.executable, "-c", "import sys; sys.exit(2)"])
+            self.assertFalse(crash["pass"])
+            self.assertIn("grader_error", crash["detail"])
+
+        # 4) Scorecard fallback axis on external task IDs (O01..O02)
+        sc = scorecard.compute({"std": {"O01": 1.0, "O02": 0.0}, "ptc": {"O01": 1.0, "O02": 1.0}}, {}, "std", n_boot=50)
+        self.assertIn("外部套件", sc["axes"]["std"])
+        self.assertAlmostEqual(sc["overall"]["ptc"], 100.0, places=2)
+
+
 if __name__ == "__main__":
     unittest.main()

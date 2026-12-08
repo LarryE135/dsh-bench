@@ -18,6 +18,8 @@ TEMPLATE_OF = {"mcq": "choice", "exact_int": "integer", "lcb_stdio": "algo_stdio
 
 
 def template_name(task):
+    if task.get("prompt_raw"):
+        return None
     return TEMPLATE_OF.get(task["grader"], "office" if task["grader"].startswith("self_o_") else None)
 
 
@@ -73,7 +75,8 @@ def body_and_vars(task):
 
 def render(task):
     body, v = body_and_vars(task)
-    deliver = _read(template_name(task)).format(**v)
+    tpl = template_name(task)
+    deliver = _read(tpl).format(**v) if tpl else "请按上方任务说明交付全部指定文件；完成后简短确认即可。"
     minutes = max(1, round(task.get("timeout_s", 1200) / 60))
     return _read("common").format(minutes=minutes, body=body, deliver=deliver)
 

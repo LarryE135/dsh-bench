@@ -5,7 +5,7 @@
 原则：全部客观自动判分，不用大模型当裁判（裁判本身有噪声，会掩盖两臂的小差距）。
 依赖：Python 3.10+；表格题需要 openpyxl；JS 题需要 Node 18+ 与 npm（首次会在缓存目录装一次 jest）。
 """
-import csv, glob, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, uuid
+import csv, glob, hashlib, io, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, uuid
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -646,19 +646,225 @@ def g_chain(task, tdir, rdir):
     return result(all(checks.values()), frac, **checks)
 
 
+# ------------------------------------------------------------ 外部套件与外部判分器（v1.3）
+
+
+def _parse_external_json(stdout):
+    """从外部判分器 stdout 里提取最后一个合法 JSON 对象（兼容前面打印日志）。"""
+    txt = (stdout or "").strip()
+    if not txt:
+        return None
+    try:
+        obj = json.loads(txt)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    for line in reversed(txt.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                continue
+    return None
+
+
+def _expand_placeholders(s, subs):
+    """只替换已知占位符（{task_id} 等），避免命令中携带的 JSON/awk 花括号触发 str.format 异常。"""
+    for k, v in subs.items():
+        s = s.replace("{" + k + "}", v)
+    return s
+
+
+def g_external_cmd(task, tdir, rdir):
+    """外部判分器接口（v1.3）：调用私有/自定义评测脚本，将真值完全隔离在 agent 环境之外。
+
+    命令来源优先级：task["grader_cmd"] > 环境变量 DSHB_EXTERNAL_GRADER。
+    占位符：{task_id}、{work_dir}、{deliverables}、{task_dir}、{private_root}、{python}。
+    输出 JSON 自动兼容三种契约：
+      1. DSH-Bench 标准：{"pass": bool, "frac": 0..1, "detail": ...}
+      2. Office-Bench v5：{"Q": 0..100, "valid": bool, "dimensions": {...}, "issues": [...]}
+      3. Office-Bench v5.5：{"score_percent": 0..100, "exact": bool, "matched_cells": ..., "total_cells": ...}
+    """
+    tmpl = task.get("grader_cmd") or os.environ.get("DSHB_EXTERNAL_GRADER")
+    if not tmpl:
+        return result(False, grader_error="未配置外部判分命令：请在 config.json 设置 external_grader_cmd 或环境变量 DSHB_EXTERNAL_GRADER")
+    deliv = os.path.join(rdir, "deliverables")
+    if not os.path.isdir(deliv):
+        deliv = rdir
+    subs = {
+        "task_id": str(task.get("task_id") or os.path.basename(tdir)),
+        "work_dir": os.path.abspath(rdir),
+        "deliverables": os.path.abspath(deliv),
+        "task_dir": os.path.abspath(tdir),
+        "private_root": os.environ.get("OFFICE_BENCH_PRIVATE") or os.environ.get("DSHB_PRIVATE_ROOT") or "",
+        "python": PY,
+    }
+    use_shell = False
+    if isinstance(tmpl, list):
+        cmd = [_expand_placeholders(str(tok), subs) for tok in tmpl]
+    else:
+        s = str(tmpl)
+        if any(op in s for op in ("|", "&&", "||", ";", ">", "<")):
+            # 带管道/重定向时按平台安全引用后交由 shell
+            qsubs = {k: (subprocess.list2cmdline([v]) if os.name == "nt" else shlex.quote(v)) for k, v in subs.items()}
+            cmd = _expand_placeholders(s, qsubs)
+            use_shell = True
+        else:
+            # 先按模板分词再替换占位符，避免 Windows 路径反斜杠或空格被 shlex 破坏
+            toks = shlex.split(s, posix=(os.name != "nt"))
+            cmd = [_expand_placeholders(tok, subs) for tok in toks]
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    timeout_s = int(task.get("grader_timeout_s") or 180)
+    try:
+        p = subprocess.run(cmd, cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout_s, env=env, shell=use_shell)
+    except subprocess.TimeoutExpired:
+        return result(False, grader_error=f"external_cmd timeout ({timeout_s}s)")
+    except OSError as ex:
+        return result(False, grader_error=f"external_cmd launch failed: {ex!r}")
+
+    obj = _parse_external_json(p.stdout)
+    if obj is None:
+        if p.returncode >= 2 or p.returncode < 0:
+            return result(False, grader_error=f"external_cmd rc={p.returncode}: {(p.stderr or p.stdout)[-300:]}")
+        return result(p.returncode == 0, 1.0 if p.returncode == 0 else 0.0,
+                      rc=p.returncode, stdout=(p.stdout or "")[-400:], stderr=(p.stderr or "")[-400:])
+    if "pass" in obj:
+        ok = bool(obj["pass"])
+        frac = obj.get("frac", 1.0 if ok else 0.0)
+        det = obj.get("detail") if isinstance(obj.get("detail"), dict) else {k: v for k, v in obj.items() if k not in ("pass", "frac")}
+        return result(ok, frac, **det)
+    if "Q" in obj and "valid" in obj:
+        q = float(obj.get("Q") or 0.0)
+        q_min = float(task.get("pass_q_min") or 0.0)
+        ok = bool(obj.get("valid")) and (q >= q_min)
+        return result(ok, q / 100.0, schema="office_v5", Q=q, valid=bool(obj.get("valid")),
+                      dimensions=obj.get("dimensions"), issues=obj.get("issues"))
+    if "score_percent" in obj and "exact" in obj:
+        sp = float(obj.get("score_percent") or 0.0)
+        ok = bool(obj.get("exact"))
+        return result(ok, sp / 100.0, schema="office_v5.5", score_percent=sp, exact=ok,
+                      matched_cells=obj.get("matched_cells"), total_cells=obj.get("total_cells"),
+                      issues=obj.get("issues"))
+    if p.returncode != 0 and "passed" not in obj:
+        return result(False, grader_error=f"external_cmd error rc={p.returncode}: {json.dumps(obj, ensure_ascii=False)[:240]}")
+    ok = bool(obj.get("passed", p.returncode == 0))
+    sc = obj.get("frac", obj.get("score", 1.0 if ok else 0.0))
+    sc = float(sc) / 100.0 if isinstance(sc, (int, float)) and 1.0 < float(sc) <= 100.0 else float(sc)
+    return result(ok, sc, **obj)
+
+
+def g_office_structural(task, tdir, rdir):
+    """公开结构契约校验器（未挂私有真值库时的内置兜底）：校验交付文件名、表头顺序、非空数据行、主键唯一与无多余文件。"""
+    outputs = task.get("outputs") or {}
+    if not outputs:
+        return result(False, grader_error="task_manifest 缺少 outputs 结构契约")
+    deliv_dir = os.path.join(rdir, "deliverables")
+    search_root = deliv_dir if os.path.isdir(deliv_dir) else rdir
+    issues = []
+    files_info = {}
+    checks_passed = 0
+    checks_total = 0
+
+    for fname, spec in outputs.items():
+        want_hdr = list((spec or {}).get("headers") or [])
+        is_csv = bool(want_hdr) or fname.lower().endswith(".csv")
+        checks_total += 3 if is_csv else 2
+        fp = os.path.join(search_root, fname)
+        if not os.path.isfile(fp) and search_root != rdir:
+            alt = os.path.join(rdir, fname)
+            if os.path.isfile(alt):
+                fp = alt
+                issues.append(f"{fname} 未放在 deliverables/ 下")
+        txt = read(fp)
+        if txt is None:
+            issues.append(f"缺少交付文件 {fname}")
+            files_info[fname] = {"exists": False}
+            continue
+        checks_passed += 1
+        if not is_csv:
+            non_empty = bool(txt.strip())
+            if non_empty:
+                checks_passed += 1
+            else:
+                issues.append(f"{fname} 内容为空")
+            files_info[fname] = {"exists": True, "non_empty": non_empty}
+            continue
+        rows = list(csv.reader(io.StringIO(txt)))
+        got_hdr = [c.strip() for c in rows[0]] if rows else []
+        hdr_ok = (got_hdr == want_hdr) if want_hdr else bool(got_hdr)
+        if hdr_ok:
+            checks_passed += 1
+        else:
+            issues.append(f"{fname} 表头不匹配：got={got_hdr} want={want_hdr}")
+        data_rows = [r for r in rows[1:] if any(c.strip() for c in r)]
+        key_col = (spec or {}).get("key")
+        key_ok = bool(data_rows)
+        dup_keys = 0
+        empty_keys = 0
+        if not data_rows:
+            issues.append(f"{fname} 没有数据行")
+        elif key_col and key_col in got_hdr:
+            kidx = got_hdr.index(key_col)
+            seen = set()
+            for r in data_rows:
+                kv = r[kidx].strip() if kidx < len(r) else ""
+                if not kv:
+                    empty_keys += 1
+                elif kv in seen:
+                    dup_keys += 1
+                else:
+                    seen.add(kv)
+            if empty_keys or dup_keys:
+                key_ok = False
+                issues.append(f"{fname} 主键 {key_col} 异常（空 {empty_keys}，重复 {dup_keys}）")
+        if key_ok:
+            checks_passed += 1
+        files_info[fname] = {
+            "exists": True, "header_ok": hdr_ok, "n_rows": len(data_rows),
+            "empty_keys": empty_keys, "dup_keys": dup_keys,
+        }
+
+    extra = []
+    if os.path.isdir(deliv_dir):
+        extra = sorted(f for f in os.listdir(deliv_dir) if f not in outputs and not f.startswith("."))
+        if extra:
+            issues.append(f"deliverables/ 含多余文件：{extra[:5]}")
+
+    ok = not issues
+    frac = checks_passed / max(checks_total, 1)
+    return result(ok, frac, mode="structural_only",
+                  note="仅校验公开结构契约（未判数值真值；配置 external_grader_cmd 可接私有真值判分）",
+                  files=files_info, extra_files=extra, issues=issues)
+
+
 GRADERS = {"mcq": g_mcq, "exact_int": g_exact_int, "lcb_stdio": g_lcb_stdio, "lcb_functional": g_lcb_functional,
            "polyglot_python": g_polyglot_python, "polyglot_javascript": g_polyglot_javascript,
            "repo_python": g_polyglot_python, "ssb_cells": g_ssb_cells,
            "self_o_region": g_csv_rows, "self_o_invoices": g_csv_rows, "self_o_dedupe": g_csv_rows,
            "self_o_organize": g_organize, "self_o_minutes": g_minutes, "self_o_config": g_config,
            "self_o_budget": g_budget, "self_o_logs": g_json_eq, "self_json_strict": g_json_strict,
-           "self_o_units": g_units, "self_o_calendar": g_lines, "self_chain": g_chain}
+           "self_o_units": g_units, "self_o_calendar": g_lines, "self_chain": g_chain,
+           "external_cmd": g_external_cmd, "office_structural": g_office_structural}
 
 
-def grade(tdir, rdir):
-    import answers  # 答案平时打包混淆存放（见 answers.py），判分时才临时解出这一题
+def grade(tdir, rdir, grader_cmd=None):
+    import answers, external_suite  # 答案平时打包混淆存放（见 answers.py），判分时才临时解出这一题
+    if external_suite.is_office_task_dir(tdir) and not external_suite.is_standard_task_dir(tdir):
+        task = external_suite.load_task_dir(tdir, grader_cmd=grader_cmd)
+        try:
+            return GRADERS[task["grader"]](task, tdir, rdir)
+        except Exception as ex:
+            return result(False, grader_error=repr(ex)[:300])
     with answers.view(tdir) as v:
         task = json.load(open(os.path.join(v, "task.json"), encoding="utf-8"))
+        if grader_cmd and task.get("grader") == "external_cmd" and not task.get("grader_cmd"):
+            task["grader_cmd"] = grader_cmd
         try:
             return GRADERS[task["grader"]](task, v, rdir)
         except Exception as ex:  # 判分器异常记为错，并留下原因，便于发现“坏题”

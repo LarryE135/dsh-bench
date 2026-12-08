@@ -75,6 +75,9 @@ def compute(scores, weights, base, n_boot=2000):
         a = axis_of(t)
         if a:
             by_axis[a].append(t)
+    if not by_axis:
+        # 外部套件（例如 --suite-dir 挂载的 O01–O08 / P01–P05）题号不带内置前缀时，归入「外部套件」单轴，避免空雷达崩掉
+        by_axis["外部套件"] = sorted(common)
     out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()}}
     boots = {arm: defaultdict(list) for arm in scores}
     for a, items in by_axis.items():
@@ -92,6 +95,8 @@ def compute(scores, weights, base, n_boot=2000):
             vals = [out["axes"][arm][a] for a, dd, _ in AXES if dd == dname and a in out["axes"][arm]]
             if vals:
                 dims[dname] = sum(vals) / len(vals)
+        if not dims and out["axes"].get(arm):
+            dims["外部套件"] = sum(out["axes"][arm].values()) / len(out["axes"][arm])
         out["dims"][arm] = dims
         out["overall"][arm] = sum(dims.values()) / len(dims) if dims else float("nan")
         if base in scores and arm != base:
@@ -121,7 +126,10 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
     else:
         print("! 没找到中文字体，图里的中文会显示成方框。用 --font 指定一个 .ttf/.otf/.ttc 字体文件即可。")
     plt.rcParams["axes.unicode_minus"] = False
-    arms = list(res["axes"]); axes = [a for a, _, _ in AXES if a in res["axes"][arms[0]]]
+    arms = list(res["axes"])
+    known = [a for a, _, _ in AXES if a in res["axes"][arms[0]]]
+    extra = [a for a in res["axes"][arms[0]] if a not in known]
+    axes = known + extra
     # 每个臂一种颜色；未登记的臂名自动从下面这组色板里取，改臂不用改代码
     colors = {"std": "#7f7f7f", "ptc": "#ff7f0e"}
     palette = ["#1f77b4", "#d62728", "#2ca02c", "#8c564b", "#9467bd", "#17becf", "#e377c2", "#bcbd22"]
@@ -169,12 +177,11 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
 
 def table_md(res, base, cost=None):
     arms = list(res["axes"]); L = ["| 能力轴 | 题数 | " + " | ".join(f"{a} 分 [95%CI]" for a in arms) + " |", "|---|---|" + "---|" * len(arms)]
-    for a, _, _ in AXES:
-        if a not in res["axes"][arms[0]]:
-            continue
+    ordered = [a for a, _, _ in AXES if a in res["axes"][arms[0]]] + [a for a in res["axes"][arms[0]] if a not in {x[0] for x in AXES}]
+    for a in ordered:
         L.append(f"| {a} | {res['n_items'][a]} | " + " | ".join(
             f"{res['axes'][arm][a]:.1f} [{res['ci'][arm][a][0]:.0f}, {res['ci'][arm][a][1]:.0f}]" for arm in arms) + " |")
-    for d in DIMS:
+    for d in DIMS + [k for k in res["dims"][arms[0]] if k not in DIMS]:
         if all(d not in res["dims"][arm] for arm in arms):  # 该维度这一批没有题：整行不写，避免满屏 nan
             continue
         L.append(f"| **维度：{d}** | | " + " | ".join(f"{res['dims'][arm].get(d, float('nan')):.1f}" for arm in arms) + " |")
@@ -189,7 +196,7 @@ def demo_data():
     """模拟数据，仅用于展示图的样子：不代表任何真实结果。"""
     rng = random.Random(7); tasks = []
     for _, _, pre in AXES:
-        n = {"code-lcb-": 15, "code-poly-": 15, "office-ssb-": 15, "office-self-": 10, "know-": 14, "long-lb2-": 8, "long-needle-": 9, "long-chain-": 8}[pre]
+        n = {"code-lcb-": 15, "code-poly-": 15, "code-repo-": 6, "office-ssb-": 15, "office-self-": 10, "pipe-batch-": 4, "know-": 14, "long-lb2-": 8, "long-needle-": 9, "long-chain-": 8}.get(pre, 5)
         tasks += [f"{pre}{i}" for i in range(n)]
     p = {t: rng.uniform(.15, .98) for t in tasks}
     shift = {"ptc": {"long-chain-": -.06, "long-needle-": -.03}}

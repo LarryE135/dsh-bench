@@ -84,9 +84,6 @@ jobs:
   selftest-js:
     name: 判分器回归（含 7 道 JS 题）
     runs-on: ubuntu-24.04
-    # jest 要联网装一次（约 300 MB），装不上不算失败：这一 job 只补「JS 判分能不能跑」这个观察窗，
-    # 真正的门禁是上面的 selftest（SKIP_JS=1）。
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -95,8 +92,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - name: 缓存 JS 测试依赖（~/.cache/nodekit）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/nodekit
+          key: ${{ runner.os }}-nodekit-${{ hashFiles('docker/nodekit-package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nodekit-
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
-      - name: 全量自检（不跳过 JS）
+      - name: 全量自检（含 7 道 JS 题，正式门禁）
         run: python bench/selftest.py tasks
+
+  docker-check:
+    name: Docker 隔离镜像构建校验
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建 docker/Dockerfile
+        run: docker build -t dsh-bench-ci:check docker
 
 

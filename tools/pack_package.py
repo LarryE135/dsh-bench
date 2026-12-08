@@ -26,7 +26,7 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 ROOT_ONLY_SKIP = {
-    "config.json", "report.md", "interim.md", "disagreements.md",
+    "config.json", "report.md", "report.html", "interim.md", "disagreements.md",
     "scorecard.png", "scorecard.md", "scorecard.json", "final_ids.json",
 }
 SKIP_DIRS = {

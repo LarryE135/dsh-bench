@@ -24,7 +24,115 @@ NET_BLOCK_ENV = {
     "NPM_CONFIG_OFFLINE": "true", "NPM_CONFIG_REGISTRY": DEAD + "/", "YARN_ENABLE_NETWORK": "0",
     "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0", "UV_OFFLINE": "1",
 }
-KEEP_ENV = {"DEEPSEEK_API_KEY", "WB_PROXY_API_KEY"}  # v1.7.2：走 WB Proxy 时用它鉴权
+KEEP_ENV = {"DEEPSEEK_API_KEY", "WB_PROXY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"}
+# 私有真值路径与外部判分命令绝不能出现在被测 agent 进程环境中
+PRIVATE_STRIP_ENV = {"OFFICE_BENCH_PRIVATE", "DSHB_PRIVATE_ROOT", "DSHB_EXTERNAL_GRADER"}
+
+_PROVIDER_DEFAULTS = {
+    "deepseek": {
+        "kind": "deepseek",
+        "protocol": "anthropic",
+        "dsh_adapter": "llm-deepseek",
+        "pi_ai_api": None,
+        "provider_id": "deepseek-official",
+        "display_name": "DeepSeek Official",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "default_upstream": "https://api.deepseek.com",
+        "default_model": "deepseek-flash",
+        "api_base_path": "",
+        "proxy_path_prefix": "/anthropic",
+        "probe_path": "/anthropic/v1/messages",
+        "context_window": 128000,
+        "max_tokens": 8192,
+        "inject_usage": False,
+    },
+    "wb": {
+        "kind": "wb",
+        "protocol": "openai",
+        "dsh_adapter": "llm-pi-ai",
+        "pi_ai_api": "openai-completions",
+        "provider_id": "wb-proxy",
+        "display_name": "WB Proxy",
+        "api_key_env": "WB_PROXY_API_KEY",
+        "default_upstream": "http://127.0.0.1:8000",
+        "default_model": "deepseek-v4.1-flash",
+        "api_base_path": "/v1",
+        "proxy_path_prefix": "",
+        "probe_path": "/v1/chat/completions",
+        "context_window": 400000,
+        "max_tokens": 65536,
+        "inject_usage": True,
+    },
+    "openai": {
+        "kind": "openai",
+        "protocol": "openai",
+        "dsh_adapter": "llm-pi-ai",
+        "pi_ai_api": "openai-completions",
+        "provider_id": "openai-compat",
+        "display_name": "OpenAI Compatible",
+        "api_key_env": "OPENAI_API_KEY",
+        "default_upstream": "https://api.openai.com",
+        "default_model": "gpt-4o",
+        "api_base_path": "/v1",
+        "proxy_path_prefix": "",
+        "probe_path": "/v1/chat/completions",
+        "context_window": 200000,
+        "max_tokens": 16384,
+        "inject_usage": True,
+    },
+    "anthropic": {
+        "kind": "anthropic",
+        "protocol": "anthropic",
+        "dsh_adapter": "llm-pi-ai",
+        "pi_ai_api": "anthropic-messages",
+        "provider_id": "anthropic-compat",
+        "display_name": "Anthropic Compatible",
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "default_upstream": "https://api.anthropic.com",
+        "default_model": "claude-sonnet-4-20250514",
+        "api_base_path": "",
+        "proxy_path_prefix": "",
+        "probe_path": "/v1/messages",
+        "context_window": 200000,
+        "max_tokens": 16384,
+        "inject_usage": False,
+    },
+}
+
+
+def provider_spec(cfg):
+    """统一解析 config 中的 LLM provider 规格（支持 deepseek / wb / openai / anthropic 及 provider_config 覆盖）。"""
+    raw = str((cfg or {}).get("llm_provider") or "deepseek").strip().lower()
+    aliases = {"openai-compatible": "openai", "openai_compat": "openai", "anthropic-compatible": "anthropic", "claude": "anthropic"}
+    kind = aliases.get(raw, raw)
+    if kind not in _PROVIDER_DEFAULTS:
+        raise SystemExit(f"不支持的 llm_provider「{raw}」（支持：deepseek / wb / openai / anthropic）")
+    spec = dict(_PROVIDER_DEFAULTS[kind])
+    spec["extra_headers"] = {}
+    pconf = (cfg or {}).get("provider_config")
+    if isinstance(pconf, dict):
+        for k in ("provider_id", "display_name", "api_key_env", "api_base_path", "proxy_path_prefix",
+                  "probe_path", "pi_ai_api", "protocol", "dsh_adapter"):
+            if pconf.get(k) is not None:
+                spec[k] = str(pconf[k])
+        for k in ("context_window", "max_tokens"):
+            if pconf.get(k) is not None:
+                spec[k] = int(pconf[k])
+        if "inject_usage" in pconf:
+            spec["inject_usage"] = bool(pconf["inject_usage"])
+        if isinstance(pconf.get("extra_headers"), dict):
+            spec["extra_headers"] = {str(hk): str(hv) for hk, hv in pconf["extra_headers"].items()}
+        # 若只覆盖了 api_base_path 而未覆盖 probe_path，OpenAI 兼容探针路径自动跟随
+        if pconf.get("api_base_path") is not None and pconf.get("probe_path") is None and spec["protocol"] == "openai":
+            spec["probe_path"] = spec["api_base_path"].rstrip("/") + "/chat/completions"
+    return spec
+
+
+def keep_env_keys(cfg=None):
+    """返回本次配置中需要保留给 DSH（且免于 leakcheck.scan_env 扫描）的密钥变量名集合。"""
+    if not cfg:
+        return set(KEEP_ENV)
+    return set(KEEP_ENV) | {provider_spec(cfg)["api_key_env"]}
 
 
 def host_platform(cfg=None):
@@ -96,6 +204,17 @@ def _yq(p):
     return "'" + p.replace("\\", "/").replace("'", "''") + "'"
 
 
+_YAML_SAFE_RX = re.compile(r"^[A-Za-z0-9._/@ -]+$")
+
+
+def _yval(s):
+    """YAML 标量安全输出：含冒号/井号等特殊字符（如 OpenRouter/Ollama 模型名 `qwen2.5:72b`）时自动单引号转义。"""
+    s = str(s)
+    if not s or not _YAML_SAFE_RX.match(s) or s.startswith((" ", "-", "?")) or s.endswith(" "):
+        return "'" + s.replace("'", "''") + "'"
+    return s
+
+
 def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
     """把覆盖层复制成中性文件名（去掉注释），再加一层“本次运行”覆盖层：模型请求指向记账代理、会话与存储写到本次专属目录。"""
     cdir = os.path.join(sdir, "c"); os.makedirs(cdir, exist_ok=True)
@@ -105,41 +224,48 @@ def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
         dst = os.path.join(cdir, f"{i}.yml"); open(dst, "w", encoding="utf-8").write(_strip_comments(open(p, encoding="utf-8").read()))
         out.append(dst)
     run = os.path.join(cdir, f"{len(srcs) + 1}.yml")
-    if (cfg.get("llm_provider") or "deepseek") == "wb":  # v1.7.2：OpenAI 兼容网关（WB Proxy）路线
-        model = cfg.get("model") or "deepseek-v4.1-flash"
+    spec = provider_spec(cfg)
+    model = cfg.get("model") or spec["default_model"]
+    if spec["dsh_adapter"] == "llm-pi-ai":  # v1.3：统一支持 wb / openai / anthropic 通用 provider
+        api_base = base_url.rstrip("/") + spec["api_base_path"]
+        ymodel = _yval(model)
         open(run, "w", encoding="utf-8").write(
-            f"- id: llm-pi-ai\n  config:\n    providers:\n      wb-proxy:\n        displayName: WB Proxy\n"
-            f"        apiKeyEnv: WB_PROXY_API_KEY\n        api: openai-completions\n"
-            f"        baseURL: {base_url}/v1\n        defaultInput: [text]\n        models:\n"
-            f"          - id: {model}\n            name: {model}\n            contextWindow: 400000\n"
-            f"            maxTokens: 65536\n            input: [text]\n"
-            f"- id: agent-default-model\n  config:\n    provider: wb-proxy\n    model: {model}\n"
+            f"- id: llm-pi-ai\n  config:\n    providers:\n      {spec['provider_id']}:\n"
+            f"        displayName: {_yval(spec['display_name'])}\n"
+            f"        apiKeyEnv: {spec['api_key_env']}\n        api: {spec['pi_ai_api']}\n"
+            f"        baseURL: {api_base}\n        defaultInput: [text]\n        models:\n"
+            f"          - id: {ymodel}\n            name: {ymodel}\n            contextWindow: {spec['context_window']}\n"
+            f"            maxTokens: {spec['max_tokens']}\n            input: [text]\n"
+            f"- id: agent-default-model\n  config:\n    provider: {spec['provider_id']}\n    model: {ymodel}\n"
             f"- id: session-persistence-jsonl\n  config:\n    root: {_yq(sess_dir)}\n"
             f"- id: storage-json\n  config:\n    root: {_yq(store_dir)}\n")
         return out + [run]
-    # 官方串：显式把 agent-default-model 也写进来。否则 overlays/common.patch.yml 里写死的
-    # provider/model 会赢，config.model 被静默忽略（报告里的模型名就变假了）。
+    # 官方 DeepSeek 串：显式把 agent-default-model 也写进来，避免 common.patch.yml 里的模型覆盖 config.model
     open(run, "w", encoding="utf-8").write(
         f"- id: llm-deepseek\n  config:\n    baseURL: {base_url}\n"
-        f"- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: {cfg.get('model') or 'deepseek-flash'}\n"
+        f"- id: agent-default-model\n  config:\n    provider: {spec['provider_id']}\n    model: {_yval(model)}\n"
         f"- id: session-persistence-jsonl\n  config:\n    root: {_yq(sess_dir)}\n"
         f"- id: storage-json\n  config:\n    root: {_yq(store_dir)}\n")
-    return out + [run]  # v1.7.2 修：splice 时漏了这一行，deepseek 路线会返回 None
+    return out + [run]
 
 
 def base_url(cfg, port, docker):
-    # 模型请求先经过本机记账代理：deepseek 走 Anthropic 兼容路径，wb 走 OpenAI 兼容路径（v1.7.2）
+    # 模型请求先经过本机记账代理：deepseek 走 /anthropic，其余通用路线直连代理根路径
     host = f"px{port}:8080" if docker else f"127.0.0.1:{port}"
-    if (cfg.get("llm_provider") or "deepseek") == "wb":
-        return f"http://{host}"
-    return f"http://{host}/anthropic"
+    spec = provider_spec(cfg)
+    return f"http://{host}{spec['proxy_path_prefix']}"
 
 
 def clean_env(cfg, home, rx):
     """从当前环境出发：去掉名字或值里带测试关键词的变量、PATH 里带关键词的条目；再加上断网变量和 DSH 运行变量。"""
+    spec = provider_spec(cfg)
+    active_key = spec["api_key_env"]
+    other_keys = (KEEP_ENV - {active_key}) | PRIVATE_STRIP_ENV
     env = {}
     for k, v in os.environ.items():
-        if k in KEEP_ENV:
+        if k in other_keys:
+            continue  # 隔离非当前路由的 API Key 与私有真值路径，避免串路由或泄题
+        if k == active_key:
             env[k] = v; continue
         if k.upper() == "PATH":
             env[k] = os.pathsep.join(x for x in v.split(os.pathsep) if not rx.search(x)); continue
@@ -148,28 +274,30 @@ def clean_env(cfg, home, rx):
         env[k] = v
     if cfg.get("block_network_env", True):
         env.update(NET_BLOCK_ENV)
-    # 官方串（deepseek）与 WB 串不能混：走 wb 时若环境里还留着 DEEPSEEK_API_KEY，DSH 会拿它走 wb 路由 → 401 AUTH。
-    if (cfg.get("llm_provider") or "deepseek") == "wb":
-        env.pop("DEEPSEEK_API_KEY", None)
     env["DSH_HOME"] = home
     env["DSH_PERMISSION_MODE"] = cfg.get("permission_mode", "danger-full-access")
     env["DSH_TELEMETRY_MODE"] = "DISABLED"
     env.update({k: str(v) for k, v in (cfg.get("env") or {}).items()})
-    for k, v in load_credentials(home).items():   # v1.7.6：凭据文件里的 key 直接进子进程环境
-        env.setdefault(k, v)                      # 否则 dsh 会以 MISSING_CREDENTIAL 退出（报错还很绕）
+    for pk in PRIVATE_STRIP_ENV:
+        env.pop(pk, None)
+    extra = (active_key,) if active_key != "DEEPSEEK_API_KEY" else ()
+    for k, v in load_credentials(home, include_deepseek=(active_key == "DEEPSEEK_API_KEY"), extra_keys=extra).items():
+        if k not in other_keys:
+            env.setdefault(k, v)  # 凭据文件里的当前路由 key 直接进子进程环境，否则 dsh 会报 MISSING_CREDENTIAL
     return env
 
 
-# 只注入「本批实验真正需要的」密钥。DEEPSEEK_API_KEY（官方渠道）绝不能注入：
-# 它一旦出现在环境里，DSH 会拿它去走 wb-proxy 路由，代理再转发上游 → 401 AUTH（实测踩过）。
+# 只注入「本批实验真正需要的」密钥。DEEPSEEK_API_KEY（官方渠道）默认不注入，避免污染 wb-proxy 路由。
 CRED_NAMES = ("WB_PROXY_API_KEY", "HF_TOKEN")
 
 
-def load_credentials(home, include_deepseek=False):
+def load_credentials(home, include_deepseek=False, extra_keys=()):
     """从专用 DSH_HOME 的 .credentials.yaml / .env 里取凭据（不打印、不落盘）。
-    默认只取 CRED_NAMES（不含 DEEPSEEK_API_KEY，避免污染 wb-proxy 路由）；官方路由探测时可显式 include_deepseek=True。"""
+    默认只取 CRED_NAMES（不含 DEEPSEEK_API_KEY，避免污染 wb-proxy 路由）；官方/通用路由可显式指定 include_deepseek 或 extra_keys。"""
     import re as _re
-    allowed = CRED_NAMES + (("DEEPSEEK_API_KEY",) if include_deepseek else ())
+    allowed = set(CRED_NAMES) | set(extra_keys or ())
+    if include_deepseek:
+        allowed.add("DEEPSEEK_API_KEY")
     got = {}
     pats = ((".credentials.yaml", r"^\s*([A-Za-z0-9_]+)\s*:\s*['\"]?([^'\"\s#]+)"),
             (".env", r"^\s*(?:export\s+)?([A-Za-z0-9_]+)\s*=\s*['\"]?([^'\"\s#]+)"))
@@ -245,13 +373,15 @@ def docker_setup_profile(cfg, prof, plugins):
                   "-v", f"{home}:{C_HOME}", IMAGE, "sh", "-c", cmd, timeout=1800)
 
 
-def docker_start_proxy(port, log_dir, log_name, upstream, inject_usage=False):
+def docker_start_proxy(port, log_dir, log_name, upstream, inject_usage=False, extra_headers=None):
     """记账代理容器：同时接入默认网络（出外网）和 internal 网络（给 DSH 容器用，别名 px<端口>）；端口发布到本机，runner 用它打标签。"""
     name = f"wk-px-{port}"
     docker("rm", "-f", name)
+    hdr_args = ["--headers-json", json.dumps(extra_headers, ensure_ascii=False)] if extra_headers else []
     docker("run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8080", "-v", f"{HERE}:/app:ro", "-v", f"{log_dir}:/logs",
            "--entrypoint", "python3", IMAGE, "/app/usage_proxy.py", "--port", "8080", "--bind", "0.0.0.0",
-           "--log", f"/logs/{log_name}", "--upstream", upstream, *(["--inject-usage"] if inject_usage else []), check=True)
+           "--log", f"/logs/{log_name}", "--upstream", upstream,
+           *(["--inject-usage"] if inject_usage else []), *hdr_args, check=True)
     docker("network", "connect", "--alias", f"px{port}", NET, name, check=True)
     return name
 
@@ -263,15 +393,18 @@ def docker_stop_proxy(name):
 def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt):
     """把本机路径换成容器内路径，拼出 docker run 命令。容器内只有：/srv/work（本题）、/srv/h（profile）、/srv/x（本次会话与覆盖层）。"""
     cpatches = [C_STATE + "/c/" + os.path.basename(p) for p in patches]
+    active_key = provider_spec(cfg)["api_key_env"]
     envs = []
-    # WB_PROXY_API_KEY 必须在白名单里：docker 模式默认走 wb 路由，漏了它容器里没有任何凭据，
-    # 每条都是 MISSING_CREDENTIAL/401 ——「严格隔离」等于跑不成（第七轮审计 P0-2）。
-    for k in list(NET_BLOCK_ENV) + ["WB_PROXY_API_KEY", "DEEPSEEK_API_KEY", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_MODE"] + list((cfg.get("env") or {})):
+    # 仅转发当前路由对应的 API Key，既防止容器内 MISSING_CREDENTIAL，也防止串路由
+    allow_keys = list(NET_BLOCK_ENV) + [active_key, "DSH_PERMISSION_MODE", "DSH_TELEMETRY_MODE"] + list((cfg.get("env") or {}))
+    seen_k = set()
+    for k in allow_keys:
+        if k in seen_k or k in PRIVATE_STRIP_ENV:
+            continue
+        seen_k.add(k)
         if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
             continue  # v1.7：容器网络本身是 --internal（真断网）；再塞死代理反而可能把发往 px<端口> 记账代理的请求也带进死代理
-        if k == "DEEPSEEK_API_KEY" and (cfg.get("llm_provider") or "deepseek") == "wb":
-            continue  # 走 wb 时不要带官方 key（会被 DSH 拿去走 wb 路由 → 401）
-        if k in ("DEEPSEEK_API_KEY", "WB_PROXY_API_KEY"):
+        if k == active_key:
             # 优先继承宿主环境中的密钥，不把明文写进 docker 命令行（ps / docker inspect 可见）
             if k in env:
                 if os.environ.get(k) == env[k]:

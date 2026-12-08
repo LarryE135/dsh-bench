@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""事件级解析器（v1.3）：从 DSH `--json` 事件流与会话日志提取工具级耗时、裁切返工与真实压缩归因。
+
+兼容三种输入：
+  1. `events.jsonl`（`dsh --json` 标准输出，以及 mock `fake_dsh.py` 输出）；
+  2. `session/**/*.jsonl`（未压缩 JSONL 会话）；
+  3. `session/**/*.jsonl.zstd`（DSH v4 多帧追加 zstd 会话，Python 3.14 内置 `compression.zstd` 或可选 `zstandard`）。
+
+保持与 v1.1/v1.2 `events_summary` 完全向后兼容（`final` / `status_events` / `ev_*` 字段不变），
+同时新增：
+  - `tool_stats`: {tool_name: {"calls", "dur_ms", "errors", "pruned"}}
+  - `pruned_count` / `pruned_chars` / `pruned_tokens`
+  - `reread_after_prune`: 裁切发生后短窗口内立即重读同一文件或落盘文件的返工次数
+  - `compaction_events` / `compaction_dur_s`: 会话事件里的真实压缩次数与墙钟耗时
+  - `llm_retries`: 模型重试/流超时重试次数
+"""
+import datetime
+import glob
+import json
+import os
+import re
+import sys
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+# DSH tool-result-pruner 原始与落盘补丁 marker（详见 dsh-flash-presets/docs/补丁-工具结果裁切落盘.md）
+PRUNE_MARKER_RX = re.compile(
+    r"\[\s*\.\.\.\s*([\d,]+)\s*chars?\s*pruned(?:[^\]]*?(?:full\s+output|saved\s+to)\s*:\s*([^\s\]]+))?[^\]]*\]",
+    re.I,
+)
+PRUNE_FALLBACK_RX = re.compile(
+    r"(?:已裁切|已剪枝|pruned)\s*[:：]?\s*([\d,]+)\s*(?:字符|chars?)",
+    re.I,
+)
+# 从 shell/read/grep 参数里抽取文件路径候选，要求扩展名以字母开头避免把 0.25 / 127.0.0.1 / v1.3 误判为文件
+PATH_TOKEN_RX = re.compile(r"['\"]?((?:[A-Za-z]:[/\\])?[A-Za-z0-9_./\\-]+\.[A-Za-z][A-Za-z0-9]{0,9})['\"]?")
+SPILL_PATH_RX = re.compile(r"spill[/\\]pruned[/\\][^\s'\"]+", re.I)
+ISO_FRAC_RX = re.compile(r"(\d{2}:\d{2}:\d{2})\.(\d+)(.*)")
+KNOWN_FILE_EXTS = {
+    "py", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "jsonl", "csv", "tsv", "txt", "md",
+    "log", "yml", "yaml", "toml", "ini", "cfg", "conf", "xml", "html", "htm", "css", "sql",
+    "sh", "bash", "ps1", "bat", "cmd", "c", "cc", "cpp", "h", "hpp", "rs", "go", "java", "kt",
+    "rb", "php", "xlsx", "xls", "docx", "pptx", "pdf", "out", "err", "diff", "patch", "lock",
+}
+
+READ_LIKE_TOOLS = {
+    "read", "read_file", "view", "view_file", "grep", "ripgrep", "rg", "search",
+    "bash", "fl_bash", "pwsh", "powershell", "shell", "exec", "run_code",
+    "ops_read", "ops_grep", "ops_bash", "ops_shell",
+}
+
+
+def _parse_ts(val):
+    """把 ISO-8601 字符串或 epoch（秒/毫秒）统一转为 float 秒；无法解析返回 None。"""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        v = float(val)
+        if v <= 0:
+            return None
+        return v / 1000.0 if v > 1e11 else v
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            v = float(s)
+            return (v / 1000.0 if v > 1e11 else v) if v > 0 else None
+        except ValueError:
+            pass
+        try:
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            # Python 3.9/3.10 的 fromisoformat 仅接受 3 或 6 位小数秒：统一规整为 6 位微秒
+            mf = ISO_FRAC_RX.search(s)
+            if mf:
+                frac = (mf.group(2) + "000000")[:6]
+                s = s[:mf.start()] + f"{mf.group(1)}.{frac}{mf.group(3)}"
+            return datetime.datetime.fromisoformat(s).timestamp()
+        except Exception:
+            return None
+    return None
+
+
+def _event_ts(e):
+    d = e.get("data") if isinstance(e.get("data"), dict) else {}
+    for src in (e, d):
+        for k in ("time", "ts", "timestamp", "createdAt", "at"):
+            t = _parse_ts(src.get(k))
+            if t is not None:
+                return t
+    return None
+
+
+def _norm_target(p, require_known_ext=False):
+    if not isinstance(p, str):
+        return None
+    s = p.strip().strip("'\"").replace("\\", "/")
+    if not s or len(s) > 260 or s.startswith(("http://", "https://")):
+        return None
+    s = re.sub(r"^[A-Za-z]:/", "", s).lstrip("./").lower()
+    if not s or re.fullmatch(r"[0-9._-]+", s):
+        return None
+    if require_known_ext and "/" not in s:
+        ext = s.rsplit(".", 1)[-1] if "." in s else ""
+        if ext not in KNOWN_FILE_EXTS:
+            return None
+    return s
+
+
+def _extract_targets(args):
+    """从工具调用参数提取可能关联的文件目标（规范路径与基名），用于判定裁切后重读。"""
+    out = set()
+    if isinstance(args, str):
+        for m in PATH_TOKEN_RX.finditer(args):
+            n = _norm_target(m.group(1), require_known_ext=True)
+            if n:
+                out.add(n)
+                base = os.path.basename(n)
+                if base and "." in base:
+                    out.add(base)
+        for m in SPILL_PATH_RX.finditer(args):
+            n = _norm_target(m.group(0))
+            if n:
+                out.add(n)
+                out.add(os.path.basename(n))
+        return out
+    if isinstance(args, dict):
+        for k in ("path", "file", "file_path", "filePath", "target", "filename", "cwd", "dir"):
+            v = args.get(k)
+            if isinstance(v, str):
+                n = _norm_target(v)
+                if n:
+                    out.add(n)
+                    base = os.path.basename(n)
+                    if base:
+                        out.add(base)
+        for k in ("command", "cmd", "code", "script", "query", "pattern", "args"):
+            v = args.get(k)
+            if isinstance(v, str):
+                out |= _extract_targets(v)
+            elif isinstance(v, list):
+                for item in v:
+                    out |= _extract_targets(item)
+    elif isinstance(args, list):
+        for item in args:
+            out |= _extract_targets(item)
+    return out
+
+
+def _flatten_text(val, limit=65536):
+    """把工具结果正文压成字符串（兼容 str、list[{type,text}]、dict）。"""
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        return val[:limit]
+    parts = []
+    size = 0
+    stack = [val]
+    while stack and size < limit:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            parts.append(cur[: limit - size])
+            size += len(parts[-1])
+        elif isinstance(cur, list):
+            for item in reversed(cur):
+                stack.append(item)
+        elif isinstance(cur, dict):
+            for k in ("text", "content", "output", "stdout", "stderr", "result", "message"):
+                if k in cur and cur[k] is not None:
+                    stack.append(cur[k])
+    return "\n".join(parts)
+
+
+def _decompress_zstd_frames(raw):
+    """解压 DSH 多帧拼接的 .jsonl.zstd 文件。无解压库时安静返回空字节串。"""
+    decomp = None
+    try:
+        from compression import zstd as _stdlib_zstd  # Python 3.14+
+        decomp = _stdlib_zstd.decompress
+    except Exception:
+        try:
+            import zstandard as _zstd_pkg  # 可选三方库
+            _d = _zstd_pkg.ZstdDecompressor()
+            def _dec_pkg(b):
+                try:
+                    return _d.decompress(b)
+                except Exception:
+                    with _d.stream_reader(b) as sr:
+                        return sr.read()
+            decomp = _dec_pkg
+        except Exception:
+            return b""
+    try:
+        return decomp(raw)
+    except Exception:
+        # 逐帧回退（处理尾部半截帧或库不支持串联帧的情况）
+        out = bytearray()
+        pos = raw.find(ZSTD_MAGIC)
+        while pos != -1:
+            nxt = raw.find(ZSTD_MAGIC, pos + 4)
+            chunk = raw[pos:] if nxt == -1 else raw[pos:nxt]
+            try:
+                out.extend(decomp(chunk))
+            except Exception:
+                pass
+            pos = nxt
+        return bytes(out)
+
+
+def iter_jsonl(path, max_bytes=40_000_000):
+    """逐行产出 JSON 对象，支持 .jsonl 与 .jsonl.zstd。"""
+    if not path or not os.path.isfile(path):
+        return
+    try:
+        if os.path.getsize(path) > max_bytes:
+            return
+    except OSError:
+        return
+    if path.lower().endswith((".zstd", ".zst")):
+        try:
+            raw = open(path, "rb").read()
+        except OSError:
+            return
+        dec = _decompress_zstd_frames(raw)
+        if not dec:
+            return
+        for line in dec.decode("utf-8", "replace").splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        yield obj
+                except Exception:
+                    continue
+        return
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            yield obj
+                    except Exception:
+                        continue
+    except OSError:
+        return
+
+
+def _dur_ms_from(e, d):
+    for src in (e, d):
+        for k in ("durationMs", "dur_ms", "elapsedMs", "duration_ms"):
+            v = src.get(k)
+            if isinstance(v, (int, float)) and 0 <= float(v) <= 3_600_000:
+                return float(v)
+        for k in ("durationSec", "dur_s", "elapsed_s"):
+            v = src.get(k)
+            if isinstance(v, (int, float)) and 0 <= float(v) <= 3600:
+                return float(v) * 1000.0
+    return None
+
+
+def _is_error(e, d):
+    for src in (e, d):
+        if src.get("isError") is True or src.get("ok") is False:
+            return True
+        if src.get("error") and src.get("error") not in (False, "none", ""):
+            return True
+        ec = src.get("exitCode", src.get("exit_code"))
+        if isinstance(ec, int) and ec != 0:
+            return True
+        if str(src.get("status") or "").lower() in ("error", "failed", "timeout"):
+            return True
+    return False
+
+
+def _detect_prune_marker(text):
+    """检测工具结果中的裁切 marker，返回 (pruned_chars, spill_paths_set) 或 None。"""
+    if not text:
+        return None
+    m = PRUNE_MARKER_RX.search(text)
+    if m:
+        chars = int(m.group(1).replace(",", ""))
+        spills = set()
+        if m.group(2):
+            n = _norm_target(m.group(2))
+            if n:
+                spills.add(n)
+                spills.add(os.path.basename(n))
+        return chars, spills
+    m2 = PRUNE_FALLBACK_RX.search(text)
+    if m2:
+        return int(m2.group(1).replace(",", "")), set()
+    return None
+
+
+def analyze_events(events):
+    """解析单个事件序列，返回标准化的事件级归因摘要字典。"""
+    s = {
+        "final": False,
+        "status_events": 0,
+        "ev_input": 0,
+        "ev_cache_read": 0,
+        "ev_output": 0,
+        "ev_total": 0,
+        "tool_stats": {},
+        "tool_calls_ev": 0,
+        "tool_dur_ms_total": 0.0,
+        "tool_errors": 0,
+        "pruned_count": 0,
+        "pruned_chars": 0,
+        "pruned_tokens": 0,
+        "reread_after_prune": 0,
+        "compaction_events": 0,
+        "compaction_dur_s": 0.0,
+        "llm_retries": 0,
+    }
+    tool_stats = {}
+    pending = {}  # call_id -> info
+    open_stack = []  # 无 call_id 时按栈兜底配对
+    seq_to_call = {}  # seq -> {"name": ..., "targets": set, "idx": int, "counted_prune": bool}
+    pruned_events = []  # list of {"idx": int, "targets": set, "reworked": bool}
+    pruned_seqs = set()
+    call_idx = 0
+    comp_start_ts = None
+    comp_dur_added = False
+    comp_summary_cnt = 0
+    comp_end_cnt = 0
+    comp_generic_cnt = 0
+    llm_retry_ev = 0
+    attempt_err_ev = 0
+
+    def ensure_tool(name):
+        return tool_stats.setdefault(name, {"calls": 0, "dur_ms": 0.0, "errors": 0, "pruned": 0})
+
+    def register_rework(cur_idx, tool_name, targets):
+        if not targets:
+            return
+        low = tool_name.lower()
+        if low not in READ_LIKE_TOOLS and not any(k in low for k in ("read", "grep", "bash", "shell", "code", "view", "cat")):
+            return
+        for pe in pruned_events:
+            if pe["reworked"]:
+                continue
+            if 0 < cur_idx - pe["idx"] <= 4 and (targets & pe["targets"]):
+                pe["reworked"] = True
+                s["reread_after_prune"] += 1
+
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        etype = str(e.get("type") or "")
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        ts = _event_ts(e)
+        seq = e.get("seq")
+
+        # 1) token usage 交叉核对（兼容顶层 usage 与 assistant/message.data.usage）
+        u = e.get("usage") if isinstance(e.get("usage"), dict) else (
+            d.get("usage") if isinstance(d.get("usage"), dict) else None
+        )
+        if isinstance(u, dict):
+            for k, kk in (("inputTokens", "ev_input"), ("cacheReadTokens", "ev_cache_read"),
+                          ("outputTokens", "ev_output"), ("totalTokens", "ev_total")):
+                if isinstance(u.get(k), (int, float)):
+                    s[kk] += u[k]
+
+        if etype == "status":
+            s["status_events"] += 1
+        elif etype == "final":
+            s["final"] = True
+
+        # 2) LLM 重试 / 超时错误尝试（真实 DSH 会同时打 assistant/attempt(error) 与 llm/retry，取二者较大值避免重复加倍）
+        if etype == "llm/retry":
+            llm_retry_ev += 1
+        elif etype == "assistant/attempt" and str(d.get("finish") or e.get("finish") or "").lower() == "error":
+            attempt_err_ev += 1
+
+        # 3) 真实压缩与工具结果裁切事件
+        if etype == "compaction/prune":
+            sseqs = d.get("shadowedSeqs") or e.get("shadowedSeqs") or []
+            if not sseqs:
+                sr = d.get("shadowedRange") or e.get("shadowedRange")
+                if isinstance(sr, dict) and sr.get("start") is not None:
+                    sseqs = [sr["start"]] if sr.get("end") in (None, sr["start"]) else [sr["start"], sr["end"]]
+            if not isinstance(sseqs, list):
+                sseqs = [sseqs]
+            already = bool(sseqs) and all(sq in pruned_seqs for sq in sseqs)
+            for sq in sseqs:
+                pruned_seqs.add(sq)
+            stoks = d.get("shadowedTokens") or e.get("shadowedTokens") or 0
+            if isinstance(stoks, (int, float)) and stoks > 0:
+                s["pruned_tokens"] += int(stoks)
+            if not already:
+                s["pruned_count"] += 1
+                p_targets = set()
+                for sq in sseqs:
+                    info = seq_to_call.get(sq)
+                    if info:
+                        ensure_tool(info["name"])["pruned"] += 1
+                        p_targets |= info["targets"]
+                # 同时扫事件自带的替换正文里的落盘路径
+                rep_txt = _flatten_text(d.get("replacement") or d.get("content") or e.get("content"))
+                mk = _detect_prune_marker(rep_txt)
+                if mk:
+                    s["pruned_chars"] += mk[0]
+                    p_targets |= mk[1]
+                pruned_events.append({"idx": call_idx, "targets": p_targets, "reworked": False})
+            continue
+
+        if etype == "compaction/start":
+            comp_start_ts = ts
+            comp_dur_added = False
+            continue
+        if etype == "compaction/summary":
+            comp_summary_cnt += 1
+            dms = _dur_ms_from(e, d)
+            if dms is not None and not comp_dur_added:
+                s["compaction_dur_s"] += dms / 1000.0
+                comp_dur_added = True
+            continue
+        if etype == "compaction/end":
+            comp_end_cnt += 1
+            if not comp_dur_added:
+                dms = _dur_ms_from(e, d)
+                if dms is not None:
+                    s["compaction_dur_s"] += dms / 1000.0
+                elif comp_start_ts is not None and ts is not None and 0 <= ts - comp_start_ts <= 3600:
+                    s["compaction_dur_s"] += ts - comp_start_ts
+            comp_start_ts = None
+            comp_dur_added = False
+            continue
+        if etype == "compaction" and str(d.get("action") or e.get("action") or "").lower() != "prune":
+            comp_generic_cnt += 1
+            dms = _dur_ms_from(e, d)
+            if dms is not None:
+                s["compaction_dur_s"] += dms / 1000.0
+            continue
+
+        # 4) 工具调用事件
+        if etype in ("tool/call", "tool_use", "tool_call", "tool/start"):
+            name = (
+                e.get("toolName") or e.get("name") or e.get("tool_name") or e.get("tool")
+                or d.get("toolName") or d.get("name") or d.get("tool_name") or d.get("tool")
+            )
+            if not isinstance(name, str) or not name.strip():
+                continue
+            name = name.strip()
+            call_idx += 1
+            cid = (
+                e.get("callId") or e.get("toolCallId") or e.get("id")
+                or d.get("callId") or d.get("toolCallId") or d.get("id")
+            )
+            args = (
+                e.get("args") if "args" in e else (
+                    e.get("input") if "input" in e else (
+                        e.get("arguments") if "arguments" in e else (
+                            d.get("args") if "args" in d else d.get("input", d.get("arguments"))
+                        )
+                    )
+                )
+            )
+            targets = _extract_targets(args)
+            register_rework(call_idx, name, targets)
+
+            st = ensure_tool(name)
+            st["calls"] += 1
+            s["tool_calls_ev"] += 1
+            dms = _dur_ms_from(e, d)
+            if dms is not None:
+                st["dur_ms"] += dms
+                s["tool_dur_ms_total"] += dms
+            if _is_error(e, d):
+                st["errors"] += 1
+                s["tool_errors"] += 1
+
+            info = {"name": name, "ts": ts, "targets": targets, "idx": call_idx, "has_dur": dms is not None}
+            if cid is not None:
+                pending[str(cid)] = info
+            open_stack.append(info)
+            if seq is not None:
+                seq_to_call[seq] = info
+            continue
+
+        # 5) 工具结果事件
+        if etype in ("tool/result", "tool_result", "tool/end"):
+            cid = (
+                e.get("callId") or e.get("toolCallId") or e.get("id")
+                or d.get("callId") or d.get("toolCallId") or d.get("id")
+            )
+            name = (
+                e.get("toolName") or e.get("name") or e.get("tool_name") or e.get("tool")
+                or d.get("toolName") or d.get("name") or d.get("tool_name") or d.get("tool")
+            )
+            info = None
+            if cid is not None and str(cid) in pending:
+                info = pending.pop(str(cid))
+            elif open_stack:
+                if isinstance(name, str):
+                    for i in range(len(open_stack) - 1, -1, -1):
+                        if open_stack[i]["name"] == name:
+                            info = open_stack.pop(i)
+                            break
+                if info is None:
+                    info = open_stack.pop()
+
+            tname = (info["name"] if info else None) or (name.strip() if isinstance(name, str) and name.strip() else None)
+            if tname:
+                st = ensure_tool(tname)
+                if info is None:
+                    # 只有 result 没有 call 事件的极端格式，也记一次调用避免丢数据
+                    call_idx += 1
+                    st["calls"] += 1
+                    s["tool_calls_ev"] += 1
+                dms = _dur_ms_from(e, d)
+                if dms is None and info is not None and not info.get("has_dur"):
+                    if info.get("ts") is not None and ts is not None and 0 <= ts - info["ts"] <= 3600:
+                        dms = (ts - info["ts"]) * 1000.0
+                if dms is not None and (info is None or not info.get("has_dur")):
+                    st["dur_ms"] += dms
+                    s["tool_dur_ms_total"] += dms
+                if _is_error(e, d):
+                    st["errors"] += 1
+                    s["tool_errors"] += 1
+
+            # 关联 result 的 seq，方便后续 compaction/prune 按 shadowedSeqs 反查被剪的是哪个工具/文件
+            r_targets = set(info["targets"]) if info else set()
+            if seq is not None and tname:
+                seq_to_call[seq] = {"name": tname, "targets": r_targets, "idx": info["idx"] if info else call_idx}
+
+            # 扫描正文里的裁切 marker（如 `[... 19191 chars pruned; full output: ...]`）
+            body = _flatten_text(
+                e.get("content") if "content" in e else (
+                    e.get("output") if "output" in e else (
+                        e.get("result") if "result" in e else (
+                            d.get("content") if "content" in d else d.get("output", d.get("result"))
+                        )
+                    )
+                )
+            )
+            mk = _detect_prune_marker(body)
+            if mk and (seq is None or seq not in pruned_seqs):
+                if seq is not None:
+                    pruned_seqs.add(seq)
+                s["pruned_count"] += 1
+                s["pruned_chars"] += mk[0]
+                if tname:
+                    ensure_tool(tname)["pruned"] += 1
+                pruned_events.append({
+                    "idx": info["idx"] if info else call_idx,
+                    "targets": r_targets | mk[1],
+                    "reworked": False,
+                })
+
+    s["llm_retries"] = max(llm_retry_ev, attempt_err_ev)
+    s["compaction_events"] = max(comp_summary_cnt, comp_end_cnt, comp_generic_cnt)
+    s["compaction_dur_s"] = round(s["compaction_dur_s"], 3)
+    s["tool_dur_ms_total"] = round(s["tool_dur_ms_total"], 2)
+    s["tool_stats"] = {
+        k: {
+            "calls": int(v["calls"]),
+            "dur_ms": round(float(v["dur_ms"]), 2),
+            "errors": int(v["errors"]),
+            "pruned": int(v["pruned"]),
+        }
+        for k, v in sorted(tool_stats.items(), key=lambda kv: (-kv[1]["dur_ms"], -kv[1]["calls"], kv[0]))
+    }
+    return s
+
+
+def _session_files(session_dir):
+    if not session_dir or not os.path.isdir(session_dir):
+        return []
+    found = []
+    for pat in ("**/*.jsonl", "**/*.jsonl.zstd", "**/*.jsonl.zst"):
+        found.extend(glob.glob(os.path.join(session_dir, pat), recursive=True))
+    return sorted({os.path.abspath(p) for p in found if os.path.isfile(p)})
+
+
+def summarize_run(ev_path, session_dir=None):
+    """汇总单次运行的 events.jsonl 与 session/ 目录。
+
+    - `final` / `status_events` / `ev_*` 优先取 `events.jsonl`（保持 v1.1/v1.2 口径一致）；
+    - 工具调用耗时、裁切返工与真实压缩事件优先取 `session/`（更完整），若 session 里没有工具/压缩事件则回退 `events.jsonl`。
+    """
+    has_ev = bool(ev_path and os.path.isfile(ev_path))
+    ev_s = analyze_events(iter_jsonl(ev_path)) if has_ev else analyze_events(())
+
+    sfiles = _session_files(session_dir)
+    if not sfiles:
+        ev_s["source"] = "events" if has_ev else "none"
+        return ev_s
+
+    def _all_sess():
+        for fp in sfiles:
+            yield from iter_jsonl(fp)
+
+    sess_s = analyze_events(_all_sess())
+    out = dict(ev_s)
+    out["source"] = "session+events" if has_ev else "session"
+    if not has_ev or out["ev_total"] == 0:
+        for k in ("ev_input", "ev_cache_read", "ev_output", "ev_total"):
+            out[k] = sess_s[k]
+
+    # 若 session 里观测到更丰富的工具/裁切/压缩/重试事件，采用 session 口径，避免两边重复相加
+    if sess_s["tool_calls_ev"] > 0 or sess_s["pruned_count"] > 0 or sess_s["compaction_events"] > 0 or sess_s["llm_retries"] > 0:
+        for k in ("tool_stats", "tool_calls_ev", "tool_dur_ms_total", "tool_errors",
+                  "pruned_count", "pruned_chars", "pruned_tokens", "reread_after_prune",
+                  "compaction_events", "compaction_dur_s", "llm_retries"):
+            out[k] = sess_s[k]
+    return out
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("用法: python bench/events.py <events.jsonl 或 run_log_dir>")
+        sys.exit(2)
+    target = sys.argv[1]
+    if os.path.isdir(target):
+        res = summarize_run(os.path.join(target, "events.jsonl"), os.path.join(target, "session"))
+    else:
+        res = summarize_run(target, sys.argv[2] if len(sys.argv) > 2 else None)
+    print(json.dumps(res, ensure_ascii=False, indent=2))

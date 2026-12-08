@@ -1,14 +1,13 @@
-# DSH-Bench v1.2
+# DSH-Bench v1.3
 
 **用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
-- **题库规模**：170 道自带题（104 v1 主测 + 56 候补 + 10 插件压测），分 5 套预置分级套件（`quick` 24 题 / `v1-core` 104 题 / `plugin-stress` 10 题 / `permissive` 91 题商业友好 / `full` 114 题）；
-  另有 8 道 C-Eval 题按上游许可**只披露题号、不随包发布**（§10 有抓回命令）。
-- **净效果**：两臂之间只差工具面或插件配置，其余（模型、提示词、超时、判分、并发）全部一致 → 差值就是净效果。
-- **真 token + 耗时归因**：本机记账代理逐次抓取 token、工具调用与 API 耗时，自动拆分「API 等待耗时 vs 本地工具执行耗时」并追踪首轮静态开销、峰值上下文与早压缩信号。
-- **全客观判分 + 簇级统计**：选择题、整数题、文件核对、隐藏单元测试、多步检查项，没有大模型当裁判；报告同时给出题级与簇级配对 Bootstrap 置信区间，并自动导出分歧题诊断 `disagreements.md`。
+- **题库规模 + 外部套件挂载**：170 道自带题（104 v1 主测 + 56 候补 + 10 插件压测），分 5 套预置分级套件（`quick` 24 题 / `v1-core` 104 题 / `plugin-stress` 10 题 / `permissive` 91 题商业友好 / `full` 114 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
+- **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
+- **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
 
-版本：`1.2.0`（见 [VERSION](VERSION)）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.3.0`（见 [VERSION](VERSION)）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -50,17 +49,17 @@ python tools/preset_to_overlay.py \
   --print-expect
 ```
 
-场景配置模板见 `configs/official-deepseek.example.json`（官方 API 开箱模板）与 `configs/plugin-ab.example.json`（三臂插件对照模板），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。
+场景配置模板见 `configs/official-deepseek.example.json`（官方 API）、`configs/plugin-ab.example.json`（三臂插件对照）、`configs/openai-compatible.example.json`（OpenAI 兼容跨模型评测）与 `configs/anthropic.example.json`（Anthropic Messages 跨模型评测），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。
 `bench.py` 在建会话前会做「合成配置金丝雀」与「预设保真检查」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
 
 ## 2. 获取与环境
 
 ### 方式一：直接下载解压即用包（推荐，无需 git）
 
-前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载 `dsh-bench-v1.2.0.zip`（与 `SHA256SUMS.txt`），解压后直接进入目录：
+前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载 `dsh-bench-v1.3.0.zip`（与 `SHA256SUMS.txt`），解压后直接进入目录：
 
 ```bash
-unzip dsh-bench-v1.2.0.zip && cd dsh-bench-v1.2.0
+unzip dsh-bench-v1.3.0.zip && cd dsh-bench-v1.3.0
 pip install -r requirements.txt
 export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
 ./run.sh doctor                    # 自动生成 config.json 并自检环境
@@ -88,8 +87,12 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴，适合 PR 迭代）
 ./run.sh stage1                       # 正式 v1-core：2 臂 × 104 题 × 5 遍（或 --suite full 跑 114 题）
 ./run.sh grade                        # 判分（高安全场景可加 --docker 在 --network none 容器内隔离判分）
-./run.sh report                       # 输出 report.md（含簇级 CI 与插件耗时归因）、disagreements.md 与 scorecard.png
+./run.sh report                       # 输出 report.md、交互式 report.html、disagreements.md 与 scorecard.png
 ./run.sh snapshot --arm std --out baselines/std.json  # 可选：冻结基准臂，后续迭代只跑新臂 + --baseline 对比
+# 挂载仓库外测试集（例如公开题面 / 私有真值办公套件）：
+./run.sh suites --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
+./run.sh stage1 --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
+./run.sh grade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
 ```
 
 分阶段跑、断点续跑都是同一条命令：`stage1` 只补缺的遍数，`retry` 清掉失败状态后重跑。
@@ -102,7 +105,8 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 
 | 键 | 作用 |
 |---|---|
-| `model` / `llm_provider` / `upstream` | 被测模型、协议（`deepseek` 或 `wb`）、上游地址 |
+| `model` / `llm_provider` / `upstream` / `provider_config` | 被测模型、协议（`deepseek` / `wb` / `openai` / `anthropic`）、上游地址与自定义 provider 参数（`api_key_env`、`context_window`、`max_tokens`、`extra_headers` 等） |
+| `suite_dir` / `external_grader_cmd` | 可选：挂载外部测试集目录与外部判分命令模板（也可通过 `--suite-dir` / `--grader-cmd` 命令行传入） |
 | `dsh_version_pin` / `dsh_command` | 期望的 DSH 版本；`dsh_command` 非空时用这条绝对路径启动（桌面客户端用） |
 | `permission_mode` | 建议 `danger-full-access`：headless 没有审批通道，`workspace-write` 遇到需确认的操作会一直卡住 |
 | `isolation` | `env`（默认，断网变量 + 随机工作目录）或 `docker`（只挂载本题目录、只能连记账代理） |
@@ -120,18 +124,21 @@ dsh-bench/
 ├─ README.md              本文
 ├─ CONTRIBUTING.md        贡献、加臂、加题与本地校验说明
 ├─ LICENSE                MIT（本仓库代码 + 自建题）；第三方题面见 NOTICE / THIRD-PARTY-DATA.md
-├─ VERSION                当前版本号（1.2.0）
+├─ VERSION                当前版本号（1.3.0）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
-├─ configs/               场景配置模板（官方 API / 三臂插件对照）
+├─ configs/               场景配置模板（官方 API / 插件对照 / OpenAI / Anthropic / WB 网关）
 ├─ suites/                分级套件定义（quick / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
 ├─ bench/                 评测运行时、判分、统计与自检脚本（见 docs/技术.md）
 │  ├─ bench.py            主编排：doctor/setup/stage1/grade/report/suites/snapshot…
 │  ├─ run_bench.py        单次运行：建会话、发题、抓用量、隔离检查
-│  ├─ usage_proxy.py      记账代理：逐次记录 token 与耗时
-│  ├─ grade.py            判分器（选择/整数/文件/多文件工程/单元测试/检查项）
+│  ├─ events.py           事件级解析器：工具耗时、裁切返工率、真实压缩与 zstd 会话读取
+│  ├─ external_suite.py   外部套件挂载（兼容标准 task.json 与公开/私有办公套件 manifest）
+│  ├─ usage_proxy.py      记账代理：OpenAI/Anthropic 兼容转发，记录 token、耗时与自定义请求头
+│  ├─ grade.py            判分器（选择/整数/文件/多文件工程/单元测试/外部命令/结构契约）
 │  ├─ answers.py          答案桶打包/解包（_answers.bin）
-│  ├─ analyze.py          配对统计：题级+簇级 bootstrap、McNemar、耗时归因与分歧题导出
+│  ├─ analyze.py          配对统计：题级+簇级 bootstrap、McNemar、工具耗时归因与结构化 JSON 导出
+│  ├─ html_report.py      单文件零依赖交互式 HTML 报告（Pareto 前沿 / 能力轴 / 工具归因 / 分歧浏览器）
 │  ├─ scorecard.py        多维评分卡（8/10 轴雷达 + 分差图 + JSON）
 │  ├─ suites.py           分级套件与独立簇映射
 │  ├─ snapshot.py         冻结基线快照导出/加载

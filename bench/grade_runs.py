@@ -19,7 +19,7 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import answers, grade, isolation  # noqa: E402
+import answers, external_suite, grade, isolation  # noqa: E402
 
 TASKS = os.path.join(os.path.dirname(HERE), "tasks")
 
@@ -65,7 +65,7 @@ def _grade_in_docker(tdir, cp):
         return grade.result(False, grader_error=f"docker_grade_json: {ex!r}")
 
 
-def grade_one(att, tasks_dir, runs_dir, use_docker=False):
+def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None):
     """一条作答记录 → 一条结果记录（作答字段原样保留，补上 pass/frac/detail 和评分信息）。"""
     r = dict(att)
     r["graded_at"] = time.time(); r["graded_on"] = _host() + ("+docker" if use_docker else ""); r["grader_node"] = socket.gethostname()
@@ -74,6 +74,11 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False):
         r["detail"] = att.get("detail") or {"skipped": att.get("status")}
         return r
     tdir = os.path.join(tasks_dir, att["task_id"])
+    if not os.path.isdir(tdir) and os.path.isdir(tasks_dir):
+        for _t in external_suite.load_tasks_from_dir(tasks_dir, split="all"):
+            if _t["task_id"] == att["task_id"]:
+                tdir = _t["_task_dir"]
+                break
     work = os.path.join(runs_dir, "_logs", att["rid"], "work")
     if not os.path.isdir(tdir) or not os.path.isdir(work):
         r.update({"pass": False, "frac": 0.0, "graded": False, "status": "work_missing",
@@ -83,7 +88,7 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False):
     try:
         cp = os.path.join(tmp, "work")
         shutil.copytree(work, cp, symlinks=True)  # 在副本上判：判分器会往目录里放测试、跑代码，存档要保持原样
-        g = _grade_in_docker(tdir, cp) if use_docker else grade.grade(tdir, cp)
+        g = _grade_in_docker(tdir, cp) if (use_docker and not grader_cmd) else grade.grade(tdir, cp, grader_cmd=grader_cmd)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"]})
@@ -96,7 +101,20 @@ def main():
     ap.add_argument("--regrade", action="store_true", help="已评过的也重新评（旧结果先备份）")
     ap.add_argument("--prefix", nargs="*", help="只评这些题号前缀")
     ap.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分（防被测代码读宿主机）")
+    ap.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（也可在 config.json 设 external_grader_cmd）")
+    ap.add_argument("--config", default=None, help="可选配置文件路径，用于读取 external_grader_cmd")
     a = ap.parse_args()
+    grader_cmd = a.grader_cmd
+    if isinstance(grader_cmd, str) and grader_cmd.strip().startswith("["):
+        try:
+            grader_cmd = json.loads(grader_cmd)
+        except Exception:
+            pass
+    if not grader_cmd and a.config and os.path.isfile(a.config):
+        try:
+            grader_cmd = json.load(open(a.config, encoding="utf-8")).get("external_grader_cmd")
+        except Exception:
+            grader_cmd = None
     runs = os.path.abspath(a.runs)
     atts = []
     for fp in sorted(glob.glob(os.path.join(runs, "attempts_*.jsonl"))):
@@ -151,7 +169,7 @@ def main():
     n_pass = n_err = 0; t0 = time.time()
     for i, x in enumerate(todo, 1):
         try:
-            r = grade_one(x, a.tasks, runs, use_docker=a.docker)
+            r = grade_one(x, a.tasks, runs, use_docker=a.docker, grader_cmd=grader_cmd)
         except Exception as ex:  # 评分阶段的异常不影响作答记录，修好后再跑 grade 即可补评
             print(f"  ✘ {x.get('task_id')} {x.get('rid')} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
             n_err += 1; continue

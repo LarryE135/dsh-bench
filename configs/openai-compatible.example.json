@@ -1,0 +1,103 @@
+{
+  "_说明": "通用 OpenAI 兼容端点模板（支持 OpenAI / OpenRouter / vLLM / DeepSeek OpenAI 端点 / Qwen / GLM 等，用于跨模型插件泛化评测）。设置环境变量 OPENAI_API_KEY 后运行：./run.sh --config configs/openai-compatible.example.json doctor",
+  "base_arm": "std",
+  "model": "gpt-4o",
+  "llm_provider": "openai",
+  "model_version_expected": null,
+  "dsh_version_pin": null,
+  "dsh_command": null,
+  "permission_mode": "danger-full-access",
+  "isolation": "env",
+  "work_root": null,
+  "state_root": null,
+  "dsh_home": null,
+  "block_network_env": true,
+  "upstream": "https://api.openai.com",
+  "provider_config": {
+    "provider_id": "openai-compat",
+    "display_name": "OpenAI Compatible",
+    "api_key_env": "OPENAI_API_KEY",
+    "api_base_path": "/v1",
+    "context_window": 128000,
+    "max_tokens": 16384,
+    "inject_usage": true,
+    "extra_headers": {}
+  },
+  "common_patches": [
+    "overlays/common.patch.yml"
+  ],
+  "arms": {
+    "std": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/standard.patch.yml"
+      ],
+      "proxy_port": 8701,
+      "preset": "standard",
+      "expect": {
+        "rules": 0,
+        "ptc": false,
+        "toolsAny": ["read", "glob", "grep", "pwsh", "bash", "write", "edit"],
+        "toolsNone": ["run_code"]
+      },
+      "enabled": true
+    },
+    "ptc": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/native-ptc.patch.yml"
+      ],
+      "proxy_port": 8702,
+      "preset": "ptc",
+      "expect": {
+        "rules": 0,
+        "ptc": true,
+        "toolsAny": ["run_code"],
+        "toolsNone": ["read"]
+      },
+      "enabled": true
+    }
+  },
+  "smoke_tasks": [
+    "know-mmlupro-8263",
+    "long-needle-single-S-0"
+  ],
+  "pre_repeats": 2,
+  "stages": {
+    "stage1": {
+      "arms": ["std", "ptc"],
+      "rep_from": 0,
+      "rep_to": 5,
+      "slots_per_arm": 2
+    },
+    "stage2": {
+      "arms": ["std", "ptc"],
+      "rep_from": 5,
+      "rep_to": 8,
+      "slots_per_arm": 2
+    }
+  },
+  "margin": 5,
+  "seed": 20261103,
+  "stagger_arms": 3,
+  "grading": "after",
+  "keep_workdirs": "move",
+  "currency": "USD",
+  "pricing_usd_per_mtok": {
+    "cache_hit": 1.25,
+    "cache_miss": 2.5,
+    "output": 10.0
+  },
+  "fx_usd_cny": 1.0,
+  "platform_label": null,
+  "env": {},
+  "provider_retry": 3,
+  "provider_health_probes": 3,
+  "provider_probe_s": 30,
+  "provider_fail_threshold": 3,
+  "adaptive_slots": true,
+  "max_parallel": 4,
+  "slot_shards": 1
+}

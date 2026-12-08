@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""外部套件挂载适配器（v1.3）：支持通过 `--suite-dir` 加载并评测仓库外的独立测试集。
+
+兼容两种目录结构：
+  1. 标准 DSH-Bench 结构：`<dir>/<task_id>/task.json` + `<dir>/<task_id>/workspace/`；
+  2. 公开题面 / 私有真值结构（直接兼容 dsh-flash-presets 的 benchmarks/office/base-v1 与 addendum-v1）：
+     `<dir>/<task_id>/task_manifest.json` + `<dir>/<task_id>/任务说明.md`（或 `prompt.md`）+ `<dir>/<task_id>/inputs/`。
+
+隔离原则：
+  - 办公清单格式向被测 agent 的工作目录仅拷入 `inputs/`，并新建空目录 `deliverables/` 与 `scratch/`；
+  - `task_manifest.json`、`input_manifest.json`、`任务目录.json` 与 `grading/` 绝不进入工作目录；
+  - 私有真值路径（如 `$OFFICE_BENCH_PRIVATE`）仅在外部判分器进程内可见，被测 agent 的清洗环境绝不暴露。
+"""
+import collections
+import hashlib
+import json
+import os
+import shutil
+import sys
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
+PROMPT_CANDIDATES = ("任务说明.md", "prompt.md", "PROMPT.md", "instructions.md", "README.md")
+
+
+def is_standard_task_dir(tdir):
+    return os.path.isfile(os.path.join(tdir, "task.json"))
+
+
+def is_office_task_dir(tdir):
+    return os.path.isfile(os.path.join(tdir, "task_manifest.json")) and os.path.isdir(os.path.join(tdir, "inputs"))
+
+
+def _find_prompt(tdir):
+    for name in PROMPT_CANDIDATES:
+        p = os.path.join(tdir, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def load_task_dir(tdir, suite_label=None, grader_cmd=None):
+    """把单个题目目录读成标准 task 字典；无法识别返回 None。"""
+    tdir = os.path.abspath(tdir)
+    if is_standard_task_dir(tdir):
+        t = json.load(open(os.path.join(tdir, "task.json"), encoding="utf-8"))
+        t.setdefault("role", "main")
+        t["_layout"] = "standard"
+        t["_task_dir"] = tdir
+        if grader_cmd and (t.get("grader") == "external_cmd" or not t.get("grader")):
+            t["grader"] = "external_cmd"
+            t.setdefault("grader_cmd", grader_cmd)
+        return t
+
+    if is_office_task_dir(tdir):
+        mf = json.load(open(os.path.join(tdir, "task_manifest.json"), encoding="utf-8"))
+        pf = _find_prompt(tdir)
+        prompt = open(pf, encoding="utf-8").read().strip() if pf else ""
+        tid = str(mf.get("task_id") or os.path.basename(tdir))
+        ver = str(mf.get("version") or "")
+        effective_cmd = mf.get("grader_cmd") or grader_cmd or os.environ.get("DSHB_EXTERNAL_GRADER")
+        grader_name = "external_cmd" if effective_cmd else "office_structural"
+        label = suite_label or os.path.basename(os.path.dirname(tdir)) or "external"
+        return {
+            "task_id": tid,
+            "role": str(mf.get("role") or "main"),
+            "batch": "external",
+            "dimension": str(mf.get("dimension") or "日常办公"),
+            "source": f"external:{label}",
+            "source_id": tid,
+            "stratum": f"office-v{ver}" if ver else "office-ext",
+            "cluster": str(mf.get("cluster") or tid),
+            "grader": grader_name,
+            "grader_cmd": effective_cmd,
+            "license": str(mf.get("license") or "external"),
+            "timeout_s": int(mf.get("timeout_s") or 1200),
+            "prompt": prompt,
+            "prompt_raw": True,
+            "outputs": mf.get("outputs") or {},
+            "version": ver,
+            "title": str(mf.get("title") or tid),
+            "_layout": "office_manifest",
+            "_task_dir": tdir,
+        }
+    return None
+
+
+def load_tasks_from_dir(tasks_dir, split="all", grader_cmd=None):
+    """遍历目录加载全部可识别题目（标准 task.json 与外部 office manifest 混合兼容）。"""
+    tasks_dir = os.path.abspath(tasks_dir)
+    if not os.path.isdir(tasks_dir):
+        raise SystemExit(f"找不到题目目录：{tasks_dir}")
+    label = os.path.basename(tasks_dir)
+    out = []
+    for entry in sorted(os.listdir(tasks_dir)):
+        sub = os.path.join(tasks_dir, entry)
+        if not os.path.isdir(sub):
+            continue
+        t = load_task_dir(sub, suite_label=label, grader_cmd=grader_cmd)
+        if t is None:
+            continue
+        role = t.get("role", "main")
+        if split == "all" or (split == "pool" and role in ("main", "reserve")) or role == split:
+            out.append(t)
+    return out
+
+
+def stage_workspace(task, tdir, wdir):
+    """按题目布局准备被测 agent 的干净工作目录。
+
+    - 标准题：复制 `<tdir>/workspace/` → `<wdir>`；
+    - 办公清单题：只复制 `<tdir>/inputs/` → `<wdir>/inputs/`，并新建空 `deliverables/`、`scratch/`，
+      绝不拷入 `task_manifest.json` / `input_manifest.json`（同时满足防泄题与 leakcheck）。
+    """
+    layout = task.get("_layout") if isinstance(task, dict) else None
+    if layout == "office_manifest" or (
+        not os.path.isdir(os.path.join(tdir, "workspace")) and os.path.isdir(os.path.join(tdir, "inputs"))
+    ):
+        os.makedirs(wdir, exist_ok=True)
+        shutil.copytree(os.path.join(tdir, "inputs"), os.path.join(wdir, "inputs"))
+        os.makedirs(os.path.join(wdir, "deliverables"), exist_ok=True)
+        os.makedirs(os.path.join(wdir, "scratch"), exist_ok=True)
+        return wdir
+    shutil.copytree(os.path.join(tdir, "workspace"), wdir)
+    return wdir
+
+
+def summarize_dir(tasks_dir, grader_cmd=None):
+    """返回外部套件目录的概览字典（题数、布局、维度、指纹）。"""
+    tasks = load_tasks_from_dir(tasks_dir, split="all", grader_cmd=grader_cmd)
+    dims = collections.Counter(t.get("dimension", "?") for t in tasks)
+    layouts = collections.Counter(t.get("_layout", "?") for t in tasks)
+    graders = collections.Counter(t.get("grader", "?") for t in tasks)
+    h = hashlib.sha256()
+    for t in sorted(tasks, key=lambda x: x["task_id"]):
+        h.update(t["task_id"].encode("utf-8"))
+        h.update(b":")
+        tdir = t["_task_dir"]
+        meta_p = os.path.join(tdir, "task.json") if t["_layout"] == "standard" else os.path.join(tdir, "task_manifest.json")
+        if os.path.isfile(meta_p):
+            h.update(hashlib.sha256(open(meta_p, "rb").read()).hexdigest().encode("ascii"))
+        h.update(b"\n")
+    return {
+        "dir": os.path.abspath(tasks_dir),
+        "name": os.path.basename(os.path.abspath(tasks_dir)),
+        "n_tasks": len(tasks),
+        "task_ids": [t["task_id"] for t in tasks],
+        "dims": dict(dims),
+        "layouts": dict(layouts),
+        "graders": dict(graders),
+        "sha": h.hexdigest()[:16],
+    }
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("用法: python bench/external_suite.py <external_suite_dir>")
+        sys.exit(2)
+    info = summarize_dir(sys.argv[1])
+    print(json.dumps(info, ensure_ascii=False, indent=2))

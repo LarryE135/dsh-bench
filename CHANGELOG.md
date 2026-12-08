@@ -1,5 +1,26 @@
 # 变更记录
 
+## 1.3.0 — 事件级诊断归因、外部套件挂载、通用 Provider 抽象与单文件交互式 HTML 报告
+
+### 新增能力
+
+- **事件级工具耗时 / 裁切返工率 / 真实压缩归因（`bench/events.py`）**：
+  - 支持直接解析 `events.jsonl`、`session/**/*.jsonl` 及 DSH v4 多帧 `.jsonl.zstd` 会话日志（Python 3.14 内置 `compression.zstd` / 可选 `zstandard`）；
+  - 精确统计分工具（如 `fl_bash` / `pwsh` / `run_code` / `read` / `grep`）调用数、平均/累计耗时、错误数与触发裁切次数；
+  - 识别 `compaction/prune` 事件与 `[... N chars pruned; full output: <path>]` marker，自动追踪短窗口内对同一目标或落盘文件的**裁切后重读返工率（`reread_after_prune`）**；
+  - 从代理启发式升级为区分「代理早压缩信号」与「会话真实 `compaction` 事件及耗时」，并统计 `llm/retry` 重试次数；`analyze.py` 兼容回填旧版 v1.1/v1.2 `_logs/<rid>/` 并在 `report.md` 输出「工具级耗时、裁切返工与真实压缩归因」明细表。
+- **外部套件挂载（`--suite-dir`）与外部判分器接口（`bench/external_suite.py`、`grade.py`）**：
+  - 通过 `--suite-dir <dir>` 或 `config.json["suite_dir"]` 直接加载仓库外测试集，兼容标准 `task.json` 与公开题面/私有真值办公套件格式（`task_manifest.json` + `任务说明.md` + `inputs/`，开箱兼容 `dsh-flash-presets/benchmarks/office/base-v1` 与 `addendum-v1`）；
+  - 办公清单模式仅向 agent 工作区拷入 `inputs/` 并创建空 `deliverables/`、`scratch/`，绝不拷入 `task_manifest.json` / `input_manifest.json`，并在 `isolation.clean_env()` 中强制剥离 `OFFICE_BENCH_PRIVATE` / `DSHB_PRIVATE_ROOT` / `DSHB_EXTERNAL_GRADER`；
+  - 新增 `external_cmd` 外部判分器（自动兼容 DSH-Bench 原生 JSON、Office-Bench v5 `Q`/`valid` 与 v5.5 `score_percent`/`exact` 三种输出契约）及内置 `office_structural` 公开结构契约兜底校验；支持外部套件目录自带可选 `leak_allow.json`。
+- **通用 LLM Provider 抽象（`deepseek` / `wb` / `openai` / `anthropic`）**：
+  - `isolation.provider_spec()` 统一收口路由、覆盖层生成、密钥隔离、`usage_proxy.py` 额外请求头转发与上游健康探针，支持通过 `provider_config` 自定义 `provider_id`、`api_key_env`、`api_base_path`、`context_window`、`max_tokens`、`inject_usage` 与 `extra_headers`；
+  - 新增 `configs/openai-compatible.example.json` 与 `configs/anthropic.example.json` 配置模板，并修复 USD 价表未设 `fx_usd_cny` 时误乘 7.0 的边界问题。
+- **单文件零依赖交互式 HTML 报告（`bench/html_report.py`）**：
+  - `bench.py report` 自动在仓库根目录输出 `report.html`（零外部 CDN 依赖，双击离线即开）：支持系统浅色/深色自动适配与手动切换、响应式粘性表头数据表、可切换横轴的 **Pareto 前沿交互式 SVG 图**（正确率 vs 费用/本地耗时/总耗时）、多维能力轴与工具级耗时归因图，以及可筛选搜索、支持全部展开/收起的原生 `<details>` 分歧题诊断浏览器；全链路严格防 XSS。
+- **CI 门禁加固（`.github/workflows/ci.yml`）**：
+  - 为 `selftest-js` 增加 `~/.cache/nodekit` 缓存并移除 `continue-on-error: true`，将 7 道 JS 题升级为正式必需门禁；新增 `docker-check` 校验 `docker/Dockerfile` 端到端构建。
+
 ## 1.2.0 — 面向 DSH 插件的分级套件、簇级统计、耗时归因与自动化工具链
 
 ### 新增能力

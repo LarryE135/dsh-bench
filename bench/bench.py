@@ -26,7 +26,7 @@ for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import grade, isolation, leakcheck, run_bench, suites, usage_proxy  # noqa: E402
+import external_suite, grade, isolation, leakcheck, run_bench, suites, usage_proxy  # noqa: E402
 
 TASKS = os.path.join(ROOT, "tasks")
 CONFIG = os.path.join(ROOT, "config.json")
@@ -40,6 +40,22 @@ def cfg_load():
     return run_bench.load_cfg(CONFIG)
 
 
+def tasks_dir_of(cfg=None, a=None):
+    """解析本次评测使用的题目根目录：命令行 --suite-dir > config.json["suite_dir"] > 内置 tasks/。"""
+    sd = getattr(a, "sub_suite_dir", None) or getattr(a, "suite_dir", None)
+    if not sd and isinstance(cfg, dict):
+        sd = cfg.get("suite_dir")
+    if sd:
+        p = os.path.expanduser(str(sd))
+        if not os.path.isabs(p):
+            base = (cfg or {}).get("_dir") or ROOT
+            p = os.path.abspath(os.path.join(base, p))
+        return p
+    return TASKS
+
+
+def is_external_dir(tdir):
+    return os.path.abspath(tdir) != os.path.abspath(TASKS)
 def active_arms(cfg, only=None):
     arms = [a for a, v in cfg["arms"].items() if v.get("enabled", True)]
     return [a for a in arms if not only or a in only]
@@ -122,11 +138,14 @@ def cmd_doctor(a):
             row(False, f"dsh 版本与 config 里锁定的 {pin} 不一致", "各臂必须用同一个 DSH 版本；要么升级/降级，要么改 dsh_version_pin")
     except SystemExit as ex:
         row(False, "dsh", str(ex))
-    has_key = bool(os.environ.get("DEEPSEEK_API_KEY")) or any(os.path.exists(p) for p in (
-        os.path.join(os.path.expanduser(os.environ.get("DSH_HOME", "~/.dsh")), ".credentials.yaml"),
-        os.path.join(os.path.expanduser(os.environ.get("DSH_HOME", "~/.dsh")), ".env")))
-    row(True if has_key else None, "DeepSeek API Key（环境变量或 ~/.dsh/.credentials.yaml / .env）",
-        "没找到也可能存在网页设置里；smoke 步骤会实际验证。设置方法：环境变量 DEEPSEEK_API_KEY=sk-...")
+    spec = isolation.provider_spec(cfg)
+    key_env = spec["api_key_env"]
+    has_key = bool(os.environ.get(key_env)) or any(
+        key_env in isolation.load_credentials(d, include_deepseek=(key_env == "DEEPSEEK_API_KEY"), extra_keys=(key_env,))
+        for d in (os.path.expanduser(os.environ.get("DSH_HOME", "~/.dsh")), isolation.dsh_home(cfg, cfg.get("isolation") == "docker"))
+    )
+    row(True if has_key else None, f"模型凭据 {key_env}（provider={spec['kind']}，环境变量或 DSH_HOME/.credentials.yaml / .env）",
+        f"没找到也可能存在网页设置里；smoke 步骤会实际验证。设置方法：环境变量 {key_env}=...")
     soff = shutil.which("soffice") or shutil.which("libreoffice")
     row(True if soff else None, "LibreOffice（可选：表格题里 agent 只写公式没存结果时用来重算）", "不装也能跑；题面已要求写数值")
     ports = [cfg["arms"][arm]["proxy_port"] for arm in active_arms(cfg)]
@@ -159,15 +178,21 @@ def cmd_doctor(a):
     row(not badpaths, "运行目录不含测试关键词（work_root / dsh_home / state_root / 包目录）",
         "这些运行目录的路径命中了测试关键词，每次运行都会被启动前泄漏自检拦成 leak_blocked：" + "；".join(badpaths) +
         "。改成中性路径（例如 /home/<you>/smk/work），不要把运行目录设在 dsh-bench-* 下面")
-    plain = glob.glob(os.path.join(TASKS, "*", "hidden"))   # v1.7.6：明文答案不能随包发出去
-    hint = "" if not plain else (
-        f"发现 {len(plain)} 个明文 hidden/ 目录（例如 {os.path.relpath(plain[0], ROOT)}）："
-        "说明跑过 answers.unpack 但没 pack 回去，答案会随包泄露。修：python bench/answers.py pack tasks")
-    row(not plain, "答案以打包形式存放（tasks/_answers.bin）", hint)
-    n = len(run_bench.load_tasks(TASKS, "pool"))
-    row(n > 0 and os.path.exists(os.path.join(TASKS, "_answers.bin")), f"题目目录：候选池 {n} 题，答案包就位")
-    gp = glob.glob(os.path.join(TASKS, "know-gpqa-*"))
-    row(True if gp else None, f"GPQA 题 {len(gp)} 道", "可选：设置 HF_TOKEN 后运行 python bench/bench.py gpqa（数据集需先在 HF 网页同意条款）")
+    tdir = tasks_dir_of(cfg, a)
+    if is_external_dir(tdir):
+        ext = external_suite.summarize_dir(tdir, grader_cmd=cfg.get("external_grader_cmd"))
+        row(ext["n_tasks"] > 0, f"外部套件目录：{ext['name']}（{ext['n_tasks']} 题，layouts={ext['layouts']}，graders={ext['graders']}）",
+            "检查 --suite-dir 路径下是否包含标准 task.json 或 task_manifest.json + inputs/")
+    else:
+        plain = glob.glob(os.path.join(TASKS, "*", "hidden"))   # v1.7.6：明文答案不能随包发出去
+        hint = "" if not plain else (
+            f"发现 {len(plain)} 个明文 hidden/ 目录（例如 {os.path.relpath(plain[0], ROOT)}）："
+            "说明跑过 answers.unpack 但没 pack 回去，答案会随包泄露。修：python bench/answers.py pack tasks")
+        row(not plain, "答案以打包形式存放（tasks/_answers.bin）", hint)
+        n = len(run_bench.load_tasks(TASKS, "pool"))
+        row(n > 0 and os.path.exists(os.path.join(TASKS, "_answers.bin")), f"题目目录：候选池 {n} 题，答案包就位")
+        gp = glob.glob(os.path.join(TASKS, "know-gpqa-*"))
+        row(True if gp else None, f"GPQA 题 {len(gp)} 道", "可选：设置 HF_TOKEN 后运行 python bench/bench.py gpqa（数据集需先在 HF 网页同意条款）")
     print("\n" + ("体检通过。下一步：python bench/bench.py setup" if not bad else f"有 {bad} 项必须先解决。"))
     return 1 if bad else 0
 
@@ -334,7 +359,8 @@ def cmd_setup(a):
                     return 1
         pj = os.path.join(home, "profiles", prof, "package.json")
         info["profiles"][prof] = json.load(open(pj, encoding="utf-8")) if os.path.exists(pj) else None
-    has_js = any(t["grader"] == "polyglot_javascript" for t in run_bench.load_tasks(TASKS, "pool"))
+    tdir = tasks_dir_of(cfg, a)
+    has_js = any(t["grader"] == "polyglot_javascript" for t in run_bench.load_tasks(tdir, "all" if is_external_dir(tdir) else "pool"))
     if not docker and has_js and not os.environ.get("DSHBENCH_SKIP_JS_CACHE"):
         print("== 预装 JS 测试工具（断网跑题时给模型自测用，判分也用它）")
         grade.js_cache(os.path.join(HERE, "..", "docker", "nodekit-package.json"))
@@ -377,44 +403,50 @@ def cmd_setup(a):
         for ok, msg in res:
             print(f" {OK if ok else BAD} {arm}: {msg}"); allok &= ok
     print("== 泄漏自检（全部题目的任务文本与工作目录）")
-    rc = subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", TASKS])
+    rc = subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", tdir])
     allok &= rc == 0
     json.dump(info, open(os.path.join(out, "setup.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=str)
     print("\n" + ("设置完成。下一步：python bench/bench.py smoke" if allok else "有 ✘：先别跑正式评测，把上面的输出发给我。"))
     return 0 if allok else 1
 
 
-# ---------------------------------------------------------------- 上游健康度（v1.9.2）
+# ---------------------------------------------------------------- 上游健康度（v1.9.2 / v1.3 通用 provider）
 def upstream_key(cfg):
     docker = cfg.get("isolation", "env") == "docker"
-    provider = (cfg.get("llm_provider") or "deepseek").lower()
+    spec = isolation.provider_spec(cfg)
+    key_env = spec["api_key_env"]
     try:
-        cred = isolation.load_credentials(isolation.dsh_home(cfg, docker), include_deepseek=(provider != "wb")) or {}
+        cred = isolation.load_credentials(
+            isolation.dsh_home(cfg, docker),
+            include_deepseek=(key_env == "DEEPSEEK_API_KEY"),
+            extra_keys=(key_env,),
+        ) or {}
     except Exception:
         cred = {}
-    if provider == "wb":
-        return cred.get("WB_PROXY_API_KEY") or os.environ.get("WB_PROXY_API_KEY")
-    return os.environ.get("DEEPSEEK_API_KEY") or cred.get("DEEPSEEK_API_KEY")
+    if spec["kind"] == "wb":
+        return cred.get(key_env) or os.environ.get(key_env)
+    return os.environ.get(key_env) or cred.get(key_env)
 
 
 def probe_upstream(cfg, timeout=90):
     """打一发 max_tokens=1 的探测请求：只关心“上游能不能出 token”。
     不用 DSH 自身探测——启动一次要几秒、还会写会话与状态；这里只要一个 HTTP 响应码。"""
     import urllib.error, urllib.request
-    up = (cfg.get("upstream") or "https://api.deepseek.com").rstrip("/")
-    # 路线要和正式跑完全一致：wb 路线是 OpenAI 兼容（isolation.materialize_patches 里 api: openai-completions、
-    # baseURL: <upstream>/v1），所以探测请求打 /v1/chat/completions 而不是 Anthropic 的 /anthropic/v1/messages。
-    if (cfg.get("llm_provider") or "deepseek") == "wb":
-        url = up + "/v1/chat/completions"
-        body = json.dumps({"model": cfg.get("model") or "deepseek-v4.1-flash", "max_tokens": 1, "stream": False,
+    spec = isolation.provider_spec(cfg)
+    up = (cfg.get("upstream") or spec["default_upstream"]).rstrip("/")
+    model = cfg.get("model") or spec["default_model"]
+    url = up + spec["probe_path"]
+    headers = {"content-type": "application/json"}
+    headers.update(spec.get("extra_headers") or {})
+    if spec["protocol"] == "openai":
+        body = json.dumps({"model": model, "max_tokens": 1, "stream": False,
                            "messages": [{"role": "user", "content": "ping"}]}).encode()
-        headers = {"content-type": "application/json", "authorization": "Bearer " + (upstream_key(cfg) or "")}
+        headers["authorization"] = "Bearer " + (upstream_key(cfg) or "")
     else:
-        url = up + "/anthropic/v1/messages"
-        body = json.dumps({"model": cfg.get("model") or "deepseek-chat", "max_tokens": 1,
+        body = json.dumps({"model": model, "max_tokens": 1,
                            "messages": [{"role": "user", "content": "ping"}]}).encode()
-        headers = {"content-type": "application/json", "anthropic-version": "2023-06-01",
-                   "x-api-key": upstream_key(cfg) or ""}
+        headers.setdefault("anthropic-version", "2023-06-01")
+        headers["x-api-key"] = upstream_key(cfg) or ""
     req = urllib.request.Request(url, data=body, method="POST", headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 本机地址不能被系统代理劫走
     try:
@@ -561,17 +593,18 @@ class Gate:
 
 
 # ---------------------------------------------------------------- 跑题（多槽并行）
-def run_slots(cfg, plan, split, out_dir, only=None):
+def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     """plan: [(arm, [reps...])]。每个槽一个记账代理 + 一个线程；同一臂内题目串行。
 
     cfg.slot_shards > 1 时，每个 (臂, 重复组) 再按题目下标切成 k 份，各占一个槽（并发 = 槽数），
     用于单臂跑满并发；切片按题目原始顺序 i::k，槽之间题目不重叠。"""
+    tdir = tasks_dir or TASKS
     os.makedirs(out_dir, exist_ok=True); docker = cfg.get("isolation", "env") == "docker"
     stop = threading.Event(); servers, threads, used = [], [], set(); counts = {}
     gate = Gate(cfg, out_dir); run_bench.GATE = gate  # v1.9.2：熔断 + 全局并发上限（max_parallel）
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     if shards > 1:
-        ids_all = [t["task_id"] for t in run_bench.load_tasks(TASKS, split)]
+        ids_all = [t["task_id"] for t in run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))]
         if only:
             ids_all = [i for i in ids_all if i in only]
         groups = [set(ids_all[j::shards]) for j in range(shards)]
@@ -584,14 +617,16 @@ def run_slots(cfg, plan, split, out_dir, only=None):
 
     def worker(key, arm, reps, port, slot_only=None):  # v1.6：槽内异常也要能对账，不能安静地少跑
         try:
-            counts[key] = run_bench.run_slot(cfg, arm, reps, split, TASKS, out_dir, port,
+            counts[key] = run_bench.run_slot(cfg, arm, reps, split, tdir, out_dir, port,
                                              only=only if slot_only is None else slot_only, stop=stop)
         except KeyboardInterrupt:
             raise
         except BaseException as ex:  # v1.7.2：连 SystemExit 也要接住——配置不全时 run_slot 会 raise SystemExit，
             counts[key] = 0           # 原来它会把整个槽悄悄带走（无记录、无提示），正是最难查的那类“少跑”
             print(f" {BAD} 槽 {arm} r{reps} 异常退出：{type(ex).__name__}: {str(ex)[:200]}")
-    base = cfg.get("proxy_base_port", 8700); upstream = cfg.get("upstream", "https://api.deepseek.com")
+    spec = isolation.provider_spec(cfg)
+    base = cfg.get("proxy_base_port", 8700); upstream = cfg.get("upstream") or spec["default_upstream"]
+    inject_u = bool(spec.get("inject_usage", False)); extra_hdrs = spec.get("extra_headers") or None
     first_slot = {}
     for i, entry in enumerate(plan):
         arm, reps = entry[0], entry[1]
@@ -604,10 +639,10 @@ def run_slots(cfg, plan, split, out_dir, only=None):
         log_name = f"usage_{arm}_r{reps[0]}.jsonl" if slot_only is None else f"usage_{arm}_r{reps[0]}_s{i}.jsonl"
         if docker:
             servers.append(("docker", isolation.docker_start_proxy(port, os.path.abspath(out_dir), log_name, upstream,
-                                                             inject_usage=(cfg.get("llm_provider") or "deepseek") == "wb")))
+                                                             inject_usage=inject_u, extra_headers=extra_hdrs)))
         else:
             servers.append(("local", usage_proxy.start(port, os.path.join(out_dir, log_name), upstream,
-                                                       inject_usage=(cfg.get("llm_provider") or "deepseek") == "wb")))
+                                                       inject_usage=inject_u, extra_headers=extra_hdrs)))
         th = threading.Thread(target=worker, daemon=True, args=((arm, tuple(reps), i), arm, reps, port, slot_only))
         threads.append(th); th.start(); time.sleep(2)  # 错开启动
     print(f"已启动 {len(threads)} 个并行槽：" + "；".join(f"{e[0]} 重复{e[1]}" + (f" 片{e[2] and len(e[2])}" if len(e) > 2 else "") for e in plan)
@@ -650,7 +685,7 @@ def run_slots(cfg, plan, split, out_dir, only=None):
     # v1.9.2：先对账，再决定是否评分。上一轮先花 25 分钟把 844 份空答卷评成“错”才报错，纯属浪费。
     mode = run_bench.grading_mode(cfg)
     # v1.6 对账：计划跑多少次、实际完成多少次。少跑（崩溃/丢目录/异常）不能当“跑完了”
-    tasks = run_bench.load_tasks(TASKS, split)
+    tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
     if only:
         tasks = [t for t in tasks if t["task_id"] in only]
     # v1.7：按结果文件对账，而不是按“这一次调用跑了几道”。
@@ -686,7 +721,7 @@ def run_slots(cfg, plan, split, out_dir, only=None):
         # v1.9：测试与评分隔离。整段作答全部结束、且对账通过后才进入评分（after）；manual 只作答。
         if mode == "after":
             print("\n== 作答阶段结束，开始统一评分（答案此时才逐题临时解出）")
-            grade_runs_dir(out_dir)
+            grade_runs_dir(out_dir, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"))
         elif mode == "manual":
             print(f"\n作答完成，尚未评分。评分：python bench/bench.py grade --runs {os.path.basename(out_dir)}（可以在另一台工具齐全的机器上做）")
         return True
@@ -701,20 +736,28 @@ def run_slots(cfg, plan, split, out_dir, only=None):
     return False
 
 
-def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False):
-    return subprocess.call([sys.executable, os.path.join(HERE, "grade_runs.py"), "--runs", out_dir, "--tasks", TASKS]
-                           + (["--regrade"] if regrade else []) + (["--docker"] if use_docker else [])
-                           + (["--prefix"] + list(prefix) if prefix else []))
+def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False, tasks_dir=None, grader_cmd=None):
+    tdir = tasks_dir or TASKS
+    cmd = [sys.executable, os.path.join(HERE, "grade_runs.py"), "--runs", out_dir, "--tasks", tdir, "--config", CONFIG]
+    if grader_cmd:
+        cmd += ["--grader-cmd", grader_cmd if isinstance(grader_cmd, str) else json.dumps(grader_cmd, ensure_ascii=False)]
+    cmd += (["--regrade"] if regrade else []) + (["--docker"] if use_docker else [])
+    cmd += (["--prefix"] + list(prefix) if prefix else [])
+    return subprocess.call(cmd)
 
 
 def cmd_grade(a):
     """v1.9：评分阶段单独命令。默认把 runs_smoke / runs_pre / runs 里所有待评答卷都评掉。"""
+    cfg = cfg_load() if os.path.exists(CONFIG) else {}
+    tdir = tasks_dir_of(cfg, a)
+    gcmd = getattr(a, "grader_cmd", None) or cfg.get("external_grader_cmd")
     dirs = [a.runs] if a.runs else ["runs_smoke", "runs_pre", "runs"]
     rc = 0
     for d in dirs:
         p = os.path.join(ROOT, d)
         if os.path.isdir(p):
-            rc |= grade_runs_dir(p, a.regrade, a.prefix, use_docker=getattr(a, "docker", False))
+            rc |= grade_runs_dir(p, a.regrade, a.prefix, use_docker=getattr(a, "docker", False),
+                                 tasks_dir=tdir, grader_cmd=gcmd)
     return rc
 
 
@@ -757,16 +800,21 @@ def tool_surface(out_dir):
 
 def cmd_smoke(a):
     cfg = cfg_load(); out = os.path.join(ROOT, "runs_smoke")
+    tdir = tasks_dir_of(cfg, a)
     ids = cfg.get("smoke_tasks") or []
+    if is_external_dir(tdir):
+        ext_ids = [t["task_id"] for t in run_bench.load_tasks(tdir, "all", grader_cmd=cfg.get("external_grader_cmd"))]
+        ext_set = set(ext_ids)
+        ids = [i for i in ids if i in ext_set] or ext_ids[:2]
     if not ids:  # 空列表会让 run_slot 的 if only: 失效 → 一次跑满全部题目，这里直接拦下
         print(f" {BAD} config.json 的 smoke_tasks 为空：冒烟必须指定 1~3 道题（否则会跑满全部题目）。")
         return 1
     plan = [(arm, [0]) for arm in active_arms(cfg, a.arms)]
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
-    ok = run_slots(cfg, plan, "all", out, only=ids)
+    ok = run_slots(cfg, plan, "all", out, only=ids, tasks_dir=tdir)
     if run_bench.grading_mode(cfg) == "manual":  # 冒烟要验证评分也通，manual 模式下这里也顺手评掉
-        grade_runs_dir(out)
+        grade_runs_dir(out, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"))
     import analyze
     price = analyze.load_price(CONFIG)  # v1.7.5：跟随 currency/价表，不再写死 usd 键
     res = analyze.load(out, price); bad = 0
@@ -871,15 +919,17 @@ def batch_ids(batch):
 
 def cmd_pre(a):
     cfg = cfg_load(); reps = list(range(cfg.get("pre_repeats", 2)))
+    tdir = tasks_dir_of(cfg, a)
     only = batch_ids(getattr(a, "batch", None))
-    split = "pool"
+    split = "all" if is_external_dir(tdir) else "pool"
     if getattr(a, "suite", None):
         s_ids = suites.load_suite(a.suite)["task_set"]
         only = s_ids if only is None else (only & s_ids)
         split = "all"
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
-    return 0 if run_slots(cfg, [("std", r) for r in split_reps(reps, a.slots or len(reps))], split, os.path.join(ROOT, "runs_pre"), only=only) else 1
+    return 0 if run_slots(cfg, [("std", r) for r in split_reps(reps, a.slots or len(reps))], split,
+                          os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir) else 1
 
 
 def cmd_calibrate(a):
@@ -938,12 +988,12 @@ def _kill_eval_containers():
 
 atexit.register(_kill_eval_containers)  # 非正常退出也尽量不留容器
 
-def stage_summary(cfg, plan, out_dir, only=None, split="main"):
+def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     """v1.9.2 收尾硬校验：这一轮到底跑成了没有。
     三件事：每个臂有没有 plan 要求的那么多 ok；有没有 provider_error 残留；上游错误率是多少。
     任一不达标 → 返回 False（不进入 interim，避免对着 146/990 的数据算区间）。"""
     # --only / --batch / --suite 是抽查或分级套件，期望值要按筛选后的题数算（审计 R11）
-    _all = run_bench.load_tasks(TASKS, split)
+    _all = run_bench.load_tasks(tasks_dir or TASKS, split, grader_cmd=cfg.get("external_grader_cmd"))
     tasks = len([t for t in _all if not only or t["task_id"] in only])
     if only:
         print("（筛选运行：只跑 %d 题，对账按这个数算）" % tasks)
@@ -1068,11 +1118,12 @@ def cmd_retry(a):
 
 def cmd_stage(a, which):
     cfg = cfg_load(); st = cfg["stages"][which]; plan = []
+    tdir = tasks_dir_of(cfg, a)
     for arm in active_arms(cfg, st.get("arms")):
         for r in split_reps(list(range(st["rep_from"], st["rep_to"])), st.get("slots_per_arm", 1)):
             plan.append((arm, r))
     only = set(a.only) if getattr(a, "only", None) else None
-    split = "main"
+    split = "all" if is_external_dir(tdir) else "main"
     if getattr(a, "suite", None):
         s_ids = suites.load_suite(a.suite)["task_set"]
         only = s_ids if only is None else (only & s_ids)
@@ -1082,11 +1133,11 @@ def cmd_stage(a, which):
         only = b if only is None else (only & b)
         if split == "main":
             # 若 batch 指向 suite 角色题（如 plugin_v1），允许从全集加载
-            _main_ids = {t["task_id"] for t in run_bench.load_tasks(TASKS, "main")}
+            _main_ids = {t["task_id"] for t in run_bench.load_tasks(tdir, "main")}
             if not (b & _main_ids):
                 split = "all"
     # --only 拼错题号时原来会「✔ ok 0/0」退出 0（审计 P2-2）：空集合 / 未知题号都要报错（无论是否带 --batch）
-    _pool_tasks = run_bench.load_tasks(TASKS, split)
+    _pool_tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
     if only is not None:
         _have = {t["task_id"] for t in _pool_tasks}
         if not only:
@@ -1098,12 +1149,13 @@ def cmd_stage(a, which):
             return 2
     n_tasks = len(only) if only is not None else len(_pool_tasks)
     print(f"计划 {len(plan)} 组槽（共 {sum(len(r) for _, r in plan)} 个臂×遍）× {n_tasks} 题；"
-          f"全局并发上限 {cfg.get('max_parallel', 4)}")
+          f"全局并发上限 {cfg.get('max_parallel', 4)}"
+          + (f"（外部套件：{tdir}）" if is_external_dir(tdir) else ""))
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
     out_dir = os.path.join(ROOT, "runs")
-    ok = run_slots(cfg, plan, split, out_dir, only=only)
-    return 0 if (ok and stage_summary(cfg, plan, out_dir, only=only, split=split)) else 1
+    ok = run_slots(cfg, plan, split, out_dir, only=only, tasks_dir=tdir)
+    return 0 if (ok and stage_summary(cfg, plan, out_dir, only=only, split=split, tasks_dir=tdir)) else 1
 
 
 def cmd_interim(a):
@@ -1132,21 +1184,46 @@ def cmd_report(a):
             + (["--suite", a.suite] if getattr(a, "suite", None) else [])
             + (["--baseline", a.baseline] if getattr(a, "baseline", None) else []))
     dis_path = os.path.join(ROOT, "disagreements.md")
-    rc1 = subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", os.path.join(ROOT, "runs"), "--base", base_arm,
-                     "--margin", m, "--out", os.path.join(ROOT, "report.md"), "--disagreements", dis_path] + filt)
+    runs_dir = os.path.join(ROOT, "runs")
+    os.makedirs(runs_dir, exist_ok=True)
+    json_path = os.path.join(runs_dir, "_report_data.json")
+    rc1 = subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", runs_dir, "--base", base_arm,
+                     "--margin", m, "--out", os.path.join(ROOT, "report.md"), "--disagreements", dis_path,
+                     "--json-out", json_path] + filt)
     if rc1 != 0:   # v1.7.6：子进程失败必须传出去，原来会“报错但退出码 0”
         print(f" {BAD} 报告生成失败（analyze.py 退出码 {rc1}）")
         return 1
-    rc2 = subprocess.call([sys.executable, os.path.join(HERE, "scorecard.py"), "--runs", os.path.join(ROOT, "runs"), "--base", base_arm,
+    rc2 = subprocess.call([sys.executable, os.path.join(HERE, "scorecard.py"), "--runs", runs_dir, "--base", base_arm,
                      "--out", os.path.join(ROOT, "scorecard")] + filt)
     if rc2 != 0:
         print(f" {BAD} 评分卡生成失败（scorecard.py 退出码 {rc2}）")
         return 1
-    print(f"报告：{os.path.join(ROOT, 'report.md')}，分歧诊断：{dis_path}，评分卡：{os.path.join(ROOT, 'scorecard.png')}")
+    html_path = os.path.join(ROOT, "report.html")
+    html_script = os.path.join(HERE, "html_report.py")
+    if os.path.isfile(html_script) and os.path.isfile(json_path):
+        hcmd = [sys.executable, html_script, "--data", json_path, "--out", html_path]
+        sc_json = os.path.join(ROOT, "scorecard.json")
+        if os.path.isfile(sc_json):
+            hcmd += ["--scorecard", sc_json]
+        rc3 = subprocess.call(hcmd)
+        if rc3 != 0:
+            print(f" {BAD} 交互式 HTML 报告生成失败（html_report.py 退出码 {rc3}）")
+            return 1
+    print(f"报告：{os.path.join(ROOT, 'report.md')}，交互式报告：{html_path}，分歧诊断：{dis_path}，评分卡：{os.path.join(ROOT, 'scorecard.png')}")
     return 0
 
 
 def cmd_suites(a):
+    cfg = cfg_load() if os.path.exists(CONFIG) else {}
+    tdir = tasks_dir_of(cfg, a)
+    if is_external_dir(tdir):
+        ext = external_suite.summarize_dir(tdir, grader_cmd=cfg.get("external_grader_cmd"))
+        dims = " / ".join(f"{k}:{v}" for k, v in sorted(ext["dims"].items()))
+        print(f"== 外部套件目录：{ext['dir']}")
+        print(f"  {ext['name']:15s} {ext['n_tasks']:3d} 题 sha={ext['sha']}  layouts={ext['layouts']}  graders={ext['graders']}")
+        print(f"     维度：{dims}")
+        print(f"     题号：{', '.join(ext['task_ids'][:12])}" + ("…" if len(ext["task_ids"]) > 12 else ""))
+        return 0 if ext["n_tasks"] > 0 else 1
     rows = suites.summarize_suites(ROOT)
     if not rows:
         print("没有找到任何套件（suites/*.json）。")
@@ -1244,10 +1321,13 @@ def main():
     global CONFIG
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None, help="指定配置文件路径（默认仓库根目录 config.json）")
+    ap.add_argument("--suite-dir", default=None, help="挂载外部题目套件目录（兼容标准 task.json 与公开/私有办公套件 task_manifest.json）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
                  "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot"):
         sp = sub.add_parser(name)
+        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck"):
+            sp.add_argument("--suite-dir", dest="sub_suite_dir", default=None, help="挂载外部题目套件目录")
         if name in ("pre", "smoke", "stage1", "stage2"):
             sp.add_argument("--no-gate", action="store_true", help="跳过上游健康闸门（只用于离线调试）")
         if name == "retry":
@@ -1271,6 +1351,7 @@ def main():
             sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（判分器修好后用，旧结果自动备份）")
             sp.add_argument("--prefix", nargs="*", help="只评这些题号前缀")
             sp.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分")
+            sp.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（覆盖 config.external_grader_cmd）")
         if name == "forget":
             sp.add_argument("prefix", nargs="+", help="题号前缀，例如 long-chain-")
             sp.add_argument("--runs", default="runs", help="runs 或 runs_pre")
@@ -1293,7 +1374,7 @@ def main():
           "stage1": lambda x: cmd_stage(x, "stage1"), "stage2": lambda x: cmd_stage(x, "stage2"), "interim": cmd_interim,
           "report": cmd_report, "status": cmd_status, "manifest": cmd_manifest, "gpqa": cmd_gpqa, "retry": cmd_retry,
           "suites": cmd_suites, "snapshot": cmd_snapshot,
-          "leakcheck": lambda x: subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", TASKS])}[a.cmd]
+          "leakcheck": lambda x: subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", tasks_dir_of(cfg_load() if os.path.exists(CONFIG) else {}, x)])}[a.cmd]
     sys.exit(fn(a) or 0)
 
 

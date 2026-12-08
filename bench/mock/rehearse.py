@@ -258,7 +258,13 @@ def main():
         rep = open(os.path.join(root, "report.md"), encoding="utf-8").read() if os.path.exists(os.path.join(root, "report.md")) else ""
         results.append(check("report: 有配对比较行", "非劣效" in rep and "Δ正确率" in rep))
         results.append(check("report: 区间不是 NaN", "nan" not in rep.lower()))
+        results.append(check("report: 事件级工具耗时与裁切归因表生成", "工具级耗时、裁切返工与真实压缩归因" in rep))
         results.append(check("report: 评分卡文件生成", os.path.exists(os.path.join(root, "scorecard.md"))))
+        html_p = os.path.join(root, "report.html")
+        html_txt = open(html_p, encoding="utf-8").read() if os.path.exists(html_p) else ""
+        results.append(check("report: 零依赖交互式 report.html 生成",
+                             bool(html_txt) and 'id="report-data"' in html_txt and '<script src=' not in html_txt,
+                             f"{len(html_txt.encode('utf-8'))/1024:.1f} KB" if html_txt else "missing"))
         results.append(check("report: 费用比接近 1（模拟接口对四臂一视同仁）",
                              any(abs(float(x) - 1) < 0.05 for x in __import__("re").findall(r"\| ([0-9.]+) \[[0-9.]+, [0-9.]+\] \|", rep))))
 

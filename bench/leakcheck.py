@@ -46,8 +46,20 @@ TEXT_EXT = {".txt", ".md", ".py", ".js", ".mjs", ".cjs", ".json", ".csv", ".tsv"
 ALLOW_PATH = os.path.join(HERE, "leak_allow.json")
 
 
-def load_allow():
-    return json.load(open(ALLOW_PATH, encoding="utf-8")) if os.path.exists(ALLOW_PATH) else {}
+def load_allow(extra_dir=None):
+    base = json.load(open(ALLOW_PATH, encoding="utf-8")) if os.path.exists(ALLOW_PATH) else {}
+    if extra_dir:
+        ep = os.path.join(extra_dir, "leak_allow.json")
+        if os.path.isfile(ep):
+            extra = json.load(open(ep, encoding="utf-8"))
+            merged = dict(base)
+            for k, v in extra.items():
+                if isinstance(v, list) and isinstance(merged.get(k), list):
+                    merged[k] = merged[k] + v
+                else:
+                    merged[k] = v
+            return merged
+    return base
 
 
 def hits(text, where, out, ctx=30, sha=None):
@@ -138,21 +150,28 @@ def filter_allowed(task_id, found, allow):
 
 
 def check_task(tdir, allow=None):
-    import prompting
+    import external_suite, prompting
     allow = load_allow() if allow is None else allow
-    t = json.load(open(os.path.join(tdir, "task.json"), encoding="utf-8")); found = []
+    t = external_suite.load_task_dir(tdir)
+    if t is None:
+        return []
+    found = []
     hits(prompting.render(t), "prompt", found)
-    scan_dir(os.path.join(tdir, "workspace"), found, label_root=False)
+    wsrc = os.path.join(tdir, "inputs") if t.get("_layout") == "office_manifest" else os.path.join(tdir, "workspace")
+    if os.path.isdir(wsrc):
+        scan_dir(wsrc, found, label_root=False)
     return filter_allowed(t["task_id"], found, allow)
 
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--tasks", default=os.path.join(ROOT, "tasks"))
     ap.add_argument("--json", action="store_true", help="以 JSON 输出全部命中（用来写 leak_allow.json）")
-    a = ap.parse_args(); allow = load_allow(); bad = {}
+    a = ap.parse_args(); allow = load_allow(a.tasks); bad = {}
+    import external_suite
     for tid in sorted(os.listdir(a.tasks)):
-        if os.path.isfile(os.path.join(a.tasks, tid, "task.json")):
-            h = check_task(os.path.join(a.tasks, tid), allow)
+        sub = os.path.join(a.tasks, tid)
+        if os.path.isdir(sub) and (external_suite.is_standard_task_dir(sub) or external_suite.is_office_task_dir(sub)):
+            h = check_task(sub, allow)
             if h:
                 bad[tid] = h
     if a.json:
