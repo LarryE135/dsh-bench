@@ -790,10 +790,10 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   ovHost.appendChild(buildTable(
     "overview-tbl",
     "各臂运行总览",
-    ["臂", "次数", "正确率", "记账覆盖", "命中 tok", "未命中 tok", "输出 tok", `费用 ${CUR}`, "耗时 h", "工具调用", "API 请求", `单对费用 ${CUR}`, "输出占比"],
+    ["臂", "次数", "正确率", "记账覆盖", "命中 tok", "普通输入 tok", "5 分钟写入 tok", "1 小时写入 tok", "输出 tok", `费用 ${CUR}`, "耗时 h", "工具调用", "API 请求", `单对费用 ${CUR}`, "输出占比"],
     (DATA.overview || []).map(o => [
       o.arm, o.n, `${fmt(o.acc_pct, 1)}%`, `${o.usage_ok ?? o.n}/${o.n}`,
-      fmtTokM(o.hit_m), fmtTokM(o.miss_m), fmtTokM(o.out_m),
+      fmtTokM(o.hit_m), fmtTokM(o.miss_m), fmtTokM(o.write_5m_m), fmtTokM(o.write_1h_m), fmtTokM(o.out_m),
       fmtCostCov(o.cost, 2, o), fmt(o.wall_h, 2), o.tool_calls, o.requests,
       fmtCostCov(o.cost_per_correct, 4, o),
       typeof o.output_cost_pct === "number" && Number.isFinite(o.output_cost_pct) ? `${fmt(o.output_cost_pct, 0)}%` : "-"
@@ -870,7 +870,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       acc: o.acc_pct,
       cost: typeof o.cost === "number" && Number.isFinite(o.cost) ? o.cost : null,
       cost_partial: !!o.cost_partial,
-      usage_ok: o.usage_ok ?? o.n,
+      usage_ok: o.usage_ok ?? (o.n - (o.usage_missing || 0)),
       local_h: dg.has_api_timing ? dg.local_h : o.wall_h,
       wall_h: o.wall_h,
       n: o.n,
@@ -886,7 +886,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const frontier = [];
     let bestY = -Infinity;
     for (const p of sorted) {
-      if (p.acc >= bestY - 1e-9) {
+      if (p.acc > bestY || (p.acc === bestY && p[xKey] === frontier[frontier.length - 1]?.[xKey])) {
         frontier.push(p);
         bestY = Math.max(bestY, p.acc);
       }
@@ -898,14 +898,19 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const host = document.getElementById("pareto-svg");
     const detailBox = document.getElementById("pareto-detail");
     host.replaceChildren();
-    const plotPts = paretoPts.filter(p => typeof p[paretoX] === "number" && Number.isFinite(p[paretoX]));
-    const skippedPts = paretoPts.filter(p => !(typeof p[paretoX] === "number" && Number.isFinite(p[paretoX])));
+    const eligible = p => Number.isFinite(p[paretoX])
+      && (paretoX !== "cost" || (!p.cost_partial && p.usage_ok === p.n));
+    const plotPts = paretoPts.filter(eligible);
+    const skippedPts = paretoPts.filter(p => !eligible(p));
+    const skipNote = paretoX === "cost" && skippedPts.length
+      ? `（已跳过缺完整记账臂：${skippedPts.map(p => `${p.arm} ${p.usage_ok}/${p.n}`).join("、")}）`
+      : "";
     if (!plotPts.length) {
       const msg = paretoX === "cost"
         ? "当前各臂均缺少完整 token 记账，已跳过费用 Pareto 图（请切换到本地工具耗时或总墙钟耗时视图）。"
         : "暂无可绘制数据。";
       host.appendChild(el("div", { class: "empty", text: msg }));
-      detailBox.textContent = msg;
+      detailBox.textContent = skipNote;
       return;
     }
     const W = 760, H = 360, ml = 68, mr = 32, mt = 24, mb = 52;
@@ -963,9 +968,6 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       svg.appendChild(svgEl("path", { d, fill: "none", stroke: "var(--accent)", "stroke-width": 2.2, "stroke-dasharray": "6 4" }));
     }
 
-    const skipNote = skippedPts.length
-      ? `（已跳过缺完整记账臂：${skippedPts.map(p => p.arm).join("、")}）`
-      : "";
     detailBox.textContent = `点击或聚焦图中任意臂节点查看明细。${skipNote}`;
 
     const showDetail = p => {
@@ -978,8 +980,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     for (const p of plotPts) {
       const cx = sx(p[paretoX]), cy = sy(p.acc);
       const onF = frontier.some(f => f.arm === p.arm);
-      const partialTag = paretoX === "cost" && p.cost_partial ? ` 已知${p.usage_ok}/${p.n}` : "";
-      const g = svgEl("g", { tabindex: "0", role: "button", "aria-label": `${p.arm}: 正确率 ${fmt(p.acc, 1)}%${partialTag}`, style: "cursor:pointer" });
+      const g = svgEl("g", { tabindex: "0", role: "button", "aria-label": `${p.arm}: 正确率 ${fmt(p.acc, 1)}%`, style: "cursor:pointer" });
       if (onF) {
         g.appendChild(svgEl("circle", { cx, cy, r: 12, fill: "none", stroke: armColors[p.arm], "stroke-width": 1.6, opacity: 0.55 }));
       }
@@ -992,7 +993,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       placedLabels.push({ x: cx, y: ly });
       const lx = cx > W - mr - 120 ? cx - 11 : cx + 11;
       const anchor = cx > W - mr - 120 ? "end" : "start";
-      g.appendChild(svgEl("text", { x: lx, y: ly, "text-anchor": anchor, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${p.arm} (${fmt(p.acc, 1)}%${partialTag})`));
+      g.appendChild(svgEl("text", { x: lx, y: ly, "text-anchor": anchor, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${p.arm} (${fmt(p.acc, 1)}%)`));
       g.addEventListener("click", () => showDetail(p));
       g.addEventListener("focus", () => showDetail(p));
       g.addEventListener("mouseenter", () => showDetail(p));

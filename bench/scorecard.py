@@ -220,6 +220,8 @@ def main():
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（与 analyze.py 口径一致）")
     ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1，与 analyze.py 口径一致）")
     ap.add_argument("--suite", default=None, help="只统计某个套件的题（与 analyze.py 口径一致）")
+    ap.add_argument("--suite-dir", help="只统计与当前题库指纹匹配的成绩")
+    ap.add_argument("--experiment", help="选择实验标识，旧记录可用 legacy")
     ap.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
     a = ap.parse_args()
@@ -230,39 +232,32 @@ def main():
         recs, cost_ratio = demo_data()
         use_versioned = False
     else:
-        import analyze, suites
+        import analyze
         price = analyze.load_price(a.config)
-        analyze.load(a.runs, price, platform=a.platform)
+        scope = analyze.report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
+        analyze.load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
         if a.baseline:
             import snapshot as _snap
             snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
+            snap_v = analyze.scope_records(snap_v, scope)
+            analyze.check_baseline_environment(loaded, snap_v)
             snap_v, price_note, _ = analyze.reprice_snapshot(snap_meta, snap_v, price, analyze.CUR)
             if price_note:
                 notes.append(price_note)
                 print(price_note)
             loaded[a.base] = snap_v
-        suite_set = suites.load_suite(a.suite)["task_set"] if a.suite else None
-        if a.platform or a.batch or suite_set is not None:
-            batch_of = {}
-            mf = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "manifest", "manifest.jsonl")
-            if os.path.exists(mf):
-                for l in open(mf, encoding="utf-8"):
-                    t = json.loads(l); batch_of[t["task_id"]] = t.get("batch") or "base"
-            for arm in list(loaded):
-                loaded[arm] = {k: r for k, r in loaded[arm].items()
-                               if (not a.platform or (r.get("host") or "unknown") == a.platform)
-                               and (not a.batch or batch_of.get(k[0], "base") == a.batch)
-                               and (suite_set is None or k[0] in suite_set)}
-                if not loaded[arm]:
-                    del loaded[arm]
-        recs = {arm: list(v.values()) for arm, v in loaded.items()}
+        loaded = {arm: rows for arm, rows in loaded.items() if rows}
+        shared = analyze.compatible_items(*loaded.values())
+        raw_common = set.intersection(*({(t, sha) for t, sha, _ in rows} for rows in loaded.values())) if loaded else set()
+        if raw_common - shared:
+            notes.append(f"各臂有 {len(raw_common - shared)} 道题的评分标准不一致，已从评分卡排除")
+        recs = {arm: [row for k, row in v.items() if k[:2] in shared] for arm, v in loaded.items()}
         use_versioned = True
         # 与 analyze.py 统一费用比口径（审计 R3 + R2-2）：只在「两臂同版本 (task_id, task_sha) 且都记到完整账」的共同题上按题均值之和求比
         models = {r.get("model") for records in loaded.values() for r in records.values()}
         if len(models - {None}) > 1:
             raise SystemExit("评分卡包含多个模型，请分批生成")
-        shared = set.intersection(*({(t, sha) for t, sha, _ in rows} for rows in loaded.values())) if loaded else set()
         B = loaded.get(a.base, {})
         for arm, A in loaded.items():
             if arm == a.base or not B:

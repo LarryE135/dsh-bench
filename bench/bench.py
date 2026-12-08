@@ -26,7 +26,7 @@ for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import external_suite, grade, isolation, leakcheck, run_bench, suites, usage_proxy  # noqa: E402
+import external_suite, grade, isolation, leakcheck, provenance, run_bench, suites, usage_proxy  # noqa: E402
 
 TASKS = os.path.join(ROOT, "tasks")
 CONFIG = os.path.join(ROOT, "config.json")
@@ -607,7 +607,7 @@ def _rec_matches_suite(r, want_sha, want_src, is_ext):
     return True
 
 
-def _verify_graded_results(out_dir, want, last):
+def _verify_graded_results(out_dir, want, last, use_docker=False):
     """自动评分（grading=after）后核实每份应评作答都有对应 rid 的有效评分记录且无 grader_error / work_missing。"""
     res_by_rid = {}
     for fp in sorted(glob.glob(os.path.join(out_dir, "results_*.jsonl"))):
@@ -642,6 +642,7 @@ def _verify_graded_results(out_dir, want, last):
             missing_res.append(k)
         elif (
             "grader_error" in detail
+            or (use_docker and not str(res.get("graded_on", "")).endswith("+docker"))
             or res.get("graded") is False
             or res.get("status") == "work_missing"
         ):
@@ -658,12 +659,17 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     tdir = tasks_dir or TASKS
     os.makedirs(out_dir, exist_ok=True); docker = cfg.get("isolation", "env") == "docker"
     stop = threading.Event(); servers, threads, used = [], [], set(); counts = {}
-    gate = Gate(cfg, out_dir); run_bench.GATE = gate  # v1.9.2：熔断 + 全局并发上限（max_parallel）
+    mode = run_bench.grading_mode(cfg)
+    tasks = [t for t in run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
+             if only is None or t["task_id"] in only]
+    if docker and (mode == "inline" or (mode == "after" and any(t["grader"] == "external_cmd" for t in tasks))):
+        print(f" {BAD} Docker 作答需要容器判分。使用外部判分器时请选择 grading=manual，完成后显式运行 grade --host。")
+        return False
+    cfg = run_bench.prepare_experiment(cfg)
+    experiment = cfg["_experiment"]
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     if shards > 1:
-        ids_all = [t["task_id"] for t in run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))]
-        if only is not None:
-            ids_all = [i for i in ids_all if i in only]
+        ids_all = [t["task_id"] for t in tasks]
         groups = [set(ids_all[j::shards]) for j in range(shards)]
         expanded = []
         for arm, reps in plan:
@@ -684,67 +690,86 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     spec = isolation.provider_spec(cfg)
     base = cfg.get("proxy_base_port", 8700); upstream = cfg.get("upstream") or spec["default_upstream"]
     inject_u = bool(spec.get("inject_usage", False)); extra_hdrs = spec.get("extra_headers") or None
-    first_slot = {}
-    for i, entry in enumerate(plan):
-        arm, reps = entry[0], entry[1]
-        slot_only = entry[2] if len(entry) > 2 else None
-        first_slot.setdefault(arm, i)  # 每个臂的第一个槽用它配置的端口，同臂后续槽用 base+50+i
-        port = cfg["arms"][arm]["proxy_port"] if first_slot[arm] == i else base + 50 + i
-        while port in used or not port_free(port):
-            port += 1
-        used.add(port)
-        log_name = f"usage_{arm}_r{reps[0]}.jsonl" if slot_only is None else f"usage_{arm}_r{reps[0]}_s{i}.jsonl"
-        if docker:
-            servers.append(("docker", isolation.docker_start_proxy(port, os.path.abspath(out_dir), log_name, upstream,
-                                                             inject_usage=inject_u, extra_headers=extra_hdrs)))
-        else:
-            servers.append(("local", usage_proxy.start(port, os.path.join(out_dir, log_name), upstream,
-                                                       inject_usage=inject_u, extra_headers=extra_hdrs)))
-        th = threading.Thread(target=worker, daemon=True, args=((arm, tuple(reps), i), arm, reps, port, slot_only))
-        threads.append(th); th.start(); time.sleep(2)  # 错开启动
-    print(f"已启动 {len(threads)} 个并行槽：" + "；".join(f"{e[0]} 重复{e[1]}" + (f" 片{e[2] and len(e[2])}" if len(e) > 2 else "") for e in plan)
-          + f"。Ctrl+C 可中断，重跑同一命令即续跑（slot_shards={shards}）。")
     def _sig(_n, _f):
         raise KeyboardInterrupt  # SIGTERM/SIGHUP 复用同一条收尾路径（审计 P1-2）
     _prev = {}
-    for _s in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
-        try:
-            _prev[_s] = signal.getsignal(_s)
-            signal.signal(_s, _sig)
-        except (ValueError, OSError):
-            pass
+    gate = None
+    dropped = 0
+    completed = False
     try:
-        while any(t.is_alive() for t in threads):
-            time.sleep(1)
-    except KeyboardInterrupt:
-        print(chr(10) + "收到中断：正在结束当前题目的 DSH 进程，并清理还活着的评测容器……")
-        stop.set()
-        for _p in list(run_bench.ACTIVE):
-            run_bench.kill_tree(_p)
-        _kill_eval_containers()
-        for _t in threads:
-            _t.join(timeout=30)
-    finally:
-        for _s, _h in _prev.items():
+        for sig in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)}:
             try:
-                signal.signal(_s, _h)
+                previous = signal.getsignal(sig)
+                signal.signal(sig, _sig)
+                _prev[sig] = previous
             except (ValueError, OSError):
                 pass
-    gate.close(); run_bench.GATE = None
+        gate = Gate(cfg, out_dir)
+        run_bench.GATE = gate
+        first_slot = {}
+        for i, entry in enumerate(plan):
+            arm, reps = entry[0], entry[1]
+            slot_only = entry[2] if len(entry) > 2 else None
+            first_slot.setdefault(arm, i)  # 每个臂的第一个槽用它配置的端口，同臂后续槽用 base+50+i
+            port = cfg["arms"][arm]["proxy_port"] if first_slot[arm] == i else base + 50 + i
+            while port in used or not port_free(port):
+                port += 1
+            used.add(port)
+            log_name = f"usage_{arm}_r{reps[0]}.jsonl" if slot_only is None else f"usage_{arm}_r{reps[0]}_s{i}.jsonl"
+            if docker:
+                servers.append(("docker", isolation.docker_start_proxy(port, os.path.abspath(out_dir), log_name, upstream,
+                                                                 inject_usage=inject_u, extra_headers=extra_hdrs,
+                                                                 image=cfg.get("_docker_image"))))
+            else:
+                servers.append(("local", usage_proxy.start(port, os.path.join(out_dir, log_name), upstream,
+                                                           inject_usage=inject_u, extra_headers=extra_hdrs)))
+            th = threading.Thread(target=worker, daemon=True, args=((arm, tuple(reps), i), arm, reps, port, slot_only))
+            th.start(); threads.append(th); time.sleep(2)  # 错开启动
+        print(f"已启动 {len(threads)} 个并行槽：" + "；".join(f"{e[0]} 重复{e[1]}" + (f" 片{e[2] and len(e[2])}" if len(e) > 2 else "") for e in plan)
+              + f"。Ctrl+C 可中断，重跑同一命令即续跑（slot_shards={shards}）。")
+        while any(t.is_alive() for t in threads):
+            time.sleep(1)
+        completed = True
+    except KeyboardInterrupt:
+        print("\n收到中断：正在结束当前题目的 DSH 进程，并清理评测容器……")
+    finally:
+        try:
+            if not completed:
+                stop.set()
+                for proc in list(run_bench.ACTIVE):
+                    run_bench.kill_tree(proc)
+                _kill_eval_containers()
+            if gate is not None:
+                try:
+                    gate.close()
+                except Exception as ex:
+                    print(f" {WARN} 熔断器收尾失败：{ex}")
+            if not completed:
+                for thread in threads:
+                    thread.join(timeout=30)
+        finally:
+            run_bench.GATE = None
+            for kind, server in servers:
+                try:
+                    if kind == "docker":
+                        isolation.docker_stop_proxy(server)
+                    else:
+                        try:
+                            server.shutdown()
+                        finally:
+                            server.server_close()
+                except Exception as ex:
+                    print(f" {WARN} 记账代理收尾失败：{ex}")
+                dropped += getattr(server, "dropped", 0) or 0
+            for sig, previous in _prev.items():
+                signal.signal(sig, previous)
+    if not completed:
+        return False
     if gate.paused_total > 1:
         print(f"   （本轮上游熔断累计暂停 {gate.paused_total/60:.1f} 分钟，明细见 {os.path.relpath(gate.path, ROOT)}）")
-    dropped = 0
-    for kind, s in servers:
-        isolation.docker_stop_proxy(s) if kind == "docker" else s.shutdown()
-        dropped += getattr(s, "dropped", 0) or 0
     if dropped:  # v1.7.3：客户端中途断开很常见（重试/取消），别当错误刷屏
         print(f"   （记账代理丢了 {dropped} 次连接：DSH 主动断开，不是错误；对应运行仍按已收到的部分记账）")
     # v1.9.2：先对账，再决定是否评分。上一轮先花 25 分钟把 844 份空答卷评成“错”才报错，纯属浪费。
-    mode = run_bench.grading_mode(cfg)
-    # v1.6 对账：计划跑多少次、实际完成多少次。少跑（崩溃/丢目录/异常）不能当“跑完了”
-    tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
-    if only is not None:
-        tasks = [t for t in tasks if t["task_id"] in only]
     is_ext = is_external_dir(tdir)
     want_sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tdir, t["task_id"])) for t in tasks}
     want_src = {t["task_id"]: t.get("source") for t in tasks}
@@ -754,13 +779,16 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     last = {}
     # v1.9.2：评分已挪到对账之后，所以“跑完了没有”必须看作答记录（attempts）；只有 inline 模式是跑完一题就写 results。
     pat = "results_*.jsonl" if mode == "inline" else "attempts_*.jsonl"
-    for fp in glob.glob(os.path.join(out_dir, pat)) + glob.glob(os.path.join(out_dir, "results_*.jsonl")):
+    for fp in sorted(set(glob.glob(os.path.join(out_dir, pat)) + glob.glob(os.path.join(out_dir, "results_*.jsonl")))):
         for l in open(fp, encoding="utf-8"):
             try:
                 r = json.loads(l)
             except Exception:
                 continue
-            if r.get("model") != cfg.get("model") or not _rec_matches_suite(r, want_sha, want_src, is_ext):
+            if (provenance.experiment_id(r) != experiment["id"]
+                    or not _rec_matches_suite(r, want_sha, want_src, is_ext)):
+                continue
+            if mode == "inline" and "grader_error" in (r.get("detail") or {}):
                 continue
             k = (r.get("arm"), r.get("task_id"), r.get("rep"))
             if k in last:
@@ -783,11 +811,12 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
         # v1.9：测试与评分隔离。整段作答全部结束、且对账通过后才进入评分（after）；manual 只作答。
         if mode == "after":
             print("\n== 作答阶段结束，开始统一评分（答案此时才逐题临时解出）")
-            grc = grade_runs_dir(out_dir, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"))
+            grc = grade_runs_dir(out_dir, use_docker=docker, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"),
+                                 experiment=experiment["id"], image=cfg.get("_docker_image"))
             if grc != 0:
                 print(f" {BAD} 自动评分失败（grade_runs.py 退出码 {grc}）：请检查评分报错后重跑 grade。")
                 return False
-            miss_r, err_r = _verify_graded_results(out_dir, want, last)
+            miss_r, err_r = _verify_graded_results(out_dir, want, last, use_docker=docker)
             if miss_r or err_r:
                 if miss_r:
                     print(f" {BAD} 自动评分后仍有 {len(miss_r)} 份答卷缺少有效评分记录（例如 {miss_r[0]}）。")
@@ -808,14 +837,16 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     return False
 
 
-def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False, tasks_dir=None, grader_cmd=None, legacy_unhashed="auto"):
+def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False, tasks_dir=None, grader_cmd=None,
+                   legacy_unhashed="auto", use_host=False, experiment=None, image=None):
     tdir = tasks_dir or TASKS
     cmd = [sys.executable, os.path.join(HERE, "grade_runs.py"), "--runs", out_dir, "--tasks", tdir, "--config", CONFIG,
            "--legacy-unhashed", legacy_unhashed]
     if grader_cmd:
         cmd += ["--grader-cmd", grader_cmd if isinstance(grader_cmd, str) else json.dumps(grader_cmd, ensure_ascii=False)]
     cmd += (["--regrade"] if regrade else []) + (["--docker"] if use_docker else [])
-    cmd += (["--prefix"] + list(prefix) if prefix else [])
+    cmd += (["--host"] if use_host else []) + (["--experiment", experiment] if experiment else [])
+    cmd += (["--image", image] if image else []) + (["--prefix"] + list(prefix) if prefix else [])
     return subprocess.call(cmd)
 
 
@@ -831,7 +862,8 @@ def cmd_grade(a):
         p = os.path.join(ROOT, d)
         if os.path.isdir(p):
             rc |= grade_runs_dir(p, a.regrade, a.prefix, use_docker=getattr(a, "docker", False),
-                                 tasks_dir=tdir, grader_cmd=gcmd, legacy_unhashed=legacy)
+                                 tasks_dir=tdir, grader_cmd=gcmd, legacy_unhashed=legacy,
+                                 use_host=getattr(a, "host", False), experiment=getattr(a, "experiment", None))
     return rc
 
 
@@ -843,7 +875,7 @@ def split_reps(reps, k):
 TOOL_NAME_RX = re.compile(r'"(?:name|toolName|tool_name|tool)"\s*:\s*"([A-Za-z_][A-Za-z0-9_]{1,40})"')
 
 
-def tool_surface(out_dir):
+def tool_surface(out_dir, run_ids):
     """v1.9.1：从会话记录里数每个臂**实际调到的工具名**。
     金丝雀只能证明配置树长得对；跑起来看到什么工具，才能证明这一臂真的是“原生 / ops_* / run_code”。
     （插件升级后最容易出的问题就是：配置检查全绿，实际工具面已经换了或没了。）"""
@@ -856,7 +888,10 @@ def tool_surface(out_dir):
             m = json.loads(l)
         except Exception:
             continue
-        arm = m.get("arm"); d = os.path.join(out_dir, "_logs", m.get("rid", ""))
+        rid = m.get("rid")
+        if rid not in run_ids:
+            continue
+        arm = m.get("arm"); d = os.path.join(out_dir, "_logs", rid)
         c = surf.setdefault(arm, {})
         for p in glob.glob(os.path.join(d, "**", "*"), recursive=True):
             try:
@@ -886,19 +921,26 @@ def cmd_smoke(a):
     plan = [(arm, [0]) for arm in active_arms(cfg, a.arms)]
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
+    cfg = run_bench.prepare_experiment(cfg)
+    experiment_id = cfg["_experiment"]["id"]
     ok = run_slots(cfg, plan, "all", out, only=ids, tasks_dir=tdir)
     grade_bad = 0
     if not ok:
         grade_bad += 1
-    if run_bench.grading_mode(cfg) == "manual":  # 冒烟要验证评分也通，manual 模式下这里也顺手评掉
-        if grade_runs_dir(out, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd")) != 0:
+    if ok and run_bench.grading_mode(cfg) == "manual":
+        if cfg.get("isolation") == "docker":
+            print(f"Docker 冒烟作答通过。请按所选判分方式完成 runs_smoke 的评分。")
+            return 0
+        if grade_runs_dir(out, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"), experiment=experiment_id) != 0:
             grade_bad += 1
     import analyze
     price = analyze.load_price(CONFIG)  # v1.7.5：跟随 currency/价表，不再写死 usd 键
-    res = analyze.load(out, price); bad = grade_bad
+    scope = analyze.report_scope(CONFIG, tasks_dir=tdir, only=ids)
+    res = analyze.load(out, price, scope=scope, experiment=experiment_id); bad = grade_bad
     active = active_arms(cfg, a.arms)
-    request_arms = {row.get("tag") or row.get("rid"): arm for arm in active
-                    for (tid, rep), row in res.get(arm, {}).items() if tid in ids and rep == 0}
+    smoke_rows = {arm: {tid: row for (tid, rep), row in res.get(arm, {}).items() if rep == 0} for arm in active}
+    request_arms = {row.get("tag") or row.get("rid"): arm
+                    for arm, results in smoke_rows.items() for row in results.values()}
     observed_models = {arm: set() for arm in active}
     for p in glob.glob(os.path.join(out, "usage_*.jsonl")):
         for l in open(p, encoding="utf-8"):
@@ -907,10 +949,16 @@ def cmd_smoke(a):
             if arm is not None and 200 <= (u.get("status") or 200) < 300:
                 observed_models[arm].add(u.get("resp_model"))
     print("\n== 冒烟结果")
-    for arm in active_arms(cfg, a.arms):
-        for (tid, rep), r in sorted(res.get(arm, {}).items()):
-            u = r.get("usage", {}); tok = u.get("hit", 0) + u.get("miss", 0) + u.get("out", 0)
-            good = r["status"] == "ok" and tok > 0 and not r.get("leak_suspect")  # v1.7.6：先算全再记账
+    for arm, results in smoke_rows.items():
+        for tid in ids:
+            r = results.get(tid)
+            if r is None:
+                bad += 1
+                print(f" {BAD} {arm:6s} {tid:32s} 缺少当前实验的判分记录")
+                continue
+            u = r.get("usage", {})
+            tok = analyze.token_total(u)
+            good = r["status"] == "ok" and tok > 0 and not r["usage_missing"]
             bad += not good
             print(f" {OK if good else BAD} {arm:6s} {tid:32s} 判分{'对' if r['pass'] else '错'}  状态 {r['status']}  "
                   f"代理记到 {u.get('requests', 0):.0f} 次请求 / {tok/1e3:.1f}k token  事件自报 {r.get('events', {}).get('ev_total', 0)/1e3:.1f}k")
@@ -919,7 +967,7 @@ def cmd_smoke(a):
         print(f" {arm} 服务端模型：{sorted(m or '（未返回）' for m in observed)}；期望 {want_model}")
         if want_model and observed != {want_model}:
             bad += 1
-    surf = tool_surface(out)
+    surf = tool_surface(out, {r["rid"] for rs in smoke_rows.values() for r in rs.values() if r.get("rid")})
     print("\n== 工具面实测（会话里真正调到的工具；这是各臂“处理”是否真的生效的直接证据）")
     for arm in active_arms(cfg, a.arms):
         names = surf.get(arm, {})
@@ -939,16 +987,10 @@ def cmd_smoke(a):
             got = hit(pat)
             print(f" {'✔' if not got else '✘'} {arm}: 不应出现工具「{pat}」（实际 " + (", ".join(got) or "无") + "）")
             bad += bool(got)
-    if analyze.BLOCKED:   # v1.7.6：BLOCKED 里既有“泄漏拦下”，也有“跑崩/没判分”，必须分开报
-        bad += sum(analyze.BLOCKED.values())
-        leak = crash = 0
-        for pp in glob.glob(os.path.join(out, "results_*.jsonl")):
-            for l in open(pp, encoding="utf-8"):
-                r = json.loads(l)
-                if r.get("status") in ("leak_blocked", "dry"):
-                    leak += 1
-                elif r.get("graded") is False:
-                    crash += 1
+    if analyze.EXCLUDED:
+        omitted = [r for r in analyze.EXCLUDED if r.get("arm") in smoke_rows and r.get("rep") == 0]
+        leak = sum(r.get("status") in ("leak_blocked", "dry") for r in omitted)
+        crash = sum(r.get("graded") is False and r.get("status") not in ("leak_blocked", "dry") for r in omitted)
         if leak:
             print(f" {BAD} 启动前泄漏自检拦下 {leak} 次运行（原因见 runs_smoke/_logs/<ID>/preflight_leaks.json）")
         if crash:
@@ -1039,11 +1081,12 @@ def cmd_calibrate(a):
         return 2
     rc = subprocess.call([sys.executable, os.path.join(HERE, "calibrate.py"), "--tasks", TASKS, "--runs", os.path.join(ROOT, "runs_pre"),
                           "--arm", base, "--repeats", str(cfg.get("pre_repeats", 2)), "--out", os.path.join(ROOT, "manifest", "final_ids.json")]
-                         + (["--dry"] if a.dry else ["--apply"]))
+                         + (["--dry"] if a.dry else ["--apply"])
+                         + (["--experiment", a.experiment] if getattr(a, "experiment", None) else []))
     if rc == 0 and not a.dry:
         cmd_manifest(a)
         rc2 = subprocess.call([sys.executable, os.path.join(HERE, "sample_size.py"),
-                               "--pre", pattern])
+                               "--calibration", os.path.join(ROOT, "manifest", "final_ids.json")])
         if rc2 != 0:  # 功效估计失败不能吞掉：它决定「这一批数据够不够用来下结论」
             print(f" {WARN} 功效估计（sample_size.py）返回 {rc2}：这不影响已校准的题单，但别忽视")
     return rc
@@ -1107,7 +1150,9 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
                 if slot_only is None or t["task_id"] in slot_only:
                     want_keys.add((arm, t["task_id"], rep))
     exp = collections.Counter(arm for arm, _, _ in want_keys)
-    recs = latest_records(out_dir, set(exp), predicate=lambda r: r.get("model") == cfg.get("model") and _rec_matches_suite(r, want_sha, want_src, is_ext))
+    experiment_id = (cfg.get("_experiment") or {}).get("id", "legacy")
+    recs = latest_records(out_dir, set(exp), predicate=lambda r:
+                          provenance.experiment_id(r) == experiment_id and _rec_matches_suite(r, want_sha, want_src, is_ext))
     have = collections.Counter(); bad = collections.Counter(); miss = collections.Counter(); other = collections.Counter()
     for k in want_keys:
         arm = k[0]
@@ -1180,21 +1225,29 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     return ok
 
 
-def paired_task_count(cfg, out_dir, suite=None, baseline=None):
+def paired_coverage(cfg, out_dir, suite=None, baseline=None, tasks_dir=None, experiment=None,
+                    batch=None, platform=None):
     import analyze
     import snapshot
-    analyze.load(out_dir, analyze.PRICE_DEFAULT)
-    by_arm = dict(analyze.VERSIONED)
+
+    scope = analyze.report_scope(CONFIG, tasks_dir, suite, batch, platform)
     base = cfg.get("base_arm") or "std"
+    analyze.load(out_dir, analyze.PRICE_DEFAULT, scope=scope, experiment=experiment, baseline_arm=base if baseline else None)
+    by_arm = dict(analyze.VERSIONED)
     if baseline:
         _, records = snapshot.load_snapshot_versioned(baseline, expected_arm=base)
+        records = analyze.scope_records(records, scope)
+        analyze.check_baseline_environment(by_arm, records)
         by_arm[base] = records
-    selected = suites.load_suite(suite)["task_set"] if suite else None
-    arms = set(cfg["stages"]["stage1"].get("arms") or []) | {base}
-    samples = [{(tid, sha) for (tid, sha, _), row in by_arm.get(arm, {}).items()
-                if row.get("status") == "ok" and (selected is None or tid in selected)}
-               for arm in arms]
-    return len(set.intersection(*samples)) if len(samples) >= 2 else 0
+    names = cfg["stages"]["stage1"].get("arms")
+    arms = set(active_arms(cfg, names) if "arms" in cfg else (names or ())) | {base}
+    ok = [{k: r for k, r in by_arm.get(arm, {}).items() if r.get("status") == "ok"} for arm in arms]
+    common = analyze.compatible_items(*ok) if len(ok) >= 2 else set()
+    return len(common), len(set(analyze.paired_clusters(common, *ok).values()))
+
+
+def paired_task_count(cfg, out_dir, suite=None, baseline=None):
+    return paired_coverage(cfg, out_dir, suite, baseline)[0]
 
 
 def cmd_retry(a):
@@ -1292,35 +1345,50 @@ def cmd_stage(a, which):
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
     out_dir = os.path.join(ROOT, "runs")
+    cfg = run_bench.prepare_experiment(cfg)
     ok = run_slots(cfg, plan, split, out_dir, only=only, tasks_dir=tdir)
     return 0 if (ok and stage_summary(cfg, plan, out_dir, only=only, split=split, tasks_dir=tdir)) else 1
 
 
 def cmd_interim(a):
     cfg = cfg_load(); out_dir = os.path.join(ROOT, "runs")
-    n = paired_task_count(cfg, out_dir, getattr(a, "suite", None), getattr(a, "baseline", None))   # v1.9.2：数据不足时说清楚，别对着 4 道配对题算 99% 区间
+    import analyze
+
+    tdir = tasks_dir_of(cfg, a)
+    ext = tdir if is_external_dir(tdir) else None
+    n, clusters = paired_coverage(cfg, out_dir, a.suite, a.baseline, ext, getattr(a, "experiment", None),
+                                  getattr(a, "batch", None), getattr(a, "platform", None))
     # 演练（bench/mock/rehearse.py）只有十道题，用 DSHB_MIN_PAIRS 放宽；正式跑不要设这个变量
     need = int(os.environ.get("DSHB_MIN_PAIRS") or (10 if getattr(a, "suite", None) in ("quick", "plugin-stress") else 30))
     if n < need:
         print(f" {BAD} 只有 {n} 道题在各臂上都有有效结果（至少要 {need} 道才值得看区间）。")
         print("    先补齐 stage1：重跑 python bench/bench.py stage1（只补缺的），或用 python bench/bench.py retry 清掉坏记录再跑。")
         return 2
-    print(f"配对任务 {n} 道")
+    if clusters < analyze.MIN_CLUSTERS:
+        print(f" {BAD} 只有 {clusters} 个独立题簇，期中分析至少需要 {analyze.MIN_CLUSTERS} 个。")
+        return 2
+    print(f"配对任务 {n} 道，独立题簇 {clusters} 个")
     base_arm = cfg.get("base_arm") or "std"
-    extra = (["--config", CONFIG]
-             + (["--suite", a.suite] if getattr(a, "suite", None) else [])
-             + (["--baseline", a.baseline] if getattr(a, "baseline", None) else []))
+    extra = report_flags(cfg, a)
     return subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", out_dir, "--base", base_arm,
                             "--margin", str(cfg.get("margin", 5)), "--conf", "0.99", "--out", os.path.join(ROOT, "interim.md")] + extra)
 
 
+def report_flags(cfg, args):
+    flags = ["--config", CONFIG]
+    tdir = tasks_dir_of(cfg, args)
+    if is_external_dir(tdir):
+        flags += ["--suite-dir", tdir]
+    for name in ("suite", "batch", "platform", "baseline", "experiment"):
+        value = getattr(args, name, None)
+        if value:
+            flags += ["--" + name, value]
+    return flags
+
+
 def cmd_report(a):
     cfg = cfg_load(); m = str(cfg.get("margin", 5)); base_arm = cfg.get("base_arm") or "std"
-    filt = (["--config", CONFIG]
-            + (["--platform", a.platform] if getattr(a, "platform", None) else [])
-            + (["--batch", a.batch] if getattr(a, "batch", None) else [])
-            + (["--suite", a.suite] if getattr(a, "suite", None) else [])
-            + (["--baseline", a.baseline] if getattr(a, "baseline", None) else []))
+    filt = report_flags(cfg, a)
     dis_path = os.path.join(ROOT, "disagreements.md")
     runs_dir = os.path.join(ROOT, "runs")
     os.makedirs(runs_dir, exist_ok=True)
@@ -1384,10 +1452,7 @@ def cmd_snapshot(a):
     arm = a.arm or cfg.get("base_arm") or "std"
     out = a.out or os.path.join(ROOT, "baselines", f"{arm}.json")
     return subprocess.call([sys.executable, os.path.join(HERE, "snapshot.py"),
-                            "--runs", os.path.join(ROOT, a.runs), "--arm", arm, "--out", out, "--config", CONFIG]
-                           + (["--suite", a.suite] if a.suite else [])
-                           + (["--platform", a.platform] if a.platform else [])
-                           + (["--batch", a.batch] if a.batch else []))
+                            "--runs", os.path.join(ROOT, a.runs), "--arm", arm, "--out", out] + report_flags(cfg, a))
 
 
 def cmd_status(a):
@@ -1464,7 +1529,7 @@ def main():
     for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
                  "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot"):
         sp = sub.add_parser(name)
-        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate"):
+        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot"):
             sp.add_argument("--suite-dir", dest="sub_suite_dir", default=None, help="挂载外部题目套件目录")
         if name in ("pre", "smoke", "stage1", "stage2"):
             sp.add_argument("--no-gate", action="store_true", help="跳过上游健康闸门（只用于离线调试）")
@@ -1488,7 +1553,10 @@ def main():
             sp.add_argument("--runs", default=None, help="只评某个目录：runs_smoke / runs_pre / runs；默认三个都评")
             sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（仅限当前套件范围，旧结果自动备份）")
             sp.add_argument("--prefix", nargs="+", help="只评这些题号前缀")
-            sp.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分")
+            modes = sp.add_mutually_exclusive_group()
+            modes.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分")
+            modes.add_argument("--host", action="store_true", help="显式选择宿主机判分")
+            sp.add_argument("--experiment", help="只评指定的实验标识")
             sp.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（覆盖 config.external_grader_cmd）")
             sp.add_argument("--legacy-unhashed", choices=["auto", "include", "skip"], default="auto",
                             help="缺少 task_sha 的旧记录处理策略：auto / include / skip")
@@ -1498,7 +1566,8 @@ def main():
             sp.add_argument("--batch", default=None, help="只作废某一批的题，例如 long-lb2- --batch base 只作废原批长文题")
         if name in ("interim", "report"):
             sp.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂")
-        if name in ("report", "snapshot"):
+        if name in ("interim", "report", "snapshot"):
+            sp.add_argument("--experiment", help="只读取指定实验，旧记录可用 legacy")
             sp.add_argument("--platform", default=None, help="只统计某个平台：windows / wsl / linux")
             sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2 / plugin_v1")
         if name == "snapshot":
@@ -1506,6 +1575,7 @@ def main():
             sp.add_argument("--arm", default=None, help="要冻结的基准臂（默认 config.base_arm 或 std）")
             sp.add_argument("--out", default=None, help="输出快照路径（默认 baselines/<arm>.json）")
         if name == "calibrate":
+            sp.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
             sp.add_argument("--dry", action="store_true", help="只看结果，不改题单")
     a = ap.parse_args()
     if a.config:

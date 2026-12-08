@@ -16,7 +16,7 @@
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
 import argparse, glob, json, os, random, re, shutil, signal, subprocess, sys, time, traceback, urllib.request
-import events, external_suite, grade, isolation, leakcheck, prompting
+import events, external_suite, grade, isolation, leakcheck, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -192,13 +192,53 @@ def grading_mode(cfg):
     return m if m in ("after", "manual", "inline") else "after"
 
 
+def prepare_experiment(cfg):
+    """探测本次实际启动器版本，并冻结多槽共用的实验标识。"""
+    if cfg.get("_experiment"):
+        return cfg
+    prepared = dict(cfg)
+    docker = cfg.get("isolation", "env") == "docker"
+    env = None
+    if docker:
+        image = isolation.docker("image", "inspect", "--format", "{{.Id}}", isolation.IMAGE, check=True).stdout.strip()
+        launcher_id = image
+        prepared["_docker_image"] = image
+        command = ["docker", "run", "--rm", "--network", "none", image, "dsh"]
+    else:
+        command = resolve_dsh(cfg)
+        runtime = shutil.which(command[0]) or command[0]
+        launcher_id = provenance.digest([
+            provenance.file_digest(arg) if os.path.isfile(arg) else str(arg) for arg in [runtime, *command[1:]]
+        ])
+        env = isolation.clean_env(cfg, isolation.dsh_home(cfg), leakcheck.RX)
+    try:
+        result = subprocess.run(command + ["--version"], env=env, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=20)
+        version = (result.stdout or result.stderr).strip()[:240] if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    prepared["_experiment"] = provenance.experiment(cfg, version or None, launcher_id)
+    return prepared
+
+
+def stage_workspace(task, tdir, wdir, docker):
+    external_suite.stage_workspace(task, tdir, wdir)
+    if task["grader"] == "polyglot_javascript" and not docker:
+        cache, _ = grade.js_cache(os.path.join(tdir, "workspace", "package.json"))
+        isolation.link_node_modules(wdir, os.path.join(cache, "node_modules"))
+
+
 def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=None, dry_run=False, log=print, stop=None):
     """一个“槽”= 一个臂 + 一组重复号 + 一个记账代理端口，题目串行跑。返回本槽跑了几次。"""
+    cfg = prepare_experiment(cfg)
+    experiment = cfg["_experiment"]
     os.makedirs(out_dir, exist_ok=True)
     mode = cfg.get("isolation", "env"); docker = mode == "docker"
     # v1.9：测试与评分隔离。grading = after（默认，整段跑完再统一评分）/ manual（只跑不评，之后手动 grade，可换机器评）/ inline（旧行为，跑完一题马上评）。
     # 非 inline 时，本阶段只写“作答记录” attempts_*.jsonl，不解答案、不调判分器；评分由 grade_runs.py 单独完成，写 results_*.jsonl。
     deferred = grading_mode(cfg) != "inline"
+    if docker and not deferred:
+        raise SystemExit("Docker 作答需设置 grading=after 或 grading=manual")
     res_path = os.path.join(out_dir, f"{'attempts' if deferred else 'results'}_{arm_name}_r{reps[0]}_p{proxy_port}.jsonl")  # 每个槽一个文件，避免并发写同一文件
     map_path = os.path.join(out_dir, "_map.jsonl")
     tasks = load_tasks(tasks_dir, split, grader_cmd=cfg.get("external_grader_cmd"))
@@ -209,6 +249,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     want_src = {t["task_id"]: t.get("source") for t in tasks}
     done = set()
     mismatch_warned = set()
+    skipped_experiment = 0
     for p in glob.glob(os.path.join(out_dir, f"results_{arm_name}_r*.jsonl")) + glob.glob(os.path.join(out_dir, f"attempts_{arm_name}_r*.jsonl")):
         for l in open(p, encoding="utf-8"):
             try:
@@ -217,7 +258,10 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 continue
             if r.get("graded", True) is False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上（v1.5）
                 continue
-            if r.get("model") != cfg.get("model"):
+            if provenance.experiment_id(r) != experiment["id"]:
+                skipped_experiment += 1
+                continue
+            if not deferred and "grader_error" in (r.get("detail") or {}):
                 continue
             rtid = r.get("task_id")
             if rtid not in want_sha:
@@ -235,6 +279,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     log(f"  ! 续跑核对：{rtid} 存在无指纹的旧记录（跨外部套件/不同题源），将按当前题目重跑")
                 continue
             done.add((rtid, r["rep"]))
+    if skipped_experiment:
+        log(f"  ! 续跑仅复用实验 {experiment['id']} 的记录，略过其它实验或归属未知的 {skipped_experiment} 条记录")
     prof = isolation.profile_of(cfg, arm_name); home = isolation.dsh_home(cfg, docker)
     env = isolation.clean_env(cfg, home, leakcheck.RX); dsh = None if docker else resolve_dsh(cfg)
     wroot, sroot = isolation.work_root(cfg), isolation.state_root(cfg); LEAK = leak_patterns(); n = 0
@@ -259,25 +305,21 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 # 一句 `ls ..` 就能看到别的臂/别的遍已经写好的 ANSWER.txt / output.xlsx（P0-1）。
                 wdir = os.path.join(wroot, rid, "work")
                 sdir, ldir = os.path.join(sroot, rid), os.path.join(out_dir, "_logs", rid)
-                external_suite.stage_workspace(t, tdir, wdir); os.makedirs(ldir, exist_ok=True)
+                stage_workspace(t, tdir, wdir, docker); os.makedirs(ldir, exist_ok=True)
                 with open(map_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"rid": rid, "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid],
-                                        "rep": rep, "ts": time.time()}, ensure_ascii=False) + "\n")
+                                        "rep": rep, "experiment_id": experiment["id"], "ts": time.time()}, ensure_ascii=False) + "\n")
                 if docker:
                     base_url, sess, store = isolation.base_url(cfg, proxy_port, True), isolation.C_STATE + "/s", isolation.C_STATE + "/t"
                 else:
                     base_url, sess, store = isolation.base_url(cfg, proxy_port, False), os.path.join(sdir, "s"), os.path.join(sdir, "t")
                 patches = isolation.materialize_patches(cfg, arm_name, sdir, base_url, sess, store)
                 prompt = prompting.render(t)
-                if t["grader"] == "polyglot_javascript":
-                    if docker:
-                        if os.name != "nt":
-                            os.symlink("/opt/nodekit/node_modules", os.path.join(wdir, "node_modules"))
-                    else:
-                        cache, _ = grade.js_cache(os.path.join(tdir, "workspace", "package.json"))
-                        isolation.link_node_modules(wdir, os.path.join(cache, "node_modules"))
-                cmd = isolation.docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt) if docker else \
-                    dsh + ["--profile", prof] + sum((["--patch", p] for p in patches), []) + ["--json", prompt]
+                if docker:
+                    cmd = isolation.docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt,
+                                               javascript=t["grader"] == "polyglot_javascript")
+                else:
+                    cmd = dsh + ["--profile", prof] + sum((["--patch", p] for p in patches), []) + ["--json", prompt]
                 # 臂自己的覆盖层（例如 v3 规则原文）是对照臂的“处理”本身，按插件原样交给模型，不参与拦截；公共层和本次运行层要查
                 n_common = len(cfg.get("common_patches", []))
                 leaks = leakcheck.filter_allowed(tid, preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg)), leakcheck.load_allow(tasks_dir))
@@ -295,6 +337,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
                     while True:
                         gate_wait()  # 熔断期间在这里排队，不白白烧运行
+                        if stop is not None and stop.is_set():
+                            status = "interrupted"
+                            break
                         if docker:
                             isolation.register_container(rid)
                         try:
@@ -318,8 +363,12 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         prov_code = prov_code_of(ptext)
                         log(f"  ! [{arm_name} r{rep}] {tid:40s} 供应商不可用（{prov_code or '?'}），{wait_s:.0f}s 后第 {retried}/{max_retry} 次重试")
                         t_sleep(wait_s, stop)
-                        shutil.rmtree(wdir, ignore_errors=True)
-                        external_suite.stage_workspace(t, tdir, wdir)
+                        if stop is not None and stop.is_set():
+                            status = "interrupted"
+                            break
+                        isolation.unlink_node_modules(wdir)
+                        shutil.rmtree(wdir)
+                        stage_workspace(t, tdir, wdir, docker)
                         for _p in (ev_path, err_path):
                             try: open(_p, "w").close()
                             except OSError: pass
@@ -331,7 +380,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 if deferred:  # v1.9：这里不评分；答案在整个作答阶段都不会被解出来
                     g = {"pass": None, "frac": None, "detail": {"pending": True} if graded else {"skipped": status}}
                 else:
-                    g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd")) if graded else {"pass": False, "frac": 0.0, "detail": {"skipped": status}}
+                    g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd"),
+                                    grader_version=cfg.get("external_grader_version")) if graded else {
+                                        "pass": False, "frac": 0.0, "detail": {"skipped": status}}
                 for sub_ in ("s", "t"):  # 会话记录先移到 runner 侧日志，再统一做事件级工具/裁切/压缩归因
                     if os.path.isdir(os.path.join(sdir, sub_)):
                         shutil.move(os.path.join(sdir, sub_), os.path.join(ldir, "session" if sub_ == "s" else "storage"))
@@ -359,9 +410,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             text += open(pth, encoding="utf-8", errors="replace").read()[-2_000_000:]
                     except OSError:
                         pass
-                rec = {"model": cfg.get("model"), "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid], "rep": rep, "rid": rid, "dimension": t["dimension"], "source": t["source"],
+                rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid], "rep": rep, "rid": rid, "dimension": t["dimension"], "source": t["source"],
                        "stratum": t.get("stratum"), "role": t.get("role"), "status": status, "wall_s": round(wall, 1),
-                       "graded": graded, "pass": g["pass"], "frac": g["frac"], "detail": g["detail"], "tag": rid, "ts": t0, "isolation": mode, "host": isolation.host_platform(cfg),
+                       "graded": graded, "pass": g["pass"], "frac": g["frac"], "detail": g["detail"], "grading_id": g.get("grading_id"), "tag": rid, "ts": t0, "isolation": mode, "host": isolation.host_platform(cfg),
                        "events": ev, "leak_suspect": bool(LEAK.search(text) or sib.search(text)),
                        "retried": retried, "provider_status": prov_code, "provider_msg": prov_msg}
                 with open(res_path, "a", encoding="utf-8") as f:
@@ -393,7 +444,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 except Exception:
                     pass
                 rid = rid or isolation.new_id()
-                rec = {"model": cfg.get("model"), "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),
+                rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),
                        "source": t.get("source"), "stratum": t.get("stratum"), "role": t.get("role"),
                        "status": "crash", "wall_s": 0.0, "graded": False, "pass": False, "frac": 0.0,
                        "detail": {"error": repr(ex)[:300], "traceback": traceback.format_exc()[-1500:]},

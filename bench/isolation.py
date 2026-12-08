@@ -215,15 +215,24 @@ def _yval(s):
     return s
 
 
+def patch_texts(paths):
+    for path in paths:
+        src = path if os.path.isabs(path) else os.path.join(ROOT, path)
+        with open(src, encoding="utf-8") as f:
+            yield _strip_comments(f.read())
+
+
 def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
     """把覆盖层复制成中性文件名（去掉注释），再加一层“本次运行”覆盖层：模型请求指向记账代理、会话与存储写到本次专属目录。"""
     cdir = os.path.join(sdir, "c"); os.makedirs(cdir, exist_ok=True)
-    srcs = [p if os.path.isabs(p) else os.path.join(ROOT, p) for p in cfg.get("common_patches", []) + cfg["arms"][arm].get("patches", [])]
+    paths = cfg.get("common_patches", []) + cfg["arms"][arm].get("patches", [])
     out = []
-    for i, p in enumerate(srcs, 1):
-        dst = os.path.join(cdir, f"{i}.yml"); open(dst, "w", encoding="utf-8").write(_strip_comments(open(p, encoding="utf-8").read()))
+    for i, text in enumerate(patch_texts(paths), 1):
+        dst = os.path.join(cdir, f"{i}.yml")
+        with open(dst, "w", encoding="utf-8") as f:
+            f.write(text)
         out.append(dst)
-    run = os.path.join(cdir, f"{len(srcs) + 1}.yml")
+    run = os.path.join(cdir, f"{len(paths) + 1}.yml")
     spec = provider_spec(cfg)
     model = cfg.get("model") or spec["default_model"]
     if spec["dsh_adapter"] == "llm-pi-ai":  # v1.3：统一支持 wb / openai / anthropic 通用 provider
@@ -373,16 +382,23 @@ def docker_setup_profile(cfg, prof, plugins):
                   "-v", f"{home}:{C_HOME}", IMAGE, "sh", "-c", cmd, timeout=1800)
 
 
-def docker_start_proxy(port, log_dir, log_name, upstream, inject_usage=False, extra_headers=None):
+def docker_start_proxy(port, log_dir, log_name, upstream, inject_usage=False, extra_headers=None, image=None):
     """记账代理容器：同时接入默认网络（出外网）和 internal 网络（给 DSH 容器用，别名 px<端口>）；端口发布到本机，runner 用它打标签。"""
-    name = f"wk-px-{port}"
-    docker("rm", "-f", name)
+    name = f"wk-px-{port}-{new_id()}"
     hdr_args = ["--headers-json", json.dumps(extra_headers, ensure_ascii=False)] if extra_headers else []
-    docker("run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8080", "-v", f"{HERE}:/app:ro", "-v", f"{log_dir}:/logs",
-           "--entrypoint", "python3", IMAGE, "/app/usage_proxy.py", "--port", "8080", "--bind", "0.0.0.0",
-           "--log", f"/logs/{log_name}", "--upstream", upstream,
-           *(["--inject-usage"] if inject_usage else []), *hdr_args, check=True)
-    docker("network", "connect", "--alias", f"px{port}", NET, name, check=True)
+    try:
+        docker("run", "-d", "--name", name, *docker_user(), "-p", f"127.0.0.1:{port}:8080",
+               "-v", f"{HERE}:/app:ro", "-v", f"{log_dir}:/logs",
+               "--entrypoint", "python3", image or IMAGE, "/app/usage_proxy.py", "--port", "8080", "--bind", "0.0.0.0",
+               "--log", f"/logs/{log_name}", "--upstream", upstream,
+               *(["--inject-usage"] if inject_usage else []), *hdr_args, check=True)
+        docker("network", "connect", "--alias", f"px{port}", NET, name, check=True)
+    except BaseException:
+        try:
+            docker_stop_proxy(name)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
     return name
 
 
@@ -390,7 +406,7 @@ def docker_stop_proxy(name):
     docker("rm", "-f", name)
 
 
-def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt):
+def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt, javascript=False):
     """把本机路径换成容器内路径，拼出 docker run 命令。容器内只有：/srv/work（本题）、/srv/h（profile）、/srv/x（本次会话与覆盖层）。"""
     cpatches = [C_STATE + "/c/" + os.path.basename(p) for p in patches]
     active_key = provider_spec(cfg)["api_key_env"]
@@ -417,7 +433,10 @@ def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt):
     cmd = ["docker", "run", "--rm", "--name", f"wk-{rid}", "--network", NET, *docker_user(),
            "--tmpfs", "/tmp", "-e", "HOME=/tmp/u", "-e", f"DSH_HOME={C_HOME}", *envs,
            "-v", f"{wdir}:{C_WORK}", "-v", f"{dsh_home(cfg, docker=True)}:{C_HOME}", "-v", f"{sdir}:{C_STATE}",
-           "-w", C_WORK, IMAGE, "dsh", "--profile", prof]
+           "-w", C_WORK, cfg.get("_docker_image", IMAGE)]
+    if javascript:
+        cmd += ["sh", "-c", 'if [ ! -e node_modules ]; then ln -s /opt/nodekit/node_modules node_modules || exit; fi; exec "$@"', "sh"]
+    cmd += ["dsh", "--profile", prof]
     for p in cpatches:
         cmd += ["--patch", p]
     return cmd + ["--json", prompt]

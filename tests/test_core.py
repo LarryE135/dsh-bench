@@ -710,6 +710,9 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             json.dump({"task_id": "O01", "outputs": {"a.csv": {"headers": ["id"]}}},
                       open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
             att = {"arm": "std", "task_id": "O01", "rep": 0, "rid": "rid1", "graded": True, "status": "ok"}
+            sha = grade_runs.external_suite.task_fingerprint(grade_runs.external_suite.load_task_dir(tdir))
+            with open(os.path.join(runs_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(dict(att, task_sha=sha)) + "\n")
 
             with mock.patch.object(grade, "grade") as m_host, \
                  mock.patch.object(grade_runs, "_grade_in_docker") as m_docker:
@@ -789,15 +792,17 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
                 "seed": 1, "isolation": "env", "grading": "manual", "stagger_arms": False,
                 "work_root": os.path.join(td, "w"), "state_root": os.path.join(td, "st"),
                 "dsh_home": os.path.join(td, "h"), "common_patches": [],
+                "_experiment": {"id": "current", "model": "test-model"},
                 "arms": {"std": {"profile": "p1", "patches": []}},
             }
             t1 = external_suite.load_task_dir(tdir)
             sha1 = external_suite.task_fingerprint(t1, tdir)
             os.makedirs(runs_dir)
-            # Pre-seed an attempt with sha1 (as if v1 already completed)
+            # Pre-seed an attempt with sha1 from the current experiment.
             open(os.path.join(runs_dir, "attempts_std_r0_p8701.jsonl"), "w", encoding="utf-8").write(
                 json.dumps({"arm": "std", "task_id": "O01", "task_sha": sha1, "rep": 0, "rid": "r1",
-                            "graded": True, "status": "ok", "ts": 1.0}) + "\n"
+                            "graded": True, "status": "ok", "ts": 1.0,
+                            "experiment": cfg["_experiment"]}) + "\n"
             )
             with mock.patch.object(run_bench, "resolve_dsh", return_value=["echo"]), \
                  mock.patch.object(run_bench, "tag"):
@@ -885,9 +890,9 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             os.makedirs(out_dir)
             open(os.path.join(out_dir, "attempts_std_r0_p8701.jsonl"), "w", encoding="utf-8").write(
                 json.dumps({"arm": "std", "task_id": "T1", "task_sha": sha, "rep": 0, "rid": "r1",
-                            "graded": True, "status": "ok", "ts": 10.0}) + "\n"
+                            "graded": True, "status": "ok", "ts": 10.0, "experiment": {"id": "current"}}) + "\n"
             )
-            cfg = {"isolation": "env", "grading": "after", "slot_shards": 1,
+            cfg = {"isolation": "env", "grading": "after", "slot_shards": 1, "_experiment": {"id": "current"},
                    "arms": {"std": {"proxy_port": 8791}}}
 
             class DummyGate:
@@ -898,13 +903,15 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             class DummySrv:
                 dropped = 0
                 def shutdown(self): pass
+                def server_close(self): pass
 
             with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
                  mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
                  mock.patch.object(bench_mod, "port_free", return_value=True), \
                  mock.patch.object(run_bench, "run_slot", return_value=0), \
-                 mock.patch.object(bench_mod, "grade_runs_dir", return_value=1):
+                 mock.patch.object(bench_mod, "grade_runs_dir", return_value=1) as grader:
                 self.assertFalse(bench_mod.run_slots(cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+                grader.assert_called_once()
 
             # Even if grade_runs_dir returns 0 without producing results_*.jsonl, verification must fail!
             with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
@@ -913,6 +920,19 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
                  mock.patch.object(run_bench, "run_slot", return_value=0), \
                  mock.patch.object(bench_mod, "grade_runs_dir", return_value=0):
                 self.assertFalse(bench_mod.run_slots(cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+
+            with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
+                 mock.patch.object(bench_mod.isolation, "docker_start_proxy", return_value="proxy"), \
+                 mock.patch.object(bench_mod.isolation, "docker_stop_proxy") as stop_proxy, \
+                 mock.patch.object(bench_mod, "port_free", return_value=True), \
+                 mock.patch.object(bench_mod.time, "sleep"), \
+                 mock.patch.object(run_bench, "run_slot", return_value=0), \
+                 mock.patch.object(bench_mod, "grade_runs_dir", return_value=1) as grader:
+                docker_cfg = dict(cfg, isolation="docker", _docker_image="image")
+                self.assertFalse(bench_mod.run_slots(docker_cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+                self.assertTrue(grader.call_args.kwargs["use_docker"])
+                self.assertEqual(grader.call_args.kwargs["image"], "image")
+                stop_proxy.assert_called_once_with("proxy")
 
     def test_09_platform_filter_applied_before_dedupe_across_tools(self):
         import snapshot

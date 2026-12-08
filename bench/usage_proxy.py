@@ -12,10 +12,13 @@ runner 每跑一道题前会 POST /__tag 设置“当前题号”，日志里每
 只用标准库，Windows/macOS/Linux 都能跑。一个臂一个端口、一个代理进程，臂内题目串行，所以标签不会串。
 """
 import argparse, http.client, json, os, ssl, threading, time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 LOCK = threading.Lock()
+MAX_USAGE_BODY = 8_000_000
+USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")
 
 
 def extract_usage(obj, acc):
@@ -27,7 +30,7 @@ def extract_usage(obj, acc):
             acc["resp_model"] = obj["message"]["model"]  # 服务端实际使用的模型名，用来核对版本
         if isinstance(obj["message"].get("usage"), dict):
             extract_usage({"usage": obj["message"]["usage"]}, acc)
-    if isinstance(obj, dict) and isinstance(obj.get("model"), str) and "choices" in obj:
+    if isinstance(obj, dict) and isinstance(obj.get("model"), str) and ("choices" in obj or obj.get("type") == "message"):
         acc["resp_model"] = obj["model"]
     u = obj.get("usage") if isinstance(obj, dict) else None
     if isinstance(u, dict):
@@ -35,6 +38,11 @@ def extract_usage(obj, acc):
                   "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
             if isinstance(u.get(k), int):
                 acc[k] = u[k]  # 流式时最后一块才带完整 usage，取最后值
+        creation = u.get("cache_creation")
+        if isinstance(creation, dict):
+            for k in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"):
+                if type(creation.get(k)) is int and creation[k] >= 0:
+                    acc.setdefault("cache_creation", {})[k] = creation[k]
         st = u.get("server_tool_use") or {}
         if isinstance(st.get("web_search_requests"), int):
             acc["web_search_requests"] = st["web_search_requests"]  # 服务端联网搜索次数（可能按次计费）
@@ -50,6 +58,61 @@ def extract_usage(obj, acc):
             acc.setdefault("_tool_idx", set()).add(t.get("index", t.get("id")))
     if isinstance(obj, dict) and obj.get("type") == "content_block_start" and (obj.get("content_block") or {}).get("type") == "tool_use":
         acc.setdefault("_tool_idx", set()).add(obj.get("index"))
+
+
+def decoded_chunks(chunks, encoding):
+    """Decode for accounting only, with bounded output from each gzip step."""
+    if encoding in ("", "identity"):
+        yield from chunks
+        return
+    if encoding not in ("gzip", "x-gzip"):
+        raise ValueError("unsupported content encoding")
+    decoder = None
+    for chunk in chunks:
+        while chunk:
+            if decoder is None or decoder.eof:
+                decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            yield decoder.decompress(chunk, max_length=65536)
+            chunk = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
+    if decoder is None or not decoder.eof:
+        raise ValueError("incomplete gzip response")
+
+
+def response_usage(chunks, encoding):
+    """Inspect JSON and SSE while the original response is streamed to the client."""
+    def parse(data):
+        try:
+            extract_usage(json.loads(data), acc)
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            pass
+
+    acc = {}
+    full = bytearray()
+    tail = b""
+    chunks = iter(chunks)
+    try:
+        for chunk in decoded_chunks(chunks, encoding):
+            if len(full) <= MAX_USAGE_BODY:
+                full.extend(chunk[:MAX_USAGE_BODY + 1 - len(full)])
+            lines = (tail + chunk).split(b"\n")
+            tail = lines.pop()
+            if len(tail) > MAX_USAGE_BODY:
+                tail = b""
+            for line in lines:
+                line = line.lstrip()
+                if line.startswith(b"data:"):
+                    parse(line[5:])
+    except (ValueError, zlib.error) as exc:
+        # A decoding failure must not interrupt forwarding or look like zero usage.
+        for _ in chunks:
+            pass
+        return {"usage_decode_error": str(exc)}
+    tail = tail.lstrip()
+    if tail.startswith(b"data:"):
+        parse(tail[5:])
+    elif 0 < len(full) <= MAX_USAGE_BODY and not any(k in acc for k in USAGE_FIELDS):
+        parse(full)
+    return acc
 
 
 class H(BaseHTTPRequestHandler):
@@ -108,48 +171,23 @@ class H(BaseHTTPRequestHandler):
             conn.request(method, (up.path.rstrip("/") + self.path), body=body, headers=hdrs)
             r = conn.getresponse()
         except Exception as ex:  # 上游连不上：回 502 让 DSH 自己按重试策略处理，并记一笔
+            conn.close()
             b = json.dumps({"error": {"type": "proxy_upstream_error", "message": repr(ex)}}).encode()
             self.send_response(502); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
             self.end_headers(); self.wfile.write(b)
             with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": t0, "tag": tag, "path": self.path, "status": 502, "error": repr(ex)[:200]}) + "\n")
             return
-        self.send_response(r.status)
-        for k, v in r.getheaders():
-            if k.lower() not in ("transfer-encoding", "connection", "content-length", "content-encoding"):
-                self.send_header(k, v)
-        self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
-        acc, buf, full = {}, b"", []
-        gone = False  # v1.7.3：客户端提前断了不算错，记账照做，只是不再往它那儿写
-        while True:
-            chunk = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
-            if not chunk:
-                break
-            if not gone:
-                try:
-                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk)); self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                    gone = True; self.server.dropped = getattr(self.server, "dropped", 0) + 1
-            buf += chunk
-            if sum(map(len, full)) < 8_000_000:
-                full.append(chunk)
-            while b"\n" in buf:  # SSE：逐行解析 data: {...}
-                line, buf = buf.split(b"\n", 1); line = line.strip()
-                if line.startswith(b"data:"):
-                    try:
-                        extract_usage(json.loads(line[5:].strip()), acc)
-                    except Exception:
-                        pass
-        if not any(k in acc for k in ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")) and full:
-            try:  # v1.5：非流式回包（可能是多行缩进的 JSON）按整包解析；原来只解析最后一行，会漏记
-                extract_usage(json.loads(b"".join(full)), acc)
-            except Exception:
-                pass
-        if not gone:
-            try:
-                self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                gone = True; self.server.dropped = getattr(self.server, "dropped", 0) + 1
+        try:
+            self.send_response(r.status)
+            for k, v in r.getheaders():
+                if k.lower() not in ("transfer-encoding", "connection", "content-length"):
+                    self.send_header(k, v)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            acc = response_usage(self._relay(r), (r.getheader("Content-Encoding") or "").strip().lower())
+        finally:
+            conn.close()
         model = None
         try:
             model = json.loads(body or b"{}").get("model")
@@ -159,6 +197,27 @@ class H(BaseHTTPRequestHandler):
                "model": model, "tool_calls": len(acc.pop("_tool_idx", ())), **acc}
         with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
+
+    def _relay(self, response):
+        gone = False
+        while True:
+            chunk = response.read1(65536)
+            if not chunk:
+                break
+            if not gone:
+                try:
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.flush()
+                except OSError:
+                    gone = True
+                    self.server.dropped = getattr(self.server, "dropped", 0) + 1
+            yield chunk
+        if not gone:
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                self.server.dropped = getattr(self.server, "dropped", 0) + 1
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # v1.5：Windows 上地址复用 = 允许两个进程抢同一端口，必须关掉
@@ -174,7 +233,11 @@ def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, ex
     srv = Server(("127.0.0.1", port), H)
     srv.upstream = upstream; srv.log = log; srv.tag = None
     srv.inject_usage = inject_usage; srv.extra_headers = dict(extra_headers or {})
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    except BaseException:
+        srv.server_close()
+        raise
     return srv
 
 

@@ -49,14 +49,24 @@ def design_power(design, margin, sims=2000, delta=0.0, seed=1, conf=.95):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(); ap.add_argument("--pre"); ap.add_argument("--sims", type=int, default=1000)
+    ap = argparse.ArgumentParser()
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--pre")
+    source.add_argument("--calibration", help="使用校准选中的预跑成绩")
+    ap.add_argument("--sims", type=int, default=1000)
     a = ap.parse_args(); rng = random.Random(20261103)
-    if a.pre:
-        d = defaultdict(list)
-        import glob
-        for fp in glob.glob(a.pre):
-            for l in open(fp, encoding="utf-8"):
-                x = json.loads(l); d[x["task_id"]].append(x["pass"])
+    if a.pre or a.calibration:
+        if a.calibration:
+            with open(a.calibration, encoding="utf-8") as f:
+                d = json.load(f)["pilot_passes"]
+        else:
+            d = defaultdict(list)
+            import glob
+            for fp in glob.glob(a.pre):
+                for l in open(fp, encoding="utf-8"):
+                    x = json.loads(l); d[x["task_id"]].append(x["pass"])
+        if not d:
+            ap.error("没有可用于功效估计的预跑成绩")
         base = [min(.97, max(.03, sum(v) / len(v))) for v in d.values()]  # 2 次预跑太少，夹到 [0.03,0.97]
         if len(base) < 30:
             print(f"! 只有 {len(base)} 道题有预跑结果：样本太小，功效估计很不稳（正式估计请在 calibrate 之后用完整题单重跑）。")

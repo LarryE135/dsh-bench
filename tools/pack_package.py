@@ -8,14 +8,18 @@
 
 用法（在包根目录下）：
   python tools/pack_package.py --out dist/dsh-bench-v1.2.0.zip --sha256
+  默认读取 HEAD，可通过 --ref 选择标签或提交；无 Git 时使用 --release-manifest。
 """
 import argparse
 import hashlib
+import json
 import os
 import stat
+import subprocess
 import sys
-import time
+import tempfile
 import zipfile
+from pathlib import Path, PurePosixPath
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -34,61 +38,125 @@ SKIP_DIRS = {
     "raw", "dist", "baselines", ".venv", "venv", ".idea", ".vscode",
 }
 SKIP_TASK_PREFIXES = ("know-ceval-", "know-gpqa-")
-EXEC_FILES = {"run.sh"}
 
 
-def _zip_time(path):
-    st = os.stat(path)
-    tm = time.localtime(st.st_mtime)
-    if tm.tm_year < 1980:
-        return (1980, 1, 1, 0, 0, 0)
-    return (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+def _zip_entry(path, timestamp, mode):
+    entry = zipfile.ZipInfo(path, date_time=timestamp)
+    entry.create_system = 3
+    entry.external_attr = mode << 16
+    return entry
 
 
-def _add_dir(z, arcname, src_path):
-    zi = zipfile.ZipInfo(arcname.rstrip("/") + "/", date_time=_zip_time(src_path))
-    zi.create_system = 3  # Unix，确保 external_attr 权限在 macOS/Linux 解压生效
-    zi.external_attr = (stat.S_IFDIR | 0o755) << 16
-    z.writestr(zi, b"")
+def _safe_path(path):
+    if (not path or any(part in ("", ".", "..") for part in path.split("/"))
+            or any(c in path for c in ('\\', ':', '\0'))):
+        raise ValueError(f"不安全的包内路径：{path!r}")
+    return PurePosixPath(path)
 
 
-def _add_file(z, arcname, src_path, executable=False):
-    zi = zipfile.ZipInfo(arcname, date_time=_zip_time(src_path))
-    zi.create_system = 3
-    zi.compress_type = zipfile.ZIP_DEFLATED
-    mode = 0o755 if executable else 0o644
-    zi.external_attr = (stat.S_IFREG | mode) << 16
-    with open(src_path, "rb") as f:
-        z.writestr(zi, f.read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+def _excluded(path):
+    parts = path.parts
+    dirs = parts[:-1]
+    if SKIP_DIRS.intersection(dirs):
+        return True
+    if parts[0] == "tasks" and len(parts) > 1:
+        return parts[1].startswith(SKIP_TASK_PREFIXES)
+    return ((len(parts) == 1 and path.name in ROOT_ONLY_SKIP)
+            or parts == ("manifest", "final_ids.json")
+            or path.name.endswith((".pyc", ".bad", ".tmp"))
+            or path.name.startswith(("._", "~$")))
 
 
-def pack(src, dst, top=None):
-    top = top or os.path.splitext(os.path.basename(dst))[0]
-    os.makedirs(os.path.dirname(os.path.abspath(dst)) or ".", exist_ok=True)
-    n_dir = n_file = 0
+def _git(src, *args):
+    return subprocess.run(["git", "-C", str(src), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _source_commit(src, ref):
+    root = Path(os.fsdecode(_git(src, "rev-parse", "--show-toplevel").stdout.rstrip(b"\r\n"))).resolve()
+    if root != src:
+        raise ValueError("源码目录必须是 Git 工作树根目录，或提供 --release-manifest")
+    return _git(src, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").stdout.decode("ascii").strip()
+
+
+def _manifest_files(src, manifest_path):
+    """A source tree without Git can supply an explicit path -> sha256 inventory."""
+    with open(manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    if not isinstance(manifest, dict) or "VERSION" not in manifest:
+        raise ValueError("发布清单必须是包含 VERSION 的路径到 SHA-256 映射")
+    for name, expected in sorted(manifest.items()):
+        rel = _safe_path(name)
+        if _excluded(rel):
+            continue
+        path = src.joinpath(*rel.parts)
+        for parent in (path, *path.parents):
+            if parent == src:
+                break
+            if parent.is_symlink() or getattr(parent.lstat(), "st_file_attributes", 0) & 0x400:
+                raise ValueError(f"发布清单不支持链接或联接：{name}")
+        if not path.is_file():
+            raise ValueError(f"发布清单条目不是普通文件：{name}")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"发布清单 SHA-256 不匹配：{name}")
+        yield rel, data, 0o755 if rel.suffix == ".sh" else 0o644
+
+
+def _archive_files(archive):
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        rel = _safe_path(info.filename)
+        if _excluded(rel):
+            continue
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode):
+            raise ValueError(f"发布包不支持符号链接：{rel}")
+        yield rel, archive.read(info), 0o755 if (mode & 0o111 or rel.suffix == ".sh") else 0o644
+
+
+def _write_package(dst, top, files, timestamp):
+    _safe_path(top)
+    if "/" in top:
+        raise ValueError("顶层目录必须是单个名称")
+    dirs = {"."}
+    n_file = 0
     with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        _add_dir(z, top, src); n_dir += 1
-        for root, dirs, files in os.walk(src):
-            rel = os.path.relpath(root, src)
-            if rel == "tasks":
-                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(SKIP_TASK_PREFIXES))
-            else:
-                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
-            if rel != ".":
-                _add_dir(z, top + "/" + rel.replace(os.sep, "/"), root); n_dir += 1
-            in_tasks = rel == "tasks" or rel.startswith("tasks" + os.sep)
-            for f in sorted(files):
-                if not in_tasks and (f.endswith((".pyc", ".bad", ".tmp")) or f.startswith(("._", "~$"))):
-                    continue
-                if rel == "." and f in ROOT_ONLY_SKIP:  # 只排除包根目录下的本机配置；tasks/ 里同名文件是题目的一部分
-                    continue
-                if rel == "manifest" and f == "final_ids.json":
-                    continue
-                p = os.path.join(root, f)
-                rel_p = os.path.relpath(p, src).replace(os.sep, "/")
-                _add_file(z, top + "/" + rel_p, p, executable=(rel_p in EXEC_FILES or rel_p.endswith(".sh")))
-                n_file += 1
-    return n_dir, n_file, top
+        z.writestr(_zip_entry(top + "/", timestamp, stat.S_IFDIR | 0o755), b"")
+        for rel, data, mode in files:
+            for parent in reversed(rel.parents):
+                if str(parent) not in dirs:
+                    dirs.add(str(parent))
+                    z.writestr(_zip_entry(f"{top}/{parent}/", timestamp, stat.S_IFDIR | 0o755), b"")
+            z.writestr(_zip_entry(f"{top}/{rel}", timestamp, stat.S_IFREG | mode), data,
+                       compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+            n_file += 1
+    return len(dirs), n_file, top
+
+
+def pack(src, dst, top=None, *, ref="HEAD", manifest=None):
+    src = Path(src).resolve()
+    dst = Path(dst)
+    top = top or dst.stem
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dshb-release-", dir=dst.parent) as tmp:
+        staged = Path(tmp) / "package.zip"
+        timestamp = (1980, 1, 1, 0, 0, 0)
+        if manifest:
+            result = _write_package(staged, top, _manifest_files(src, manifest), timestamp)
+        else:
+            commit = _source_commit(src, ref)
+            archive = Path(tmp) / "source.zip"
+            _git(src, "archive", "--format=zip", f"--output={archive}", commit)
+            with zipfile.ZipFile(archive) as z:
+                def files():
+                    yield from _archive_files(z)
+                    if "SOURCE_COMMIT" in z.namelist():
+                        raise ValueError("SOURCE_COMMIT 为发布包保留文件名")
+                    yield PurePosixPath("SOURCE_COMMIT"), (commit + "\n").encode("ascii"), 0o644
+                result = _write_package(staged, top, files(), timestamp)
+        os.replace(staged, dst)
+    return result
 
 
 def verify(dst, top):
@@ -126,21 +194,32 @@ def main():
     ap.add_argument("--src", default=PKG)
     ap.add_argument("--out", default=None)
     ap.add_argument("--top", default=None, help="压缩包内顶层目录名（默认与输出 zip 同名）")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--ref", help="从指定 Git 提交打包，默认 HEAD")
+    source.add_argument("--release-manifest", help="无 Git 源码的发布清单（相对路径到 SHA-256 的 JSON 对象）")
     ap.add_argument("--sha256", action="store_true", help="在同目录生成 SHA256SUMS.txt")
     a = ap.parse_args()
     src = os.path.abspath(a.src)
-    ver_file = os.path.join(src, "VERSION")
-    ver = open(ver_file, encoding="utf-8").read().strip() if os.path.isfile(ver_file) else "dev"
-    out = a.out or os.path.join(src, "dist", f"dsh-bench-v{ver}.zip")
-    n_dir, n_file, top = pack(src, out, top=a.top)
+    try:
+        ref = a.ref or "HEAD"
+        if a.release_manifest:
+            ver = Path(src, "VERSION").read_text(encoding="utf-8").strip()
+        else:
+            ref = _source_commit(Path(src).resolve(), ref)
+            ver = _git(src, "show", ref + ":VERSION").stdout.decode("utf-8").strip()
+        out = a.out or os.path.join(src, "dist", f"dsh-bench-v{ver}.zip")
+        n_dir, n_file, top = pack(src, out, top=a.top, ref=ref, manifest=a.release_manifest)
+    except (OSError, ValueError, subprocess.CalledProcessError) as ex:
+        ap.error(f"无法从指定提交或发布清单打包：{ex}")
     size_mb = os.path.getsize(out) / (1024 * 1024)
     print("packed %d 个目录条目 + %d 个文件 (%.2f MB) -> %s" % (n_dir, n_file, size_mb, out))
     bad = verify(out, top)
     sys.path.insert(0, HERE)
     import check_package
-    with zipfile.ZipFile(out) as zf:
-        bad += check_package.check_pkg(src, zf)
-    if a.sha256:
+    with tempfile.TemporaryDirectory(prefix="dshb-check-") as extracted, zipfile.ZipFile(out) as zf:
+        zf.extractall(extracted)
+        bad += check_package.check_pkg(os.path.join(extracted, top), zf)
+    if a.sha256 and not bad:
         digest = sha256_file(out)
         sum_path = os.path.join(os.path.dirname(os.path.abspath(out)), "SHA256SUMS.txt")
         with open(sum_path, "w", encoding="utf-8", newline="\n") as f:
