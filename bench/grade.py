@@ -518,15 +518,55 @@ def g_organize(task, tdir, rdir):
     return result(got == e["files"], hit / len(e["files"]), missing=missing, extra=extra, wrong_content=wrong)
 
 
+def minutes_actions(tdir):
+    """Read action descriptions from the original input for the four minute formats."""
+    patterns = (
+        r"- @(?P<owner>\S+) 负责在 (?P<m>\d+)月(?P<d>\d+)日 前(?P<task>.+)。",
+        r"- ACTION: (?P<owner>\S+) - (?P<task>.+) \(due (?P<y>\d{4})-(?P<m>\d+)-(?P<d>\d+)\)",
+        r"- (?P<owner>\S+) 答应 (?P<y>\d{4})/(?P<m>\d+)/(?P<d>\d+) 之前(?P<task>.+)。",
+        r"- 待办：(?P<task>.+)，责任人 (?P<owner>\S+)，截止 (?P<m>\d+)-(?P<d>\d+)",
+    )
+    rows = []
+    for line in read(os.path.join(tdir, "workspace", "minutes.md")).splitlines():
+        for pattern in patterns:
+            match = re.fullmatch(pattern, line.strip())
+            if match:
+                g = match.groupdict()
+                due = f"{g.get('y', '2026')}-{int(g['m']):02d}-{int(g['d']):02d}"
+                rows.append((g["owner"], due, g["task"]))
+                break
+    return rows
+
+
+def _minutes_text(value):
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"[\s。！.!，,]", "", value)
+    for alias, term in (("下一季度", "下季度"), ("官方网站", "官网"), ("主页", "首页"),
+                        ("交货日期", "交期"), ("交货时间", "交期"), ("登陆", "登录"),
+                        ("登录页面", "登录页"), ("新员工", "新人"), ("核查", "复核"),
+                        ("的", ""), ("进行", "")):
+        text = text.replace(alias, term)
+    return text
+
+
 def g_minutes(task, tdir, rdir):
     e = _exp(tdir)
+    expected = minutes_actions(tdir)
+    if sorted([owner, due] for owner, due, _ in expected) != e["pairs"]:
+        return result(False, grader_error="会议纪要输入与标准答案不一致")
     try:
         items = json.loads(read(os.path.join(rdir, e["file"])))
-        got = sorted([str(i["owner"]).strip(), str(i["due"]).strip()] for i in items)
-    except Exception as ex:
+        remaining = [(_minutes_text(i["task"]), i["owner"].strip(), i["due"].strip()) for i in items]
+    except (AttributeError, KeyError, TypeError, ValueError) as ex:
         return result(False, reason=str(ex)[:100])
-    hit = sum(p in got for p in e["pairs"]) / len(e["pairs"])
-    return result(got == e["pairs"], hit, got=len(got), exp=len(e["pairs"]))
+    hits = 0
+    for owner, due, description in expected:
+        entry = (_minutes_text(description), owner, due)
+        if entry in remaining:
+            remaining.remove(entry)
+            hits += 1
+    return result(hits == len(expected) and not remaining, hits / max(len(expected), len(items), 1))
 
 
 def g_config(task, tdir, rdir):
@@ -556,13 +596,21 @@ def g_budget(task, tdir, rdir):
         nonlocal n; n += 1; v = ws.cell(r, c).value
         if not isinstance(v, (int, float)) or abs(v - want) > 0.011:
             errs.append((r, c, v, round(want, 2)))
+    def label(row, col, expected):
+        nonlocal n
+        n += 1
+        value = ws.cell(row, col).value
+        if value != expected:
+            errs.append((row, col, value, expected))
+    for col, title in enumerate(["类别", *[f"{m}月" for m in range(1, 7)], "合计"], 1):
+        label(1, col, title)
     for i, cat in enumerate(e["cats"]):
-        if ws.cell(i + 2, 1).value != cat:
-            errs.append((i + 2, 1, ws.cell(i + 2, 1).value, cat))
+        label(i + 2, 1, cat)
         for m in range(1, 7):
             chk(i + 2, m + 1, tot.get((cat, m), 0))
         chk(i + 2, 8, sum(tot.get((cat, m), 0) for m in range(1, 7)))
     last = len(e["cats"]) + 2
+    label(last, 1, "合计")
     for m in range(1, 7):
         chk(last, m + 1, sum(tot.get((c, m), 0) for c in e["cats"]))
     chk(last, 8, sum(tot.values()))
@@ -728,10 +776,10 @@ def g_external_cmd(task, tdir, rdir):
     except OSError as ex:
         return result(False, grader_error=f"external_cmd launch failed: {ex!r}")
 
+    if p.returncode < 0 or p.returncode >= 2:
+        return result(False, grader_error=f"external_cmd rc={p.returncode}: {(p.stderr or p.stdout)[-300:]}")
     obj = _parse_external_json(p.stdout)
     if obj is None:
-        if p.returncode >= 2 or p.returncode < 0:
-            return result(False, grader_error=f"external_cmd rc={p.returncode}: {(p.stderr or p.stdout)[-300:]}")
         return result(p.returncode == 0, 1.0 if p.returncode == 0 else 0.0,
                       rc=p.returncode, stdout=(p.stdout or "")[-400:], stderr=(p.stderr or "")[-400:])
     if "pass" in obj:

@@ -44,6 +44,7 @@ def load_price(path):
     return p
 
 
+EXCLUDED = []
 BLOCKED = {}
 _SEEN = {}  # 去重用 (arm, task, task_sha, rep) -> 最新记录
 VERSIONED = {}  # arm -> {(task_id, task_sha, rep): rec}，完整保留不同题目版本
@@ -78,9 +79,13 @@ def parse_usage_tokens(u):
         if has_hit and has_miss:
             return float(u["prompt_cache_hit_tokens"]), float(u["prompt_cache_miss_tokens"]), out
         if _is_tok_num(u.get("prompt_tokens")):
-            hit = float(u["prompt_cache_hit_tokens"]) if has_hit else 0.0
-            miss = float(u["prompt_cache_miss_tokens"]) if has_miss else max(0.0, float(u["prompt_tokens"]) - hit)
-            return hit, miss, out
+            total = float(u["prompt_tokens"])
+            hit = float(u.get("prompt_cache_hit_tokens", 0)) if has_hit else 0.0
+            if has_miss:
+                hit = total - float(u["prompt_cache_miss_tokens"])
+            if not 0 <= hit <= total:
+                return None
+            return hit, total - hit, out
     # Anthropic Messages 协议：input_tokens + output_tokens（缓存读写字段可选）
     if _is_tok_num(u.get("input_tokens")) and _is_tok_num(u.get("output_tokens")):
         hit = float(u["cache_read_input_tokens"]) if _is_tok_num(u.get("cache_read_input_tokens")) else 0.0
@@ -168,6 +173,19 @@ def versioned_map_from_records(recs):
     return out
 
 
+def item_clusters(*maps):
+    clusters = {}
+    for records in maps:
+        for (tid, sha, _), row in records.items():
+            declared = row.get("cluster")
+            if declared:
+                key = (tid, sha)
+                if key in clusters and clusters[key] != declared:
+                    raise ValueError(f"同一题目版本的题簇不一致：{tid}")
+                clusters[key] = declared
+    return clusters
+
+
 def pair_versioned(VA, VB):
     """按 (task_id, task_sha) 严格配对两臂记录。
     返回 (common_keys, sha_mismatches, n_only_a, n_only_b)：
@@ -197,6 +215,7 @@ def pair_versioned(VA, VB):
 
 
 def load(runs, price, platform=None):
+    EXCLUDED.clear()
     BLOCKED.clear()
     _SEEN.clear()
     VERSIONED.clear()
@@ -210,7 +229,9 @@ def load(runs, price, platform=None):
                 continue
             # leak_suspect：运行中读到过答案/题号的痕迹。README 承诺「出现即判失败」，
             # 但原来只标记不剔除，读到答案的样本照样进配对（通常还只污染一侧 → 系统性偏差）。
-            if r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False or r.get("leak_suspect"):
+            if (r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False
+                    or r.get("leak_suspect") or "grader_error" in (r.get("detail") or {})):
+                EXCLUDED.append(r)
                 # 启动前自检拦下 / dry-run / 没判分的：没有有效答卷，不计入正确率比较（健康度表里另计）
                 BLOCKED[r["arm"]] = BLOCKED.get(r["arm"], 0) + 1; continue
             sha = task_version(r)
@@ -454,6 +475,7 @@ def build_disagreement_rows(res, base_name):
         VA = versioned_map_from_records(res[arm])
         common, _, _, _ = pair_versioned(VA, VB)
         rows = []
+        declared = item_clusters(VA, VB)
         for tid, sha in common:
             ars = [v for (t, s, _), v in VA.items() if t == tid and s == sha]
             brs = [v for (t, s, _), v in VB.items() if t == tid and s == sha]
@@ -490,7 +512,7 @@ def build_disagreement_rows(res, base_name):
                 "base": base_name,
                 "task_id": tid,
                 "task_sha": sha,
-                "cluster": suites.cluster_of(tid),
+                "cluster": declared.get((tid, sha), suites.cluster_of(tid)),
                 "dimension": dim,
                 "base_rate": pb,
                 "base_ok": round(pb * len(brs)),
@@ -579,6 +601,10 @@ def summarize(recs):
     tot["usage_missing"] = usage_missing
     tot["correct_with_usage"] = correct_with_usage
     return n, acc, tot
+
+
+def ratio(numerator, denominator):
+    return numerator / denominator if denominator > 0 else float("nan")
 
 
 def _jnum(v):
@@ -684,6 +710,19 @@ def main():
                     and (suite_set is None or k[0] in suite_set)}
         if not res[arm]:
             del res[arm]
+    excluded = defaultdict(list)
+    for row in EXCLUDED:
+        tid = row["task_id"]
+        if ((suite_set is None or tid in suite_set) and (not a.batch or batch_of.get(tid, "base") == a.batch)
+                and not (a.baseline and row["arm"] == b_arm)):
+            excluded[row["arm"]].append(row)
+    models = {r.get("model") for records in res.values() for r in records.values()}
+    actual_model = next(iter(models)) if len(models) == 1 else None
+    report_data["meta"]["model"] = actual_model
+    if len(models - {None}) > 1:
+        raise SystemExit(f"结果包含多个模型 {sorted(models - {None})}，请分批生成报告")
+    if None in models:
+        L.append("> 部分作答未记录模型，无法确认其模型归属。")
     hosts = {arm: sorted({r.get("host") or "unknown" for r in rs.values()}) for arm, rs in res.items()}
     report_data["meta"]["hosts"] = hosts
     L.append(f"# 对比报告（置信水平 {CONF:.0%}）\n")
@@ -700,10 +739,10 @@ def main():
         report_data["meta"].update({
             "route": _route,
             "upstream": _c.get("upstream"),
-            "model": _c.get("model"),
+            "configured_model": _c.get("model"),
             "model_version_expected": _c.get("model_version_expected"),
         })
-        L.append("路线：" + _route + "（upstream " + str(_c.get("upstream")) + "）；模型 " + str(_c.get("model")) +
+        L.append("路线：" + _route + "（upstream " + str(_c.get("upstream")) + "）；模型 " + str(actual_model or "未确认") +
                  "；期望版本 " + str(_c.get("model_version_expected")) + "\n")
         if _route == "wb":
             _w = ("wb 路由下 model 与 model_version_expected 只能是网关的模型 id，版本漂移检测弱于官方路线；"
@@ -722,17 +761,18 @@ def main():
     L.append("## 运行健康度\n")
     L.append("| 臂 | 正常结束 | 超时 | 非零退出 | 判分器报错 | 疑似偷看答案 | 代理没记到 token | 自检拦下未跑 |")
     L.append("|---|---|---|---|---|---|---|---|")
-    for arm in sorted(res):
-        rs = list(res[arm].values())
+    for arm in sorted(set(res) | set(excluded)):
+        rs = list(res.get(arm, {}).values())
+        omitted = excluded[arm]
         hrow = {
             "arm": arm,
             "ok": sum(r["status"] == "ok" for r in rs),
             "timeout": sum(r["status"] == "timeout" for r in rs),
             "exit_nonzero": sum(str(r["status"]).startswith("exit") for r in rs),
-            "grader_error": sum("grader_error" in (r.get("detail") or {}) for r in rs),
-            "leak_suspect": sum(bool(r.get("leak_suspect", False)) for r in rs),
+            "grader_error": sum("grader_error" in (r.get("detail") or {}) for r in omitted),
+            "leak_suspect": sum(bool(r.get("leak_suspect", False)) for r in omitted),
             "usage_missing": sum(bool(r.get("usage_missing", not r["usage"].get("requests"))) for r in rs),
-            "blocked": BLOCKED.get(arm, 0),
+            "blocked": sum(not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {}) for r in omitted),
         }
         report_data["health"].append(hrow)
         L.append(f"| {arm} | {hrow['ok']} | {hrow['timeout']} | "
@@ -876,8 +916,9 @@ def main():
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
             lo, hi = bootstrap(acc_items, lambda s: sum(x[0] - x[1] for x in s) / len(s) * 100)
             by_cluster = defaultdict(list)
+            declared = item_clusters(A, B)
             for item_k in common:
-                by_cluster[suites.cluster_of(item_k[0])].append((pa[item_k], pb[item_k]))
+                by_cluster[declared.get(item_k, suites.cluster_of(item_k[0]))].append((pa[item_k], pb[item_k]))
             n_clusters = len(by_cluster)
             clo_c, chi_c = bootstrap_clusters(list(by_cluster.values()))
             if lo > -a.margin and clo_c > -a.margin:
@@ -901,16 +942,16 @@ def main():
             b = sum(1 for k in A if k in B and (k[0], k[1]) in common_set and A[k]["pass"] and not B[k]["pass"])
             c = sum(1 for k in A if k in B and (k[0], k[1]) in common_set and not A[k]["pass"] and B[k]["pass"])
             if cost_items:
-                tr = sum(x[2] for x in cost_items) / max(sum(x[3] for x in cost_items), 1e-9)
+                tr = ratio(sum(x[2] for x in cost_items), sum(x[3] for x in cost_items))
                 tlo, thi = bootstrap(cost_items, lambda s: sum(x[2] for x in s) / sum(x[3] for x in s))
-                cr = sum(x[0] for x in cost_items) / max(sum(x[1] for x in cost_items), 1e-9)
+                cr = ratio(sum(x[0] for x in cost_items), sum(x[1] for x in cost_items))
                 clo, chi = bootstrap(cost_items, lambda s: sum(x[0] for x in s) / sum(x[1] for x in s))
                 na = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
                 nb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
-                nr = sum(na.values()) / max(sum(nb.values()), 1e-9)  # v1.5 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
+                nr = ratio(sum(na.values()), sum(nb.values()))  # v1.5 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
             else:
                 tr = tlo = thi = cr = clo = chi = nr = float("nan")
-            wr = sum(wa.values()) / max(sum(wb.values()), 1e-9)
+            wr = ratio(sum(wa.values()), sum(wb.values()))
             mp = mcnemar_exact(b, c)
             report_data["paired"].append({
                 "arm": arm, "n_items": len(acc_items), "n_clusters": n_clusters,
@@ -921,11 +962,12 @@ def main():
                 "cost_ratio": _jnum(round(cr, 4)), "cost_ci": [_jnum(round(clo, 4)), _jnum(round(chi, 4))],
                 "cost_nocache_ratio": _jnum(round(nr, 4)), "wall_ratio": _jnum(round(wr, 4)),
             })
-            tok_cell = f"{tr:.2f} [{tlo:.2f}, {thi:.2f}]" if cost_items else "-"
-            cost_cell = f"{cr:.2f} [{clo:.2f}, {chi:.2f}]" if cost_items else "-"
-            nr_cell = f"{nr:.2f}" if cost_items else "-"
+            tok_cell = f"{tr:.2f} [{tlo:.2f}, {thi:.2f}]" if math.isfinite(tr) else "-"
+            cost_cell = f"{cr:.2f} [{clo:.2f}, {chi:.2f}]" if math.isfinite(cr) else "-"
+            nr_cell = f"{nr:.2f}" if math.isfinite(nr) else "-"
+            wr_cell = f"{wr:.2f}" if math.isfinite(wr) else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | [{clo_c:+.1f}, {chi_c:+.1f}] | {ni} | "
-                     f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr:.2f} |")
+                     f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
         for w in sha_warn:
             report_data["meta"]["warnings"].append(w)
             L.append(f"\n> ⚠ 题目版本排除：{w}\n")

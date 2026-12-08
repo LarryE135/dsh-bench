@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """判分器自检：对每道题造一份“标准答案”和一份“空答卷”，确认标准答案判对、空答卷判错。
-标准答案能自动造的题型：选择题、整数题、全部自建题；（LCB/Polyglot/表格题没有现成标准解，只做“空答卷必须判错”检查。）
+标准答案能自动造的题型：选择题、整数题、全部自建题；（LCB/Polyglot 等无标准解的题，只做“空答卷必须判错”检查。）
 用法：python selftest.py <tasks_dir>
 """
 import csv, io, json, os, shutil, sys, tempfile
@@ -22,6 +22,10 @@ def oracle(task, tdir, rdir):
     if g in ("mcq", "exact_int"):
         open(os.path.join(rdir, "ANSWER.txt"), "w", encoding="utf-8").write(str(json.load(open(os.path.join(hid, "answer.json"), encoding="utf-8"))["answer"]))
         return True
+    if g == "ssb_cells":
+        ext = task.get("ext", "xlsx")
+        shutil.copyfile(os.path.join(hid, f"golden.{ext}"), os.path.join(rdir, f"output.{ext}"))
+        return True
     if not g.startswith("self_"):
         return False
     e = json.load(open(os.path.join(hid, "expected.json"), encoding="utf-8"))
@@ -35,7 +39,7 @@ def oracle(task, tdir, rdir):
         for k, v in e["files"].items():
             W(os.path.join(e["root"], k), v)
     elif g == "self_o_minutes":
-        W(e["file"], json.dumps([{"owner": o, "task": "x", "due": d} for o, d in e["pairs"]], ensure_ascii=False))
+        W(e["file"], json.dumps([{"owner": o, "task": text, "due": d} for o, d, text in grade.minutes_actions(tdir)], ensure_ascii=False))
     elif g == "self_o_config":
         s = "".join(f"[{sec}]\n" + "".join(f"{k} = {v}\n" for k, v in kv.items()) + "\n" for sec, kv in e["ini"].items()); W(e["file"], s)
     elif g == "self_o_budget":
@@ -74,6 +78,8 @@ if __name__ == "__main__":
         print("不是目录：" + root)
         sys.exit(2)
     bad = 0; n = 0
+    empty = positive = js_skipped = 0
+    no_oracle = {}
 
     _jest = os.path.join(os.path.expanduser("~"), ".cache", "nodekit", "node_modules", "jest", "bin", "jest.js")
     if not os.environ.get("SKIP_JS") and not os.path.isfile(_jest):
@@ -84,6 +90,7 @@ if __name__ == "__main__":
             continue
         task = json.load(open(os.path.join(tdir, "task.json"), encoding="utf-8"))
         if os.environ.get("SKIP_JS") and task["grader"] == "polyglot_javascript":
+            js_skipped += 1
             continue
         n += 1
         for mode in ("empty", "oracle"):
@@ -93,7 +100,12 @@ if __name__ == "__main__":
                 with answers.view(tdir) as v:
                     ok = oracle(task, v, rdir)
                 if not ok:
+                    g = task["grader"]
+                    no_oracle[g] = no_oracle.get(g, 0) + 1
                     shutil.rmtree(rdir, ignore_errors=True); continue
+                positive += 1
+            else:
+                empty += 1
             r = grade.grade(tdir, rdir); shutil.rmtree(rdir, ignore_errors=True)
             want = mode == "oracle"
             # 判分器自己抛异常时 grade() 返回 pass=False，在 empty 模式下看起来「符合预期」，
@@ -102,6 +114,7 @@ if __name__ == "__main__":
                 bad += 1; print("GRADER_ERROR", mode, tid, str(r["detail"]["grader_error"])[:160]); continue
             if r["pass"] != want:
                 bad += 1; print("FAIL", mode, tid, json.dumps(r, ensure_ascii=False)[:300])
+    print(f"empty={empty}, positive={positive}, no oracle={sum(no_oracle.values())} {no_oracle}, SKIP_JS={js_skipped}")
     print(f"checked {n} tasks, {bad} problems")
     # 审计 P0-2：没有退出码时 CI 永远绿 —— 判分器坏成什么样都拦不住
     sys.exit(1 if bad else 0)

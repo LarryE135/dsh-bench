@@ -97,7 +97,9 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh grade --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
 ```
 
-分阶段跑、断点续跑都是同一条命令：`stage1` 只补缺的遍数，`retry` 清掉失败状态后重跑。
+`stage1` 按模型、题目版本、臂和重复号续跑。切换模型会重新作答；旧记录缺少模型名时，报告会注明归属未确认。判分器故障后，修复评分环境并再次执行 `grade` 即可补评。
+
+内置题库的 `calibrate` 使用 `base_arm` 的预跑结果，已开始预跑的题需收齐 `pre_repeats` 个重复号。外部套件沿用自己的选题流程。
 
 完整命令：`doctor · setup · smoke · pre · stage1 · stage2 · grade · report · interim · status · suites · snapshot · manifest · leakcheck · retry · forget · calibrate · gpqa`（所有命令均支持全局 `--config <路径>`）。
 

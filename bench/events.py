@@ -189,11 +189,8 @@ def _decompress_zstd_frames(raw):
             import zstandard as _zstd_pkg  # 可选三方库
             _d = _zstd_pkg.ZstdDecompressor()
             def _dec_pkg(b):
-                try:
-                    return _d.decompress(b)
-                except Exception:
-                    with _d.stream_reader(b) as sr:
-                        return sr.read()
+                with _d.stream_reader(b, read_across_frames=True) as sr:
+                    return sr.read()
             decomp = _dec_pkg
         except Exception:
             return b""
