@@ -415,7 +415,7 @@ def main():
     ap.add_argument("--tasks", default=os.path.join(ROOT, "tasks"))
     ap.add_argument("--split", default="main", choices=["main", "reserve", "pool", "all"])
     ap.add_argument("--reps", type=int, nargs="+", default=[0], help="要跑的重复号，例如 --reps 0 1 2")
-    ap.add_argument("--out", default=os.path.join(ROOT, "runs")); ap.add_argument("--only", nargs="*")
+    ap.add_argument("--out", default=os.path.join(ROOT, "runs")); ap.add_argument("--only", nargs="+")
     ap.add_argument("--proxy-port", type=int, required=True)
     ap.add_argument("--dry-run", action="store_true", help="不调 DSH，只检查流程")
     a = ap.parse_args()

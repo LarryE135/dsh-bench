@@ -35,7 +35,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
     loaded = analyze.load(runs_dir, price, platform=platform)
     if arm not in loaded:
         raise SystemExit(f"在 {runs_dir} 里找不到臂「{arm}」的有效结果（可用：{sorted(loaded)}）")
-    recs = loaded[arm]
+    recs = analyze.VERSIONED.get(arm) or analyze.versioned_map_from_records(loaded[arm])
     suite_set = suites.load_suite(suite_name, ROOT)["task_set"] if suite_name else None
     batch_of = {}
     mf = os.path.join(ROOT, "manifest", "manifest.jsonl")
@@ -46,11 +46,12 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
                 batch_of[t["task_id"]] = t.get("batch") or "base"
     filtered = {}
     for k, r in recs.items():
-        if suite_set is not None and k[0] not in suite_set:
+        tid = k[0]
+        if suite_set is not None and tid not in suite_set:
             continue
         if platform and (r.get("host") or "unknown") != platform:
             continue
-        if batch and batch_of.get(k[0], "base") != batch:
+        if batch and batch_of.get(tid, "base") != batch:
             continue
         filtered[k] = r
     if not filtered:
@@ -62,13 +63,14 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         setup_path = os.path.join(ROOT, "runs", "_setup", "setup.json")
     setup = json.load(open(setup_path, encoding="utf-8")) if os.path.exists(setup_path) else {}
 
-    tids = sorted({tid for tid, _ in filtered})
+    tids = sorted({k[0] for k in filtered})
     hosts = sorted({r.get("host") or "unknown" for r in filtered.values()})
     compact = []
-    for (tid, rep), r in sorted(filtered.items()):
+    for (tid, sha, rep), r in sorted(filtered.items(), key=lambda kv: (kv[0][0], kv[0][1] or "", kv[0][2])):
         compact.append({
             "arm": arm,
             "task_id": tid,
+            "task_sha": sha,
             "rep": rep,
             "rid": r.get("rid"),
             "dimension": r.get("dimension"),
@@ -100,6 +102,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "llm_provider": cfg.get("llm_provider"),
         "model": cfg.get("model"),
         "model_version_expected": cfg.get("model_version_expected"),
+        "currency": analyze.CUR,
         "pricing": price,
         "records": compact,
     }
@@ -119,6 +122,17 @@ def load_snapshot(path):
     for r in snap["records"]:
         arm_map[(r["task_id"], r["rep"])] = r
     return snap, arm_map
+
+
+def load_snapshot_versioned(path):
+    """按 (task_id, task_sha, rep) 加载快照记录，保留完整题目指纹。"""
+    snap = json.load(open(path, encoding="utf-8"))
+    if snap.get("schema_version") != 1 or not isinstance(snap.get("records"), list):
+        raise SystemExit(f"基线快照格式不合法：{path}")
+    ver_map = {}
+    for r in snap["records"]:
+        ver_map[(r["task_id"], analyze.task_version(r), r["rep"])] = r
+    return snap, ver_map
 
 
 def main():

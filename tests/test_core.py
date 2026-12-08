@@ -997,8 +997,11 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             json.dump({"task_id": "O01", "outputs": {"out.csv": {"headers": ["id"], "key": "id"}}},
                       open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
             open(os.path.join(wdir, "deliverables", "out.csv"), "w", encoding="utf-8").write("id\n1\n")
+            import external_suite
+            t_loaded = external_suite.load_task_dir(tdir)
+            sha = external_suite.task_fingerprint(t_loaded, tdir)
             open(os.path.join(runs_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8").write(
-                json.dumps({"arm": "std", "task_id": "O01", "rep": 0, "rid": "rid1", "graded": True, "status": "ok", "ts": 1.0}) + "\n"
+                json.dumps({"arm": "std", "task_id": "O01", "task_sha": sha, "rep": 0, "rid": "rid1", "graded": True, "status": "ok", "ts": 1.0}) + "\n"
             )
             env = dict(os.environ, PYTHONUTF8="1")
             # 1) Initial structural grade
@@ -1017,6 +1020,512 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             r2 = json.loads(open(os.path.join(runs_dir, "results_std_r0.jsonl"), encoding="utf-8").read().strip())
             self.assertEqual(r2["detail"].get("schema"), "office_v5")
             self.assertAlmostEqual(r2["frac"], 0.88, places=4)
+
+
+class TestExternalAuditRound2Fixes(unittest.TestCase):
+    def test_01_regrade_scopes_by_suite_task_sha_and_legacy_policy(self):
+        import external_suite
+        import grade_runs
+
+        with tempfile.TemporaryDirectory() as td:
+            suite_a = os.path.join(td, "suite_a")
+            suite_b = os.path.join(td, "suite_b")
+            for sdir, ans in ((suite_a, 1), (suite_b, 2)):
+                tdir = os.path.join(sdir, "q")
+                os.makedirs(os.path.join(tdir, "workspace"))
+                os.makedirs(os.path.join(tdir, "hidden"))
+                json.dump({"task_id": "q", "role": "main", "dimension": "知识", "source": "ext",
+                           "grader": "exact_int", "prompt": f"Reply with {ans}"},
+                          open(os.path.join(tdir, "task.json"), "w", encoding="utf-8"))
+                json.dump({"answer": ans}, open(os.path.join(tdir, "hidden", "answer.json"), "w", encoding="utf-8"))
+
+            sha_a = external_suite.task_fingerprint(external_suite.load_task_dir(os.path.join(suite_a, "q")), os.path.join(suite_a, "q"))
+            sha_b = external_suite.task_fingerprint(external_suite.load_task_dir(os.path.join(suite_b, "q")), os.path.join(suite_b, "q"))
+            self.assertNotEqual(sha_a, sha_b)
+
+            runs_dir = os.path.join(td, "runs")
+            w_a = os.path.join(runs_dir, "_logs", "rid_a", "work")
+            os.makedirs(w_a)
+            open(os.path.join(w_a, "ANSWER.txt"), "w", encoding="utf-8").write("1\n")
+            att_a = {"arm": "std", "task_id": "q", "task_sha": sha_a, "rep": 0, "rid": "rid_a", "graded": True, "status": "ok", "ts": 1.0}
+            open(os.path.join(runs_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8").write(json.dumps(att_a) + "\n")
+
+            env = dict(os.environ, PYTHONUTF8="1")
+            # 1) Grade against Suite A -> PASS
+            p1 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"), "--runs", runs_dir, "--tasks", suite_a],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            r1 = json.loads(open(os.path.join(runs_dir, "results_std_r0.jsonl"), encoding="utf-8").read().strip())
+            self.assertTrue(r1["pass"])
+            self.assertEqual(r1["task_sha"], sha_a)
+
+            # 2) Regrade against Suite B -> MUST leave Suite A's historical result untouched!
+            p2 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"), "--runs", runs_dir, "--tasks", suite_b, "--regrade"],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            r2 = json.loads(open(os.path.join(runs_dir, "results_std_r0.jsonl"), encoding="utf-8").read().strip())
+            self.assertTrue(r2["pass"])
+            self.assertEqual(r2["task_sha"], sha_a)
+            self.assertEqual([d for d in os.listdir(runs_dir) if d.startswith("_regrade_backup_")], [])
+
+            # 3) Direct grade_one call with mismatched task_sha also refuses
+            with self.assertRaises(ValueError):
+                grade_runs.grade_one(att_a, suite_b, runs_dir)
+
+            # 4) Legacy unhashed record on external suite: skipped by default (auto), included with --legacy-unhashed include
+            w_leg = os.path.join(runs_dir, "_logs", "rid_leg", "work")
+            os.makedirs(w_leg)
+            open(os.path.join(w_leg, "ANSWER.txt"), "w", encoding="utf-8").write("2\n")
+            att_leg = {"arm": "std", "task_id": "q", "rep": 1, "rid": "rid_leg", "graded": True, "status": "ok", "ts": 2.0}
+            with open(os.path.join(runs_dir, "attempts_std_r0.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(att_leg) + "\n")
+            p3 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"), "--runs", runs_dir, "--tasks", suite_b],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p3.returncode, 0, p3.stderr)
+            self.assertFalse(os.path.exists(os.path.join(runs_dir, "results_std_r1.jsonl")))
+            self.assertIn("--legacy-unhashed include", p3.stdout)
+
+            p4 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"),
+                                 "--runs", runs_dir, "--tasks", suite_b, "--legacy-unhashed", "include"],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p4.returncode, 0, p4.stderr)
+            r_leg = json.loads(open(os.path.join(runs_dir, "results_std_r1.jsonl"), encoding="utf-8").read().strip())
+            self.assertTrue(r_leg["pass"])
+            # Suite A's r0 result is STILL untouched
+            r_a_still = json.loads(open(os.path.join(runs_dir, "results_std_r0.jsonl"), encoding="utf-8").read().strip())
+            self.assertTrue(r_a_still["pass"])
+            self.assertEqual(r_a_still["task_sha"], sha_a)
+
+    def test_02_report_scorecard_snapshot_do_not_pair_mismatched_task_sha(self):
+        import shutil
+        import snapshot as snap_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            res_std = [{"arm": "std", "task_id": "q", "task_sha": "sha_version_aaaa", "rep": 0, "rid": "s1",
+                        "dimension": "知识", "status": "ok", "wall_s": 5.0, "graded": True, "pass": True,
+                        "tag": "s1", "ts": 100.0, "host": "linux", "detail": {}}]
+            res_ptc = [{"arm": "ptc", "task_id": "q", "task_sha": "sha_version_bbbb", "rep": 0, "rid": "p1",
+                        "dimension": "知识", "status": "ok", "wall_s": 5.0, "graded": True, "pass": False,
+                        "tag": "p1", "ts": 100.0, "host": "linux", "detail": {}}]
+            u_std = [{"tag": "s1", "status": 200, "dur_s": 1.0, "input_tokens": 100, "output_tokens": 50}]
+            u_ptc = [{"tag": "p1", "status": 200, "dur_s": 1.0, "input_tokens": 100, "output_tokens": 50}]
+            for fn, rows in (("results_std_r0.jsonl", res_std), ("results_ptc_r0.jsonl", res_ptc),
+                             ("usage_std_r0.jsonl", u_std), ("usage_ptc_r0.jsonl", u_ptc)):
+                with open(os.path.join(td, fn), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+
+            out_md = os.path.join(td, "report.md")
+            out_json = os.path.join(td, "report.json")
+            env = dict(os.environ, PYTHONUTF8="1")
+            p = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                "--runs", td, "--base", "std", "--out", out_md, "--json-out", out_json],
+                               capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            rep = json.load(open(out_json, encoding="utf-8"))
+            md = open(out_md, encoding="utf-8").read()
+            self.assertEqual(rep["paired"], [])
+            self.assertEqual(rep["missing"][0]["common"], 0)
+            self.assertEqual(rep["disagreements"]["ptc"]["n_common"], 0)
+            self.assertEqual(len(rep["sha_mismatches"]), 1)
+            self.assertEqual(rep["sha_mismatches"][0]["task_id"], "q")
+            self.assertTrue(any("task_sha" in w for w in rep["meta"]["warnings"]))
+            self.assertIn("task_sha", md)
+
+            # Scorecard also refuses to pair mismatched versions (exits 1)
+            sc_out = os.path.join(td, "sc")
+            ps = subprocess.run([sys.executable, os.path.join(BENCH, "scorecard.py"),
+                                 "--runs", td, "--base", "std", "--out", sc_out],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(ps.returncode, 1)
+
+            # Snapshot preserves per-record task_sha and still refuses cross-version pairing via --baseline
+            snap_path = os.path.join(td, "std_snap.json")
+            snap = snap_mod.export_snapshot(td, "std", snap_path)
+            self.assertEqual(snap["records"][0]["task_sha"], "sha_version_aaaa")
+            runs_ptc_only = os.path.join(td, "ptc_only")
+            os.makedirs(runs_ptc_only)
+            shutil.copy(os.path.join(td, "results_ptc_r0.jsonl"), os.path.join(runs_ptc_only, "results_ptc_r0.jsonl"))
+            shutil.copy(os.path.join(td, "usage_ptc_r0.jsonl"), os.path.join(runs_ptc_only, "usage_ptc_r0.jsonl"))
+            out_json2 = os.path.join(td, "report2.json")
+            p2 = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                 "--runs", runs_ptc_only, "--baseline", snap_path, "--base", "std", "--json-out", out_json2],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            rep2 = json.load(open(out_json2, encoding="utf-8"))
+            self.assertEqual(rep2["paired"], [])
+            self.assertEqual(len(rep2["sha_mismatches"]), 1)
+
+            # Multi-version dedupe inside load(): two different task_shas for same (arm, tid, rep) do not clobber VERSIONED
+            with open(os.path.join(td, "results_std_r0.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({"arm": "std", "task_id": "q", "task_sha": "sha_version_bbbb", "rep": 0, "rid": "s2",
+                                    "dimension": "知识", "status": "ok", "wall_s": 5.0, "graded": True, "pass": False,
+                                    "tag": "s1", "ts": 200.0, "host": "linux", "detail": {}}) + "\n")
+            analyze.load(td, analyze.PRICE_DEFAULT)
+            self.assertIn(("q", "sha_version_aaaa", 0), analyze.VERSIONED["std"])
+            self.assertIn(("q", "sha_version_bbbb", 0), analyze.VERSIONED["std"])
+
+    def test_03_answers_pack_retry_after_interrupted_cleanup_keeps_all_answers(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            hid = os.path.join(td, "T1", "hidden")
+            os.makedirs(hid)
+            open(os.path.join(hid, "a.json"), "w", encoding="utf-8").write('{"a":1}')
+            open(os.path.join(hid, "b.json"), "w", encoding="utf-8").write('{"b":2}')
+
+            # Simulate crash inside shutil.rmtree after deleting only one file
+            def partial_rmtree(path, *args, **kwargs):
+                for root, _, files in os.walk(path):
+                    if files:
+                        os.unlink(os.path.join(root, files[0]))
+                        break
+                raise OSError("simulated cleanup interruption")
+
+            with mock.patch("shutil.rmtree", side_effect=partial_rmtree):
+                with self.assertRaises(OSError):
+                    answers.pack(td)
+
+            # Original hidden/ was atomically moved away before rmtree, and archive has both entries
+            self.assertFalse(os.path.exists(hid))
+            z1 = answers._load(td)
+            self.assertEqual(sorted(z1.namelist()), ["T1/a.json", "T1/b.json"])
+
+            # Normal retry cleans up .answers_cleanup/ and preserves BOTH entries in _answers.bin
+            answers.pack(td)
+            self.assertFalse(os.path.exists(os.path.join(td, answers.CLEANUP_DIR)))
+            z2 = answers._load(td)
+            self.assertEqual(sorted(z2.namelist()), ["T1/a.json", "T1/b.json"])
+
+            # Subsequent intentional user edit in T1/hidden/ IS recognized as a new edit
+            os.makedirs(hid)
+            open(os.path.join(hid, "c.json"), "w", encoding="utf-8").write('{"c":3}')
+            answers.pack(td)
+            z3 = answers._load(td)
+            self.assertEqual(sorted(z3.namelist()), ["T1/c.json"])
+
+    def test_04_empty_stage1_only_fails_before_gate_and_scheduler(self):
+        import types
+        from unittest import mock
+
+        # 1) CLI rejects bare `--only` with exit code 2 (argparse requires >= 1 task id)
+        env = dict(os.environ, PYTHONUTF8="1")
+        p = subprocess.run(
+            [sys.executable, os.path.join(BENCH, "bench.py"),
+             "--config", os.path.join(ROOT, "config.example.json"), "stage1", "--only"],
+            capture_output=True, text=True, encoding="utf-8", env=env,
+        )
+        self.assertEqual(p.returncode, 2)
+
+        # 2) Direct cmd_stage call with empty list `only=[]` also refuses before health_gate / run_slots
+        cfg = json.load(open(os.path.join(ROOT, "config.example.json"), encoding="utf-8"))
+        args = types.SimpleNamespace(only=[], suite=None, batch=None, sub_suite_dir=None, suite_dir=None, no_gate=False)
+        with mock.patch.object(bench_mod, "cfg_load", return_value=cfg), \
+             mock.patch.object(bench_mod, "health_gate", side_effect=AssertionError("health_gate must not run")), \
+             mock.patch.object(bench_mod, "run_slots", side_effect=AssertionError("run_slots must not run")):
+            rc = bench_mod.cmd_stage(args, "stage1")
+        self.assertEqual(rc, 2)
+
+    def test_05_overview_and_html_pareto_handle_missing_and_partial_usage(self):
+        import html_report
+
+        with tempfile.TemporaryDirectory() as td:
+            res_std = [
+                {"arm": "std", "task_id": "know-mmlupro-1", "rep": 0, "rid": "s1", "dimension": "知识",
+                 "status": "ok", "wall_s": 10.0, "graded": True, "pass": True, "tag": "s1", "ts": 100.0, "host": "linux", "detail": {}},
+                {"arm": "std", "task_id": "know-mmlupro-2", "rep": 0, "rid": "s2", "dimension": "知识",
+                 "status": "ok", "wall_s": 10.0, "graded": True, "pass": True, "tag": "s2", "ts": 100.0, "host": "linux", "detail": {}},
+            ]
+            # ptc_none: completely missing token usage (HTTP 200 + dur_s only)
+            res_none = [
+                {"arm": "ptc_none", "task_id": "know-mmlupro-1", "rep": 0, "rid": "n1", "dimension": "知识",
+                 "status": "ok", "wall_s": 8.0, "graded": True, "pass": True, "tag": "n1", "ts": 100.0, "host": "linux", "detail": {}},
+                {"arm": "ptc_none", "task_id": "know-mmlupro-2", "rep": 0, "rid": "n2", "dimension": "知识",
+                 "status": "ok", "wall_s": 8.0, "graded": True, "pass": True, "tag": "n2", "ts": 100.0, "host": "linux", "detail": {}},
+            ]
+            # ptc_part: 1 of 2 runs has full usage (and passed), 1 run is missing usage (and also passed)
+            res_part = [
+                {"arm": "ptc_part", "task_id": "know-mmlupro-1", "rep": 0, "rid": "p1", "dimension": "知识",
+                 "status": "ok", "wall_s": 8.0, "graded": True, "pass": True, "tag": "p1", "ts": 100.0, "host": "linux", "detail": {}},
+                {"arm": "ptc_part", "task_id": "know-mmlupro-2", "rep": 0, "rid": "p2", "dimension": "知识",
+                 "status": "ok", "wall_s": 8.0, "graded": True, "pass": True, "tag": "p2", "ts": 100.0, "host": "linux", "detail": {}},
+            ]
+            usage_rows = [
+                {"tag": "s1", "status": 200, "dur_s": 2.0, "input_tokens": 1_000_000, "output_tokens": 1_000_000},
+                {"tag": "s2", "status": 200, "dur_s": 2.0, "input_tokens": 1_000_000, "output_tokens": 1_000_000},
+                {"tag": "n1", "status": 200, "dur_s": 1.5},
+                {"tag": "n2", "status": 200, "dur_s": 1.5},
+                {"tag": "p1", "status": 200, "dur_s": 1.5, "input_tokens": 1_000_000, "output_tokens": 1_000_000},
+                {"tag": "p2", "status": 200, "dur_s": 1.5},
+            ]
+            for fn, rows in (("results_std_r0.jsonl", res_std), ("results_ptc_none_r0.jsonl", res_none),
+                             ("results_ptc_part_r0.jsonl", res_part), ("usage_all.jsonl", usage_rows)):
+                with open(os.path.join(td, fn), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+
+            out_md = os.path.join(td, "report.md")
+            out_json = os.path.join(td, "report.json")
+            env = dict(os.environ, PYTHONUTF8="1")
+            p = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                "--runs", td, "--base", "std", "--out", out_md, "--json-out", out_json],
+                               capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            rep = json.load(open(out_json, encoding="utf-8"))
+            md = open(out_md, encoding="utf-8").read()
+            ov = {o["arm"]: o for o in rep["overview"]}
+
+            # Completely missing arm -> null cost & cost_per_correct (NOT 0.0!)
+            self.assertIsNone(ov["ptc_none"]["cost"])
+            self.assertIsNone(ov["ptc_none"]["cost_per_correct"])
+            self.assertEqual(ov["ptc_none"]["usage_ok"], 0)
+            self.assertEqual(ov["ptc_none"]["usage_missing"], 2)
+            self.assertIsNone(rep["dimensions"][0]["arms"]["ptc_none"]["cost"])
+
+            # Partially missing arm -> known subtotal with coverage flag and covered-only denominator!
+            self.assertTrue(ov["ptc_part"]["cost_partial"])
+            self.assertEqual(ov["ptc_part"]["usage_ok"], 1)
+            self.assertAlmostEqual(ov["ptc_part"]["cost"], 10.0, places=4)
+            # Only 1 correct run has usage -> cost_per_correct = 10.0 / 1 = 10.0 (NOT 10.0 / 2 = 5.0!)
+            self.assertAlmostEqual(ov["ptc_part"]["cost_per_correct"], 10.0, places=4)
+            self.assertIn("已知 1/2", md)
+
+            # HTML report renders valid JS and skips null-cost points on Pareto cost chart
+            doc = html_report.render_html(rep)
+            self.assertIn("已跳过缺完整记账臂", doc)
+            self.assertIn("plotPts", doc)
+
+    def test_06_partial_token_fields_missing_output_marked_missing_not_fake_ratio(self):
+        # Unit check on protocol combinations (explicit 0 valid, missing either side invalid)
+        self.assertIsNotNone(analyze.parse_usage_tokens({"input_tokens": 1000, "output_tokens": 0}))
+        self.assertIsNotNone(analyze.parse_usage_tokens({"prompt_tokens": 1000, "completion_tokens": 0}))
+        self.assertIsNotNone(analyze.parse_usage_tokens({"prompt_cache_hit_tokens": 500, "prompt_cache_miss_tokens": 500, "completion_tokens": 10}))
+        self.assertIsNone(analyze.parse_usage_tokens({"input_tokens": 1_000_000}))
+        self.assertIsNone(analyze.parse_usage_tokens({"output_tokens": 1_000_000}))
+        self.assertIsNone(analyze.parse_usage_tokens({"prompt_tokens": 1_000_000}))
+        self.assertIsNone(analyze.parse_usage_tokens({"prompt_cache_hit_tokens": 500, "completion_tokens": 10}))
+
+        with tempfile.TemporaryDirectory() as td:
+            res_std = [{"arm": "std", "task_id": "know-mmlupro-1", "rep": 0, "rid": "s1", "dimension": "知识",
+                        "status": "ok", "wall_s": 10.0, "graded": True, "pass": True, "tag": "s1", "ts": 100.0, "host": "linux", "detail": {}}]
+            res_ptc = [{"arm": "ptc", "task_id": "know-mmlupro-1", "rep": 0, "rid": "p1", "dimension": "知识",
+                        "status": "ok", "wall_s": 9.0, "graded": True, "pass": True, "tag": "p1", "ts": 100.0, "host": "linux", "detail": {}}]
+            usage_std = [{"tag": "s1", "status": 200, "dur_s": 2.0, "tool_calls": 1, "input_tokens": 1_000_000, "output_tokens": 1_000_000}]
+            # Only input_tokens present, output_tokens missing!
+            usage_ptc = [{"tag": "p1", "status": 200, "dur_s": 3.0, "tool_calls": 2, "input_tokens": 1_000_000}]
+            for fn, rows in (("results_std_r0.jsonl", res_std), ("results_ptc_r0.jsonl", res_ptc),
+                             ("usage_std_r0.jsonl", usage_std), ("usage_ptc_r0.jsonl", usage_ptc)):
+                with open(os.path.join(td, fn), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+
+            loaded = analyze.load(td, analyze.PRICE_DEFAULT)
+            p_rec = loaded["ptc"][("know-mmlupro-1", 0)]
+            self.assertTrue(p_rec["usage_missing"])
+            self.assertEqual(p_rec["usage"]["requests"], 1)
+            self.assertAlmostEqual(p_rec["usage"]["api_s"], 3.0, places=4)
+            self.assertEqual(p_rec["usage"]["tool_calls"], 2)
+
+            out_json = os.path.join(td, "report.json")
+            env = dict(os.environ, PYTHONUTF8="1")
+            p = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                "--runs", td, "--base", "std", "--json-out", out_json],
+                               capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            rep = json.load(open(out_json, encoding="utf-8"))
+            health = {h["arm"]: h for h in rep["health"]}
+            ov = {o["arm"]: o for o in rep["overview"]}
+            self.assertEqual(health["ptc"]["usage_missing"], 1)
+            self.assertIsNone(rep["paired"][0]["cost_ratio"])
+            self.assertIsNone(ov["ptc"]["cost"])
+
+    def test_07_work_missing_is_infrastructure_error_and_recoverable(self):
+        import external_suite
+
+        with tempfile.TemporaryDirectory() as td:
+            tasks_dir = os.path.join(td, "tasks")
+            tdir = os.path.join(tasks_dir, "q1")
+            os.makedirs(os.path.join(tdir, "workspace"))
+            os.makedirs(os.path.join(tdir, "hidden"))
+            json.dump({"task_id": "q1", "role": "main", "dimension": "知识", "source": "ext",
+                       "grader": "exact_int", "prompt": "reply 42"},
+                      open(os.path.join(tdir, "task.json"), "w", encoding="utf-8"))
+            json.dump({"answer": 42}, open(os.path.join(tdir, "hidden", "answer.json"), "w", encoding="utf-8"))
+            sha = external_suite.task_fingerprint(external_suite.load_task_dir(tdir), tdir)
+
+            runs_dir = os.path.join(td, "runs")
+            os.makedirs(runs_dir)
+            att = {"arm": "std", "task_id": "q1", "task_sha": sha, "rep": 0, "rid": "rid_miss",
+                   "graded": True, "status": "ok", "ts": 1.0}
+            open(os.path.join(runs_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8").write(json.dumps(att) + "\n")
+
+            env = dict(os.environ, PYTHONUTF8="1")
+            # 1) Missing _logs/rid_miss/work -> grade_runs exits non-zero (1) and writes grader_error=work_missing
+            p1 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"), "--runs", runs_dir, "--tasks", tasks_dir],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p1.returncode, 1)
+            res_fp = os.path.join(runs_dir, "results_std_r0.jsonl")
+            r1 = json.loads(open(res_fp, encoding="utf-8").read().strip())
+            self.assertEqual(r1["status"], "work_missing")
+            self.assertFalse(r1["graded"])
+            self.assertEqual(r1["detail"].get("grader_error"), "work_missing")
+
+            # 2) _verify_graded_results catches work_missing even if detail had no grader_error key
+            want = [("std", "q1", 0)]
+            last = {("std", "q1", 0): att}
+            miss_r, err_r = bench_mod._verify_graded_results(runs_dir, want, last)
+            self.assertEqual(miss_r, [])
+            self.assertEqual(err_r, [("std", "q1", 0)])
+            legacy_wm = dict(r1, detail={"error": "missing"})
+            open(res_fp, "w", encoding="utf-8").write(json.dumps(legacy_wm) + "\n")
+            miss_r2, err_r2 = bench_mod._verify_graded_results(runs_dir, want, last)
+            self.assertEqual(err_r2, [("std", "q1", 0)])
+
+            # 3) Restore _logs/rid_miss/work and re-run plain grade_runs (no --regrade) -> recovers & passes!
+            wdir = os.path.join(runs_dir, "_logs", "rid_miss", "work")
+            os.makedirs(wdir)
+            open(os.path.join(wdir, "ANSWER.txt"), "w", encoding="utf-8").write("42\n")
+            p2 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"), "--runs", runs_dir, "--tasks", tasks_dir],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            rows = [json.loads(l) for l in open(res_fp, encoding="utf-8") if l.strip()]
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["pass"])
+            self.assertTrue(rows[0]["graded"])
+            self.assertEqual(bench_mod._verify_graded_results(runs_dir, want, last), ([], []))
+
+    def test_08_stage_summary_filters_usage_errors_to_planned_runs_only(self):
+        import external_suite
+
+        with tempfile.TemporaryDirectory() as td:
+            tasks_dir = os.path.join(td, "tasks")
+            tdir = os.path.join(tasks_dir, "T_CUR")
+            os.makedirs(os.path.join(tdir, "workspace"))
+            json.dump({"task_id": "T_CUR", "role": "main", "dimension": "知识", "source": "self",
+                       "grader": "exact_int", "prompt": "T_CUR"},
+                      open(os.path.join(tdir, "task.json"), "w", encoding="utf-8"))
+            sha = external_suite.task_fingerprint(external_suite.load_task_dir(tdir), tdir)
+
+            out_dir = os.path.join(td, "runs")
+            os.makedirs(out_dir)
+            open(os.path.join(out_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"arm": "std", "task_id": "T_CUR", "task_sha": sha, "rep": 0, "rid": "cur1", "tag": "cur1",
+                            "status": "ok", "graded": True, "ts": 10.0}) + "\n"
+            )
+            # Current run returned 200, while an unrelated historical run returned 503
+            with open(os.path.join(out_dir, "usage_std_r0.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"tag": "cur1", "status": 200, "dur_s": 1.0}) + "\n")
+                f.write(json.dumps({"tag": "hist_unrelated", "status": 503, "dur_s": 0.5}) + "\n")
+
+            self.assertTrue(bench_mod.stage_summary({}, [("std", [0])], out_dir, only={"T_CUR"}, split="all", tasks_dir=tasks_dir))
+
+            # If current run itself had a 503 -> stage_summary MUST fail
+            with open(os.path.join(out_dir, "usage_std_r0.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({"tag": "cur1", "status": 503, "dur_s": 0.5}) + "\n")
+            self.assertFalse(bench_mod.stage_summary({}, [("std", [0])], out_dir, only={"T_CUR"}, split="all", tasks_dir=tasks_dir))
+
+    def test_09_baseline_snapshot_reprices_under_current_price_table_and_discloses(self):
+        import snapshot as snap_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg1 = os.path.join(td, "cfg1.json")
+            cfg2 = os.path.join(td, "cfg2.json")
+            json.dump({"currency": "CNY", "pricing_cny_per_mtok": {"cache_hit": 1.0, "cache_miss": 1.0, "output": 1.0}},
+                      open(cfg1, "w", encoding="utf-8"))
+            json.dump({"currency": "CNY", "pricing_cny_per_mtok": {"cache_hit": 2.0, "cache_miss": 2.0, "output": 2.0}},
+                      open(cfg2, "w", encoding="utf-8"))
+
+            runs1 = os.path.join(td, "runs1")
+            runs2 = os.path.join(td, "runs2")
+            os.makedirs(runs1); os.makedirs(runs2)
+            open(os.path.join(runs1, "results_std_r0.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"arm": "std", "task_id": "know-mmlupro-1", "task_sha": "sha1", "rep": 0, "rid": "s1",
+                            "dimension": "知识", "status": "ok", "wall_s": 10.0, "graded": True, "pass": True,
+                            "tag": "s1", "ts": 100.0, "host": "linux", "detail": {}}) + "\n"
+            )
+            open(os.path.join(runs1, "usage_std_r0.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"tag": "s1", "status": 200, "dur_s": 2.0, "input_tokens": 1_000_000, "output_tokens": 1_000_000}) + "\n"
+            )
+            snap_path = os.path.join(td, "std_snap.json")
+            snap = snap_mod.export_snapshot(runs1, "std", snap_path, cfg_path=cfg1)
+            self.assertEqual(snap["currency"], "¥")
+            self.assertAlmostEqual(snap["records"][0]["usage"]["cost"], 2.0, places=4)
+
+            open(os.path.join(runs2, "results_ptc_r0.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"arm": "ptc", "task_id": "know-mmlupro-1", "task_sha": "sha1", "rep": 0, "rid": "p1",
+                            "dimension": "知识", "status": "ok", "wall_s": 10.0, "graded": True, "pass": True,
+                            "tag": "p1", "ts": 100.0, "host": "linux", "detail": {}}) + "\n"
+            )
+            open(os.path.join(runs2, "usage_ptc_r0.jsonl"), "w", encoding="utf-8").write(
+                json.dumps({"tag": "p1", "status": 200, "dur_s": 2.0, "input_tokens": 1_000_000, "output_tokens": 1_000_000}) + "\n"
+            )
+
+            out_json = os.path.join(td, "rep.json")
+            out_md = os.path.join(td, "rep.md")
+            env = dict(os.environ, PYTHONUTF8="1")
+            p1 = subprocess.run([sys.executable, os.path.join(BENCH, "analyze.py"),
+                                 "--runs", runs2, "--baseline", snap_path, "--base", "std",
+                                 "--config", cfg2, "--out", out_md, "--json-out", out_json],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            rep = json.load(open(out_json, encoding="utf-8"))
+            self.assertAlmostEqual(rep["paired"][0]["tok_ratio"], 1.0, places=4)
+            self.assertAlmostEqual(rep["paired"][0]["cost_ratio"], 1.0, places=4)
+            self.assertTrue(any("价表" in n for n in rep["meta"]["baseline_notes"]))
+            self.assertAlmostEqual(rep["meta"]["baseline_recorded_cost"]["cost_recorded"], 2.0, places=4)
+            ov = {o["arm"]: o for o in rep["overview"]}
+            self.assertAlmostEqual(ov["std"]["cost"], 4.0, places=4)
+            self.assertAlmostEqual(ov["std"]["cost_recorded"], 2.0, places=4)
+
+            sc_out = os.path.join(td, "sc")
+            p2 = subprocess.run([sys.executable, os.path.join(BENCH, "scorecard.py"),
+                                 "--runs", runs2, "--baseline", snap_path, "--base", "std",
+                                 "--config", cfg2, "--out", sc_out],
+                                capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            sc = json.load(open(sc_out + ".json", encoding="utf-8"))
+            self.assertAlmostEqual(sc["cost"]["ptc"]["cost_ratio"], 1.0, places=4)
+            self.assertTrue(any("价表" in n for n in sc["notes"]))
+
+    def test_10_external_office_structural_grades_via_docker_entry(self):
+        import external_suite
+        import grade_runs
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            suite_dir = os.path.join(td, "office_suite")
+            tdir = os.path.join(suite_dir, "O01")
+            runs_dir = os.path.join(td, "runs")
+            wdir = os.path.join(runs_dir, "_logs", "rid_o1", "work")
+            os.makedirs(os.path.join(tdir, "inputs"))
+            os.makedirs(os.path.join(wdir, "deliverables"))
+            open(os.path.join(tdir, "inputs", "src.csv"), "w", encoding="utf-8").write("id,val\n1,10\n")
+            open(os.path.join(tdir, "prompt.md"), "w", encoding="utf-8").write("Produce deliverables/out.csv")
+            json.dump({"task_id": "O01", "outputs": {"out.csv": {"headers": ["id", "val"], "key": "id"}}},
+                      open(os.path.join(tdir, "task_manifest.json"), "w", encoding="utf-8"))
+            open(os.path.join(wdir, "deliverables", "out.csv"), "w", encoding="utf-8").write("id,val\n1,10\n")
+            sha = external_suite.task_fingerprint(external_suite.load_task_dir(tdir), tdir)
+            att = {"arm": "std", "task_id": "O01", "task_sha": sha, "rep": 0, "rid": "rid_o1", "graded": True, "status": "ok"}
+
+            docker_calls = []
+
+            def fake_docker_run(cmd, **kwargs):
+                docker_calls.append(cmd)
+                task_mount = next(a for a in cmd if a.endswith(":/task:ro"))[:-len(":/task:ro")]
+                work_mount = next(a for a in cmd if a.endswith(":/work:rw"))[:-len(":/work:rw")]
+                # Staged /task mount MUST have task_manifest.json + inputs/ (and no task.json FileNotFoundError!)
+                self.assertTrue(os.path.isfile(os.path.join(task_mount, "task_manifest.json")))
+                self.assertTrue(os.path.isdir(os.path.join(task_mount, "inputs")))
+                g = grade.grade(task_mount, work_mount)
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(g, ensure_ascii=False) + "\n", stderr="")
+
+            with mock.patch("subprocess.run", side_effect=fake_docker_run):
+                r = grade_runs.grade_one(att, suite_dir, runs_dir, use_docker=True)
+
+            self.assertEqual(len(docker_calls), 1)
+            self.assertTrue(r["pass"])
+            self.assertTrue(r["graded_on"].endswith("+docker"))
+            self.assertEqual(r["detail"].get("mode"), "structural_only")
 
 
 if __name__ == "__main__":

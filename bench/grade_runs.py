@@ -74,7 +74,79 @@ def _task_uses_external_cmd(tdir, grader_cmd=None):
     return False
 
 
-def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None):
+def _suite_catalog(tasks_dir, grader_cmd=None):
+    """加载目标题库的题号→目录/指纹/题源索引，用于在评分和重评时精确界定套件范围。"""
+    tasks_abs = os.path.abspath(tasks_dir)
+    is_ext = os.path.normcase(tasks_abs) != os.path.normcase(os.path.abspath(TASKS))
+    by_id = {}
+    if os.path.isdir(tasks_abs):
+        for t in external_suite.load_tasks_from_dir(tasks_abs, split="all", grader_cmd=grader_cmd):
+            tdir = t["_task_dir"]
+            by_id[t["task_id"]] = {
+                "task": t,
+                "tdir": tdir,
+                "sha": external_suite.task_fingerprint(t, tdir),
+                "source": t.get("source"),
+            }
+    return by_id, is_ext
+
+
+def _record_scope_status(rec, catalog, is_ext, legacy_unhashed="auto", att_by_rid=None):
+    """判定记录是否属于当前 --tasks 套件。
+    返回 (matched: bool, reason: str)：
+      - 'match'：指纹匹配（或显式允许的无指纹旧记录）
+      - 'not_in_suite'：题号不在目标套件中
+      - 'sha_mismatch'：记录带有不同的 task_sha，属于其它套件或旧版本题目
+      - 'unhashed_skipped'：旧记录缺少 task_sha，按当前策略跳过
+    """
+    tid = rec.get("task_id")
+    info = catalog.get(tid)
+    if not info:
+        return False, "not_in_suite"
+    rsha = rec.get("task_sha")
+    if not rsha and att_by_rid and rec.get("rid") in att_by_rid:
+        rsha = att_by_rid[rec["rid"]].get("task_sha")
+    if rsha:
+        if rsha == info["sha"]:
+            return True, "match"
+        return False, "sha_mismatch"
+    # 没有 task_sha 的旧记录：按显式策略处理
+    if legacy_unhashed == "skip":
+        return False, "unhashed_skipped"
+    if legacy_unhashed == "include":
+        return True, "match"
+    # auto：内置 tasks/ 且题源一致（或旧记录未记 source）时兼容；外部套件默认跳过，防止跨套件误覆盖
+    if is_ext:
+        return False, "unhashed_skipped"
+    if info.get("source") and rec.get("source") and rec.get("source") != info.get("source"):
+        return False, "unhashed_skipped"
+    return True, "match"
+
+
+def _prune_stale_work_missing(fp, rid):
+    """恢复归档并补评成功后，移除同一结果文件里该 rid 的旧 work_missing 占位行。"""
+    if not rid or not os.path.isfile(fp):
+        return
+    keep = []
+    changed = False
+    for line in open(fp, encoding="utf-8"):
+        try:
+            obj = json.loads(line)
+        except Exception:
+            keep.append(line)
+            continue
+        if obj.get("rid") == rid and obj.get("status") == "work_missing":
+            changed = True
+            continue
+        keep.append(line if line.endswith("\n") else line + "\n")
+    if changed:
+        tmp = fp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        os.replace(tmp, fp)
+
+
+def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catalog=None):
     """一条作答记录 → 一条结果记录（作答字段原样保留，补上 pass/frac/detail 和评分信息）。"""
     r = dict(att)
     r["graded_at"] = time.time(); r["grader_node"] = socket.gethostname()
@@ -83,18 +155,39 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None):
         r.update({"pass": False, "frac": 0.0})
         r["detail"] = att.get("detail") or {"skipped": att.get("status")}
         return r
-    tdir = os.path.join(tasks_dir, att["task_id"])
+    info = catalog.get(att["task_id"]) if isinstance(catalog, dict) else None
+    tdir = info["tdir"] if info else os.path.join(tasks_dir, att["task_id"])
     if not os.path.isdir(tdir) and os.path.isdir(tasks_dir):
-        for _t in external_suite.load_tasks_from_dir(tasks_dir, split="all"):
+        for _t in external_suite.load_tasks_from_dir(tasks_dir, split="all", grader_cmd=grader_cmd):
             if _t["task_id"] == att["task_id"]:
                 tdir = _t["_task_dir"]
                 break
     work = os.path.join(runs_dir, "_logs", att["rid"], "work")
     if not os.path.isdir(tdir) or not os.path.isdir(work):
         r["graded_on"] = _host() + ("+docker" if use_docker else "")
-        r.update({"pass": False, "frac": 0.0, "graded": False, "status": "work_missing",
-                  "detail": {"error": "题目目录或答卷存档不存在", "task_dir": os.path.isdir(tdir), "work": os.path.isdir(work)}})
+        r.update({
+            "pass": False, "frac": 0.0, "graded": False, "status": "work_missing",
+            "detail": {
+                "grader_error": "work_missing",
+                "error": "题目目录或答卷存档不存在",
+                "task_dir": os.path.isdir(tdir),
+                "work": os.path.isdir(work),
+            },
+        })
         return r
+    # 指纹二次防线：即使直接调用 grade_one，也不能拿另一套题的答案去判不同 task_sha 的答卷
+    att_sha = att.get("task_sha")
+    if att_sha:
+        exp_sha = info["sha"] if info else None
+        if exp_sha is None:
+            _loaded_t = external_suite.load_task_dir(tdir, grader_cmd=grader_cmd)
+            if _loaded_t is not None:
+                exp_sha = external_suite.task_fingerprint(_loaded_t, tdir)
+        if exp_sha and att_sha != exp_sha:
+            raise ValueError(
+                f"题目指纹不匹配（task_id={att['task_id']}，作答 task_sha={att_sha}，目标题库 task_sha={exp_sha}）："
+                f"拒绝按另一套题的标准评分。"
+            )
     if use_docker and _task_uses_external_cmd(tdir, grader_cmd=grader_cmd):
         raise ValueError(
             "不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd / external_cmd）混用："
@@ -120,11 +213,13 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", required=True); ap.add_argument("--tasks", default=TASKS)
-    ap.add_argument("--regrade", action="store_true", help="已评过的也重新评（旧结果先备份）")
-    ap.add_argument("--prefix", nargs="*", help="只评这些题号前缀")
+    ap.add_argument("--regrade", action="store_true", help="已评过的也重新评（仅限当前 --tasks 套件范围，旧结果先备份）")
+    ap.add_argument("--prefix", nargs="+", help="只评这些题号前缀")
     ap.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分（防被测代码读宿主机）")
     ap.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（也可在 config.json 设 external_grader_cmd）")
     ap.add_argument("--config", default=None, help="可选配置文件路径，用于读取 external_grader_cmd")
+    ap.add_argument("--legacy-unhashed", choices=["auto", "include", "skip"], default="auto",
+                    help="缺少 task_sha 的旧记录处理策略：auto（内置题库按题源兼容、外部套件默认跳过）/ include（纳入）/ skip（一律跳过）")
     a = ap.parse_args()
     grader_cmd = a.grader_cmd
     if isinstance(grader_cmd, str) and grader_cmd.strip().startswith("["):
@@ -141,51 +236,101 @@ def main():
         print("✘ 不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd）同时使用：外部判分器不能静默回退到宿主机运行。请去掉 --docker，或改用内置判分器。")
         return 2
     runs = os.path.abspath(a.runs)
-    atts = []
+    catalog, is_ext = _suite_catalog(a.tasks, grader_cmd=grader_cmd)
+    all_atts = []
     for fp in sorted(glob.glob(os.path.join(runs, "attempts_*.jsonl"))):
-        atts += list(_lines(fp))
+        all_atts += list(_lines(fp))
     # 同一 rid 出现多次（文件被复制过 / 续跑写了两次）只判一次：分析链路按 (臂, 题, 遍) 去重能兜住，
     # 但 calibrate.py 与 sample_size.py 是按行读的，重复行会改变「两次预跑全对/全错」的判定（审计 P2-3）。
     _seen, _uniq = set(), []
-    for x in atts:
+    for x in all_atts:
         rid = x.get("rid")
         if not rid or rid in _seen:
             continue
         _seen.add(rid)
         _uniq.append(x)
-    if len(_uniq) != len(atts):
-        print("去重：%d 条作答里有 %d 条重复 rid，已按首次出现保留" % (len(atts), len(atts) - len(_uniq)))
-    atts = _uniq
-    if a.prefix:
-        atts = [x for x in atts if any(x.get("task_id", "").startswith(p) for p in a.prefix)]
-    done = set()
+    if len(_uniq) != len(all_atts):
+        print("去重：%d 条作答里有 %d 条重复 rid，已按首次出现保留" % (len(all_atts), len(all_atts) - len(_uniq)))
+    all_atts = _uniq
+    att_by_rid = {x["rid"]: x for x in all_atts if x.get("rid")}
+
+    atts = []
+    skip_counts = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
+    for x in all_atts:
+        if a.prefix and not any(x.get("task_id", "").startswith(p) for p in a.prefix):
+            continue
+        matched, reason = _record_scope_status(x, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
+        if matched:
+            atts.append(x)
+        else:
+            skip_counts[reason] = skip_counts.get(reason, 0) + 1
+
     res_files = sorted(glob.glob(os.path.join(runs, "results_*.jsonl")))
-    for fp in res_files:
-        for r in _lines(fp):
-            if r.get("rid"):
-                done.add(r["rid"])
     att_rids = {x.get("rid") for x in atts}
     if a.regrade:
-        bak = os.path.join(runs, f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}")
-        os.makedirs(bak, exist_ok=True)
-        for fp in res_files:
-            shutil.copy(fp, bak)
-        # 旧版（跑完马上评分）留下的结果没有作答记录：答卷还在的，把它当作答记录重新评
+        # 先按所选套件指纹 + --prefix + --legacy-unhashed 精确确定重评范围，再备份并只替换范围内的成绩
+        regrade_skip = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
+        plan_writes = []
+        extra_atts = []
+        removed_count = 0
         for fp in res_files:
             keep = []
+            fp_removed = 0
             for r in _lines(fp):
-                hit = (not a.prefix) or any(r.get("task_id", "").startswith(p) for p in a.prefix)
-                if hit and r.get("rid") not in att_rids and os.path.isdir(os.path.join(runs, "_logs", str(r.get("rid")), "work")):
+                pref_ok = (not a.prefix) or any(r.get("task_id", "").startswith(p) for p in a.prefix)
+                in_scope, reason = _record_scope_status(r, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
+                hit = pref_ok and in_scope
+                if pref_ok and not in_scope:
+                    regrade_skip[reason] = regrade_skip.get(reason, 0) + 1
+                rid = r.get("rid")
+                if hit and rid not in att_rids and os.path.isdir(os.path.join(runs, "_logs", str(rid), "work")):
+                    # 旧版（跑完马上评分）留下的结果没有作答记录：在当前套件范围内且答卷还在的，转成待重评作答
                     x = {k: v for k, v in r.items() if k not in ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node")}
-                    atts.append(x); att_rids.add(x["rid"])
-                elif not (hit and r.get("rid") in att_rids):
-                    keep.append(r)  # 不在本次重评范围、或答卷已丢的，原样保留
-            tmp = fp + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in keep)
-            os.replace(tmp, fp)
-        done = set()
-        print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/")
+                    extra_atts.append(x); att_rids.add(rid)
+                    fp_removed += 1
+                elif hit and rid in att_rids:
+                    fp_removed += 1
+                else:
+                    keep.append(r)  # 不在当前套件/前缀/策略范围、或答卷已丢的，原样保留
+            if fp_removed:
+                plan_writes.append((fp, keep))
+                removed_count += fp_removed
+        if extra_atts:
+            atts.extend(extra_atts)
+        if plan_writes:
+            bak = os.path.join(runs, f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}")
+            os.makedirs(bak, exist_ok=True)
+            for fp in res_files:
+                shutil.copy(fp, bak)
+            for fp, keep in plan_writes:
+                tmp = fp + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in keep)
+                os.replace(tmp, fp)
+            print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/（替换范围内 {removed_count} 条）")
+        if regrade_skip["sha_mismatch"] or regrade_skip["unhashed_skipped"]:
+            parts = []
+            if regrade_skip["sha_mismatch"]:
+                parts.append(f"指纹不同跳过 {regrade_skip['sha_mismatch']} 条")
+            if regrade_skip["unhashed_skipped"]:
+                parts.append(f"无指纹旧记录跳过 {regrade_skip['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
+            print("重评范围隔离：" + "；".join(parts))
+
+    if skip_counts["sha_mismatch"] or skip_counts["unhashed_skipped"]:
+        parts = []
+        if skip_counts["sha_mismatch"]:
+            parts.append(f"作答指纹与当前题库不同跳过 {skip_counts['sha_mismatch']} 条")
+        if skip_counts["unhashed_skipped"]:
+            parts.append(f"无指纹旧作答跳过 {skip_counts['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
+        print("评分范围过滤：" + "；".join(parts))
+
+    done = set()
+    for fp in res_files:
+        for r in _lines(fp):
+            # work_missing 不占位：归档目录恢复后重新运行普通 grade 即可补评
+            if r.get("rid") and r.get("status") != "work_missing":
+                done.add(r["rid"])
+
     todo = [x for x in atts if x.get("rid") not in done]
     if not todo:
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
@@ -194,18 +339,21 @@ def main():
     n_pass = n_err = 0; t0 = time.time()
     for i, x in enumerate(todo, 1):
         try:
-            r = grade_one(x, a.tasks, runs, use_docker=a.docker, grader_cmd=grader_cmd)
+            r = grade_one(x, a.tasks, runs, use_docker=a.docker, grader_cmd=grader_cmd, catalog=catalog)
         except Exception as ex:  # 评分阶段的异常不影响作答记录，修好后再跑 grade 即可补评
             print(f"  ✘ {x.get('task_id')} {x.get('rid')} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
             n_err += 1; continue
-        n_pass += bool(r["pass"]); n_err += "grader_error" in (r.get("detail") or {})
+        is_err = ("grader_error" in (r.get("detail") or {})
+                  or (x.get("graded", True) is not False and (r.get("graded") is False or r.get("status") == "work_missing")))
+        n_pass += bool(r["pass"]); n_err += int(is_err)
         fp = os.path.join(runs, f"results_{r['arm']}_r{r['rep']}.jsonl")
+        _prune_stale_work_missing(fp, r.get("rid"))
         with open(fp, "a", encoding="utf-8") as f:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
         if i % 25 == 0 or i == len(todo):
             print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.time() - t0:.0f}s")
     if n_err:
-        print(f"  注意：{n_err} 份判分器报错（detail 里有 grader_error）。多半是评分机缺工具（pytest/node/openpyxl），装好后 grade --regrade。")
+        print(f"  注意：{n_err} 份判分器报错或答卷归档缺失（detail 里有 grader_error）。修好评分环境或恢复 _logs/<rid>/work 后重跑 grade。")
         return 1
     return 0
 

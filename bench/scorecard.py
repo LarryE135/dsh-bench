@@ -48,36 +48,42 @@ def axis_of(tid):
     return None
 
 
-def item_scores(recs):
+def _key_tid(k):
+    return k[0] if isinstance(k, tuple) else k
+
+
+def item_scores(recs, versioned=False):
     d = defaultdict(list)
     for r in recs:
-        d[r["task_id"]].append(1.0 if r["pass"] else 0.0)
+        k = (r["task_id"], str(r["task_sha"]) if r.get("task_sha") else None) if versioned else r["task_id"]
+        d[k].append(1.0 if r["pass"] else 0.0)
     return {t: sum(v) / len(v) for t, v in d.items()}
 
 
 def wmean(items, s, w):
-    den = sum(w.get(i, 1.0) for i in items)
-    return 100 * sum(s[i] * w.get(i, 1.0) for i in items) / den if den else float("nan")
+    den = sum(w.get(_key_tid(i), 1.0) for i in items)
+    return 100 * sum(s[i] * w.get(_key_tid(i), 1.0) for i in items) / den if den else float("nan")
 
 
 def compute(scores, weights, base, n_boot=2000):
-    """scores: arm -> {task: s}；返回轴分/区间/Δ/维度分/综合分。"""
+    """scores: arm -> {task_or_(task,sha): s}；返回轴分/区间/Δ/维度分/综合分。"""
     rng = random.Random(SEED)
     if not scores:
         print("  评分卡跳过：还没有任何判分结果")
         return {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {}}
     common = set.intersection(*(set(v) for v in scores.values())) if len(scores) > 0 else set()  # v1.7.2：空输入不再 TypeError
     if not common:
-        print("  评分卡跳过：没有任何一道题是各臂都跑过的（先跑齐 stage1）")
+        print("  评分卡跳过：没有任何一道同版本题（task_id + task_sha 一致）是各臂都跑过的")
         return {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {}}
     by_axis = defaultdict(list)
-    for t in sorted(common):
-        a = axis_of(t)
+    sort_key = lambda x: (_key_tid(x), (x[1] or "") if isinstance(x, tuple) else "")
+    for t in sorted(common, key=sort_key):
+        a = axis_of(_key_tid(t))
         if a:
             by_axis[a].append(t)
     if not by_axis:
         # 外部套件（例如 --suite-dir 挂载的 O01–O08 / P01–P05）题号不带内置前缀时，归入「外部套件」单轴，避免空雷达崩掉
-        by_axis["外部套件"] = sorted(common)
+        by_axis["外部套件"] = sorted(common, key=sort_key)
     out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()}}
     boots = {arm: defaultdict(list) for arm in scores}
     for a, items in by_axis.items():
@@ -222,16 +228,23 @@ def main():
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
     a = ap.parse_args()
     cost_ratio = {}
+    notes = []
     if a.demo:
         recs, cost_ratio = demo_data()
+        use_versioned = False
     else:
         import analyze, suites
         price = analyze.load_price(a.config)
-        loaded = analyze.load(a.runs, price, platform=a.platform)
+        analyze.load(a.runs, price, platform=a.platform)
+        loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
         if a.baseline:
             import snapshot as _snap
-            snap_meta, snap_recs = _snap.load_snapshot(a.baseline)
-            loaded[snap_meta.get("arm") or a.base] = snap_recs
+            snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline)
+            snap_v, price_note, _ = analyze.reprice_snapshot(snap_meta, snap_v, price, analyze.CUR)
+            if price_note:
+                notes.append(price_note)
+                print(price_note)
+            loaded[snap_meta.get("arm") or a.base] = snap_v
         suite_set = suites.load_suite(a.suite)["task_set"] if a.suite else None
         if a.platform or a.batch or suite_set is not None:
             batch_of = {}
@@ -247,18 +260,22 @@ def main():
                 if not loaded[arm]:
                     del loaded[arm]
         recs = {arm: list(v.values()) for arm, v in loaded.items()}
-        # 与 analyze.py 统一费用比口径（审计 R3）：只在「两臂都记到账的共同题」上按题均值之和求比
+        use_versioned = True
+        # 与 analyze.py 统一费用比口径（审计 R3 + R2-2）：只在「两臂同版本 (task_id, task_sha) 且都记到完整账」的共同题上按题均值之和求比
         B = loaded.get(a.base, {})
         for arm, A in loaded.items():
             if arm == a.base or not B:
                 continue
-            common = {t for t, _ in A} & {t for t, _ in B}
-            Aok = {k: v for k, v in A.items() if k[0] in common and not v.get("usage_missing")}
-            Bok = {k: v for k, v in B.items() if k[0] in common and not v.get("usage_missing")}
-            ccom = {t for t, _ in Aok} & {t for t, _ in Bok}
+            common, sha_mm, _, _ = analyze.pair_versioned(A, B)
+            if sha_mm:
+                notes.append(f"⚠ 臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但 task_sha 不一致，已从评分卡配对中排除")
+            common_set = set(common)
+            Aok = {k: v for k, v in A.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
+            Bok = {k: v for k, v in B.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
+            ccom = {(k[0], k[1]) for k in Aok} & {(k[0], k[1]) for k in Bok}
             if ccom:
-                ca = analyze.per_item({k: v for k, v in Aok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost", 0))
-                cb = analyze.per_item({k: v for k, v in Bok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost", 0))
+                ca = analyze.per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
+                cb = analyze.per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
                 den = sum(cb.values())
                 cost_ratio[arm] = (sum(ca.values()) / den) if den > 0 else None
     weights = {}
@@ -271,9 +288,11 @@ def main():
         weights = {t: 0.5 + (1 - sum(v) / len(v)) for t, v in pre.items()}
     rank = ["std", "ptc"]
     order = sorted(recs, key=lambda x: (x != a.base, rank.index(x) if x in rank else 9, x))
-    scores = {arm: item_scores(recs[arm]) for arm in order}  # 标准臂放第一列
+    scores = {arm: item_scores(recs[arm], versioned=use_versioned) for arm in order}  # 标准臂放第一列
     res = compute(scores, weights, a.base)
     if not res["axes"]:
+        for n in notes:
+            print(f"  {n}")
         return 1
     cost = {arm: {"cost_ratio": cr, "value_index": (res["overall"][arm] / res["overall"][a.base]) / cr}
             for arm, cr in cost_ratio.items() if cr is not None and cr > 0 and res["overall"].get(a.base, 0) > 0} if a.base in res["overall"] else None
@@ -284,8 +303,9 @@ def main():
     except ImportError as ex:
         print(f"! 没装 matplotlib，跳过图片（表格照样输出）：{ex}")
     md = table_md(res, a.base, cost)
-    open(a.out + ".md", "w", encoding="utf-8").write(f"# {title}\n\n权重：{a.weighting}\n\n" + md)
-    json.dump({"result": res, "cost": cost, "weighting": a.weighting}, open(a.out + ".json", "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=list)
+    note_md = "".join(f"> {n}\n\n" for n in notes)
+    open(a.out + ".md", "w", encoding="utf-8").write(f"# {title}\n\n权重：{a.weighting}\n\n{note_md}" + md)
+    json.dump({"result": res, "cost": cost, "weighting": a.weighting, "notes": notes}, open(a.out + ".json", "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=list)
     print(md)
     return 0
 

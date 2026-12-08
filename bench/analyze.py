@@ -45,17 +45,163 @@ def load_price(path):
 
 
 BLOCKED = {}
-_SEEN = {}  # v1.7.6：去重用（arm, task, rep）→ 最新记录
+_SEEN = {}  # 去重用 (arm, task, task_sha, rep) -> 最新记录
+VERSIONED = {}  # arm -> {(task_id, task_sha, rep): rec}，完整保留不同题目版本
 TOKEN_KEYS = (
     "prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
     "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
 )
 
 
+def _is_tok_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+
+def task_version(r):
+    """返回单条记录对应的题目指纹版本（无指纹旧记录返回 None）。"""
+    if not isinstance(r, dict):
+        return None
+    sha = r.get("task_sha")
+    return str(sha) if sha else None
+
+
+def parse_usage_tokens(u):
+    """按协议核对单次 API 请求计价所需的完整输入+输出 token 组合（显式 0 合法；缺任一侧返回 None）。
+    返回 (hit, miss, out) 或 None。"""
+    if not isinstance(u, dict):
+        return None
+    # OpenAI / DeepSeek 协议：completion_tokens + (prompt_cache_hit/miss_tokens 或 prompt_tokens)
+    if _is_tok_num(u.get("completion_tokens")):
+        out = float(u["completion_tokens"])
+        has_hit = _is_tok_num(u.get("prompt_cache_hit_tokens"))
+        has_miss = _is_tok_num(u.get("prompt_cache_miss_tokens"))
+        if has_hit and has_miss:
+            return float(u["prompt_cache_hit_tokens"]), float(u["prompt_cache_miss_tokens"]), out
+        if _is_tok_num(u.get("prompt_tokens")):
+            hit = float(u["prompt_cache_hit_tokens"]) if has_hit else 0.0
+            miss = float(u["prompt_cache_miss_tokens"]) if has_miss else max(0.0, float(u["prompt_tokens"]) - hit)
+            return hit, miss, out
+    # Anthropic Messages 协议：input_tokens + output_tokens（缓存读写字段可选）
+    if _is_tok_num(u.get("input_tokens")) and _is_tok_num(u.get("output_tokens")):
+        hit = float(u["cache_read_input_tokens"]) if _is_tok_num(u.get("cache_read_input_tokens")) else 0.0
+        miss = float(u["input_tokens"]) + (
+            float(u["cache_creation_input_tokens"]) if _is_tok_num(u.get("cache_creation_input_tokens")) else 0.0
+        )
+        return hit, miss, float(u["output_tokens"])
+    return None
+
+
+def reprice_usage(usage, price):
+    """按当前统一价表重算单条记录的 usage 费用；若与快照原账面金额不同，在 cost_recorded 保留原值。"""
+    if not isinstance(usage, dict):
+        return usage
+    hit = usage.get("hit")
+    miss = usage.get("miss")
+    out = usage.get("out")
+    if not (_is_tok_num(hit) and _is_tok_num(miss) and _is_tok_num(out)):
+        return usage
+    new_u = dict(usage)
+    old_cost = new_u.get("cost")
+    new_cost = (float(hit) * price["cache_hit"] + float(miss) * price["cache_miss"] + float(out) * price["output"]) / 1e6
+    new_nocache = ((float(hit) + float(miss)) * price["cache_miss"] + float(out) * price["output"]) / 1e6
+    if _is_tok_num(old_cost) and abs(float(old_cost) - new_cost) > 1e-12:
+        new_u.setdefault("cost_recorded", float(old_cost))
+    new_u["cost"] = new_cost
+    new_u["cost_nocache"] = new_nocache
+    return new_u
+
+
+def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
+    """把冻结基线快照按当前统一价表重算，返回 (repriced_recs, diff_note_or_None, recorded_cost_or_None)。"""
+    cur_cur = cur_currency or CUR
+    snap_price = snap_meta.get("pricing") or {}
+    snap_cur = snap_meta.get("currency")
+    price_keys = ("cache_hit", "cache_miss", "output")
+    price_changed = False
+    for k in price_keys:
+        if k in snap_price and k in price:
+            try:
+                if abs(float(snap_price[k]) - float(price[k])) > 1e-12:
+                    price_changed = True
+            except (TypeError, ValueError):
+                price_changed = True
+    cur_changed = bool(snap_cur and cur_cur and snap_cur != cur_cur)
+
+    repriced = {}
+    recorded_total = 0.0
+    repriced_total = 0.0
+    has_recorded = False
+    for k, r in snap_recs.items():
+        nr = dict(r)
+        if not nr.get("usage_missing") and isinstance(nr.get("usage"), dict) and nr["usage"]:
+            orig_u = nr["usage"]
+            if _is_tok_num(orig_u.get("cost")):
+                recorded_total += float(orig_u["cost"])
+                has_recorded = True
+            nr["usage"] = reprice_usage(orig_u, price)
+            if _is_tok_num(nr["usage"].get("cost")):
+                repriced_total += float(nr["usage"]["cost"])
+        repriced[k] = nr
+
+    note = None
+    if price_changed or cur_changed:
+        sp_str = "/".join(f"{k}={snap_price.get(k)}" for k in price_keys)
+        cp_str = "/".join(f"{k}={price.get(k)}" for k in price_keys)
+        sc_lbl = snap_cur or "未记录"
+        rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f} → 按当前价表重算为 {cur_cur}{repriced_total:.4f}）"
+                    if has_recorded else "")
+        note = (f"⚠ 基线快照价表/币种与当前配置不一致（快照：{sc_lbl} [{sp_str}]；当前：{cur_cur} [{cp_str}]），"
+                f"已按当前统一价表重算基线费用以保证费用比可比{rec_part}")
+    return repriced, note, (round(recorded_total, 4) if (has_recorded and (price_changed or cur_changed)) else None)
+
+
+def versioned_map_from_records(recs):
+    """把 dict（(tid, rep) 或 (tid, sha, rep)）或记录列表统一转换成 {(tid, task_sha, rep): rec}。"""
+    out = {}
+    vals = recs.values() if isinstance(recs, dict) else recs
+    for r in vals:
+        k = (r["task_id"], task_version(r), r["rep"])
+        prev = out.get(k)
+        if prev is not None and float(r.get("ts") or 0) < float(prev.get("ts") or 0):
+            continue
+        out[k] = r
+    return out
+
+
+def pair_versioned(VA, VB):
+    """按 (task_id, task_sha) 严格配对两臂记录。
+    返回 (common_keys, sha_mismatches, n_only_a, n_only_b)：
+      - common_keys: 排序后的共同 (task_id, task_sha) 列表
+      - sha_mismatches: 同题号但指纹不一致（或一侧缺指纹）导致未能配对的详情列表
+    """
+    keys_a = {(t, s) for t, s, _ in VA}
+    keys_b = {(t, s) for t, s, _ in VB}
+    common = sorted(keys_a & keys_b, key=lambda x: (x[0], x[1] or ""))
+    tids_a = defaultdict(set)
+    tids_b = defaultdict(set)
+    for t, s in keys_a:
+        tids_a[t].add(s)
+    for t, s in keys_b:
+        tids_b[t].add(s)
+    sha_mismatches = []
+    for t in sorted(set(tids_a) & set(tids_b)):
+        shared = tids_a[t] & tids_b[t]
+        if (tids_a[t] - shared) or (tids_b[t] - shared):
+            sha_mismatches.append({
+                "task_id": t,
+                "arm_shas": sorted(s or "<无指纹>" for s in tids_a[t]),
+                "base_shas": sorted(s or "<无指纹>" for s in tids_b[t]),
+                "paired_shas": sorted(s or "<无指纹>" for s in shared),
+            })
+    return common, sha_mismatches, len(keys_a - set(common)), len(keys_b - set(common))
+
+
 def load(runs, price, platform=None):
     BLOCKED.clear()
     _SEEN.clear()
-    res = defaultdict(dict)  # arm -> (task, rep) -> rec
+    VERSIONED.clear()
+    res = defaultdict(dict)  # arm -> (task, rep) -> rec（兼容旧接口）
+    latest_plain = {}  # (arm, task, rep) -> rec
     for p in glob.glob(os.path.join(runs, "results_*.jsonl")):
         for l in open(p, encoding="utf-8"):
             r = json.loads(l)
@@ -67,12 +213,17 @@ def load(runs, price, platform=None):
             if r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False or r.get("leak_suspect"):
                 # 启动前自检拦下 / dry-run / 没判分的：没有有效答卷，不计入正确率比较（健康度表里另计）
                 BLOCKED[r["arm"]] = BLOCKED.get(r["arm"], 0) + 1; continue
-            key = (r["arm"], r["task_id"], r["rep"])
-            # v1.7.6：同一格出现多条记录时（续跑、文件被复制过）取时间戳最新的一条，别让 glob 顺序决定结果
-            if key in _SEEN and float(r.get("ts") or 0) < float(_SEEN[key].get("ts") or 0):
+            sha = task_version(r)
+            vkey = (r["arm"], r["task_id"], sha, r["rep"])
+            # 同一题目版本 (arm, task_id, task_sha, rep) 出现多条记录时取时间戳最新；不同版本互不覆盖
+            if vkey in _SEEN and float(r.get("ts") or 0) < float(_SEEN[vkey].get("ts") or 0):
                 continue
-            _SEEN[key] = r
-            res[r["arm"]][(r["task_id"], r["rep"])] = r
+            _SEEN[vkey] = r
+            VERSIONED.setdefault(r["arm"], {})[(r["task_id"], sha, r["rep"])] = r
+            pkey = (r["arm"], r["task_id"], r["rep"])
+            if pkey not in latest_plain or float(r.get("ts") or 0) >= float(latest_plain[pkey].get("ts") or 0):
+                latest_plain[pkey] = r
+                res[r["arm"]][(r["task_id"], r["rep"])] = r
     use = defaultdict(lambda: defaultdict(float))  # tag -> metric
     req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok, dur_s)]
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
@@ -88,18 +239,13 @@ def load(runs, price, platform=None):
             m["requests"] += 1
             m["api_s"] += dur
             m["tool_calls"] += u.get("tool_calls", 0) or 0
-            # 区分「记到了请求/耗时」与「记到了真实 token」：只有 HTTP 200+耗时却缺 token 字段时不能当 0 元入账
-            has_tok = any(isinstance(u.get(k), (int, float)) for k in TOKEN_KEYS)
+            # 按协议核对计价所需的完整输入+输出 token 字段；缺任一侧（如只有输入缺输出）时保留请求/耗时，但记为缺账
+            parsed_tok = parse_usage_tokens(u)
             st_code = u.get("status")
-            is_ok_http = (st_code is None) or (isinstance(st_code, (int, float)) and 200 <= int(st_code) < 300)
-            if has_tok:
+            is_ok_http = (st_code is None) or (isinstance(st_code, (int, float)) and not isinstance(st_code, bool) and 200 <= int(st_code) < 300)
+            if parsed_tok is not None:
                 m["usage_ok_requests"] += 1
-                hit = u.get("prompt_cache_hit_tokens", u.get("cache_read_input_tokens", 0)) or 0
-                miss = u.get("prompt_cache_miss_tokens")
-                if miss is None:
-                    miss = max(0, (u.get("prompt_tokens") or u.get("input_tokens") or 0) - (hit if "prompt_tokens" in u else 0)
-                               + (u.get("cache_creation_input_tokens") or 0))  # Anthropic 口径：写缓存的部分单列，按未命中计
-                out = u.get("completion_tokens", u.get("output_tokens", 0)) or 0
+                hit, miss, out = parsed_tok
                 m["hit"] += hit; m["miss"] += miss; m["out"] += out
                 m["reasoning"] += u.get("reasoning_tokens", 0) or 0
                 m["cost"] += (hit * price["cache_hit"] + miss * price["cache_miss"] + out * price["output"]) / 1e6
@@ -119,10 +265,10 @@ def load(runs, price, platform=None):
             if prev >= 8000 and cur < prev * 0.75:
                 comp += 1
         m["compactions"] = float(comp)
-    for arm in res:
-        for k, r in res[arm].items():
-            u = use.get(r["tag"])
-            # 代理没记到 token（含「记了请求但 2xx 缺 token 字段」）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比剔除
+    for arm, vmap in VERSIONED.items():
+        for r in vmap.values():
+            u = use.get(r.get("tag"))
+            # 代理没记到完整 token（含 2xx 缺输出/输入字段）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比与成本图剔除
             r["usage"] = dict(u) if u else {}
             r["usage_missing"] = (u is None) or (u.get("usage_ok_requests", 0) == 0) or (u.get("usage_missing_requests", 0) > 0)
             # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
@@ -140,8 +286,9 @@ def load(runs, price, platform=None):
 
 def per_item(recs, key):
     d = defaultdict(list)
-    for (tid, rep), r in recs.items():
-        d[tid].append(key(r))
+    for k, r in recs.items():
+        item_k = (k[0], k[1]) if len(k) == 3 else k[0]
+        d[item_k].append(key(r))
     return {t: sum(v) / len(v) for t, v in d.items()}
 
 
@@ -298,18 +445,18 @@ def diagnostics(recs):
 
 
 def build_disagreement_rows(res, base_name):
-    """提取各臂相对基准臂有分歧的逐题结构化诊断列表（供 disagreements.md 与 report.html 共享）。"""
-    B = res.get(base_name) or {}
+    """提取各臂相对基准臂有分歧的逐题结构化诊断列表（按 (task_id, task_sha) 严格配对，供 disagreements.md 与 report.html 共享）。"""
+    VB = versioned_map_from_records(res.get(base_name) or {})
     out = {}
     for arm in sorted(res):
         if arm == base_name:
             continue
-        A = res[arm]
-        common = sorted({t for t, _ in A} & {t for t, _ in B})
+        VA = versioned_map_from_records(res[arm])
+        common, _, _, _ = pair_versioned(VA, VB)
         rows = []
-        for tid in common:
-            ars = [v for (t, _), v in A.items() if t == tid]
-            brs = [v for (t, _), v in B.items() if t == tid]
+        for tid, sha in common:
+            ars = [v for (t, s, _), v in VA.items() if t == tid and s == sha]
+            brs = [v for (t, s, _), v in VB.items() if t == tid and s == sha]
             pa = sum(r["pass"] for r in ars) / len(ars)
             pb = sum(r["pass"] for r in brs) / len(brs)
             if abs(pa - pb) < 1e-9:
@@ -342,6 +489,7 @@ def build_disagreement_rows(res, base_name):
                 "arm": arm,
                 "base": base_name,
                 "task_id": tid,
+                "task_sha": sha,
                 "cluster": suites.cluster_of(tid),
                 "dimension": dim,
                 "base_rate": pb,
@@ -410,10 +558,26 @@ def mcnemar_exact(b, c):
 def summarize(recs):
     n = len(recs); acc = sum(r["pass"] for r in recs.values()) / max(n, 1)
     tot = defaultdict(float)
+    usage_ok = 0
+    usage_missing = 0
+    correct_with_usage = 0
     for r in recs.values():
-        for k, v in r["usage"].items():
-            tot[k] += v
-        tot["wall"] += r["wall_s"]
+        u = r.get("usage") or {}
+        tot["wall"] += float(r.get("wall_s") or 0.0)
+        tot["requests"] += float(u.get("requests") or 0.0)
+        tot["tool_calls"] += float(u.get("tool_calls") or 0.0)
+        tot["api_s"] += float(u.get("api_s") or 0.0)
+        if r.get("usage_missing"):
+            usage_missing += 1
+        else:
+            usage_ok += 1
+            if r.get("pass"):
+                correct_with_usage += 1
+            for k in ("hit", "miss", "out", "reasoning", "cost", "cost_nocache"):
+                tot[k] += float(u.get(k) or 0.0)
+    tot["usage_ok"] = usage_ok
+    tot["usage_missing"] = usage_missing
+    tot["correct_with_usage"] = correct_with_usage
     return n, acc, tot
 
 
@@ -440,8 +604,10 @@ def main():
     global CONF
     CONF = a.conf
     price = load_price(a.config)
-    res = load(a.runs, price, platform=a.platform); L = []
+    load(a.runs, price, platform=a.platform); L = []
+    res = {arm: dict(vmap) for arm, vmap in VERSIONED.items()}
     baseline_notes = []
+    baseline_recorded_info = None
     try:
         _bench_ver = open(os.path.join(os.path.dirname(HERE), "VERSION"), encoding="utf-8").read().strip()
     except OSError:
@@ -457,6 +623,7 @@ def main():
             "batch_filter": a.batch,
             "suite_filter": a.suite,
             "baseline_notes": baseline_notes,
+            "baseline_recorded_cost": None,
             "dsh_version": None,
             "route": None,
             "upstream": None,
@@ -469,6 +636,7 @@ def main():
         "overview": [],
         "net_accuracy": [],
         "paired": [],
+        "sha_mismatches": [],
         "power": None,
         "sensitivity": [],
         "missing": [],
@@ -478,13 +646,24 @@ def main():
     }
     if a.baseline:
         import snapshot as _snap
-        snap_meta, snap_recs = _snap.load_snapshot(a.baseline)
+        snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline)
         b_arm = snap_meta.get("arm") or a.base
+        snap_v, price_note, snap_rec_cost = reprice_snapshot(snap_meta, snap_v, price, CUR)
         if b_arm in res:
-            baseline_notes.append(f"基线快照 `{os.path.basename(a.baseline)}` 覆盖了当前 runs 中的 `{b_arm}`（共 {len(snap_recs)} 条）")
+            baseline_notes.append(f"基线快照 `{os.path.basename(a.baseline)}` 覆盖了当前 runs 中的 `{b_arm}`（共 {len(snap_v)} 条）")
         else:
             baseline_notes.append(f"使用冻结基线快照 `{os.path.basename(a.baseline)}` 作为 `{b_arm}`（{snap_meta.get('n_tasks')} 题，创建于 {snap_meta.get('created_at')}，sha={snap_meta.get('suite_sha256')}）")
-        res[b_arm] = snap_recs
+        if price_note:
+            baseline_notes.append(price_note)
+        if snap_rec_cost is not None:
+            baseline_recorded_info = {
+                "arm": b_arm,
+                "cost_recorded": snap_rec_cost,
+                "currency": snap_meta.get("currency"),
+                "pricing": snap_meta.get("pricing"),
+            }
+            report_data["meta"]["baseline_recorded_cost"] = baseline_recorded_info
+        res[b_arm] = snap_v
         if os.path.exists(a.config):
             _c0 = json.load(open(a.config, encoding="utf-8"))
             if snap_meta.get("model") and _c0.get("model") and snap_meta["model"] != _c0["model"]:
@@ -560,8 +739,8 @@ def main():
                  f"{hrow['exit_nonzero']} | {hrow['grader_error']} | "
                  f"{hrow['leak_suspect']} | {hrow['usage_missing']} | {hrow['blocked']} |")
     L.append("\n## 各臂总览\n")
-    L.append("| 臂 | 次数 | 正确率 | 缓存命中 tok | 未命中 tok | 输出 tok | 估算费用 " + CUR + " | 总耗时 h | 工具调用 | API 请求 | 每答对一题费用 " + CUR + " | 输出占费用 |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    L.append("| 臂 | 次数 | 正确率 | 记账覆盖 | 缓存命中 tok | 未命中 tok | 输出 tok | 估算费用 " + CUR + " | 总耗时 h | 工具调用 | API 请求 | 每答对一题费用 " + CUR + " | 输出占费用 |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     # P1-16：选择题有猜测地板（4 选项 25%、10 选项 10%）。26/110 主测是 mcq，地板 ≈4.7pp，与非劣界 5pp 同量级，
     # 所以报告里同时给「扣掉地板后的净正确率」，让读者知道多少分来自猜。
     FLOOR = {}
@@ -580,20 +759,55 @@ def main():
         FLOOR = {}
     # R5：缺题必须显示出来：交集剔掉的往往正是「该臂跑不动」的题，静默剔掉会系统性高估该臂
     SENS, MISS = [], {}
+    overview_usage_notes = []
     for arm in sorted(res):
         n, acc, t = summarize(res[arm]); correct = sum(r["pass"] for r in res[arm].values())
-        out_share = (t["out"] * price.get("output", 8) / 1e6) / max(t["cost"], 1e-9) * 100
-        report_data["overview"].append({
+        u_ok = int(t["usage_ok"]); u_miss = int(t["usage_missing"]); corr_u = int(t["correct_with_usage"])
+        has_usage = u_ok > 0
+        partial_usage = 0 < u_ok < n
+        cov = round(u_ok / max(n, 1), 4)
+        hit_m = round(t["hit"] / 1e6, 4) if has_usage else None
+        miss_m = round(t["miss"] / 1e6, 4) if has_usage else None
+        out_m = round(t["out"] / 1e6, 4) if has_usage else None
+        cost_v = round(t["cost"], 4) if has_usage else None
+        cpc_v = round(t["cost"] / corr_u, 6) if (has_usage and corr_u > 0) else None
+        out_share = (round((t["out"] * price.get("output", 8) / 1e6) / t["cost"] * 100, 1)
+                     if (has_usage and t["cost"] > 0) else (0.0 if has_usage else None))
+        ov_row = {
             "arm": arm, "n": n, "correct": int(correct), "acc_pct": round(acc * 100, 2),
-            "hit_m": round(t["hit"] / 1e6, 4), "miss_m": round(t["miss"] / 1e6, 4), "out_m": round(t["out"] / 1e6, 4),
-            "cost": round(t["cost"], 4), "wall_h": round(t["wall"] / 3600, 4),
+            "usage_ok": u_ok, "usage_missing": u_miss, "usage_coverage": cov, "cost_partial": partial_usage,
+            "hit_m": hit_m, "miss_m": miss_m, "out_m": out_m,
+            "cost": cost_v, "wall_h": round(t["wall"] / 3600, 4),
             "tool_calls": int(t["tool_calls"]), "requests": int(t["requests"]),
-            "cost_per_correct": round(t["cost"] / max(correct, 1), 6),
-            "output_cost_pct": round(out_share, 1),
-        })
-        L.append(f"| {arm} | {n} | {acc*100:.1f}% | {t['hit']/1e6:.2f}M | {t['miss']/1e6:.2f}M | {t['out']/1e6:.2f}M | "
-                 f"{t['cost']:.2f} | {t['wall']/3600:.2f} | {int(t['tool_calls'])} | {int(t['requests'])} | {t['cost']/max(correct,1):.4f} | "
-                 f"{out_share:.0f}% |")
+            "cost_per_correct": cpc_v,
+            "output_cost_pct": out_share,
+        }
+        if baseline_recorded_info and baseline_recorded_info["arm"] == arm:
+            ov_row["cost_recorded"] = baseline_recorded_info["cost_recorded"]
+            ov_row["cost_recorded_currency"] = baseline_recorded_info["currency"]
+        report_data["overview"].append(ov_row)
+        hit_cell = f"{hit_m:.2f}M" if hit_m is not None else "-"
+        miss_cell = f"{miss_m:.2f}M" if miss_m is not None else "-"
+        out_cell = f"{out_m:.2f}M" if out_m is not None else "-"
+        if cost_v is None:
+            cost_cell = "-"
+            overview_usage_notes.append(f"`{arm}` 0/{n} 次有完整 token 记账，总费用与单对费用记为空（不按 0 元计入成本图）")
+        elif partial_usage:
+            cost_cell = f"{cost_v:.2f} (已知 {u_ok}/{n})"
+            overview_usage_notes.append(f"`{arm}` 仅 {u_ok}/{n} 次有完整 token 记账，费用与单对费用为已知子集小计")
+        else:
+            cost_cell = f"{cost_v:.2f}"
+        if cpc_v is None:
+            cpc_cell = "-"
+        elif partial_usage:
+            cpc_cell = f"{cpc_v:.4f} (已知 {u_ok}/{n})"
+        else:
+            cpc_cell = f"{cpc_v:.4f}"
+        os_cell = f"{out_share:.0f}%" if out_share is not None else "-"
+        L.append(f"| {arm} | {n} | {acc*100:.1f}% | {u_ok}/{n} | {hit_cell} | {miss_cell} | {out_cell} | "
+                 f"{cost_cell} | {t['wall']/3600:.2f} | {int(t['tool_calls'])} | {int(t['requests'])} | {cpc_cell} | {os_cell} |")
+    if overview_usage_notes:
+        L.append("\n> 记账覆盖说明：" + "；".join(overview_usage_notes) + "。\n")
     if FLOOR:
         L.append("\n> **扣猜测地板后的净正确率**（只对选择题按选项数扣：4 选项扣 25%，10 选项扣 10%；其它题型不变）\n")
         L.append("| 臂 | 原始正确率 | 平均地板 | 净正确率 |")
@@ -616,39 +830,54 @@ def main():
         power_ctx = None
         miss_usage_notes = []
         cluster_warn = []
+        sha_warn = []
         for arm in sorted(res):
             if arm == a.base:
                 continue
             A, B = res[arm], base
-            _na, _nb = len({t for t, _ in A}), len({t for t, _ in B})
-            MISS[arm] = (len({t for t, _ in A} & {t for t, _ in B}), _na - len({t for t, _ in A} & {t for t, _ in B}), _nb - len({t for t, _ in A} & {t for t, _ in B}))
-            common = sorted({t for t, _ in A} & {t for t, _ in B})
-            pa = per_item({k: v for k, v in A.items() if k[0] in common}, lambda r: r["pass"])
-            pb = per_item({k: v for k, v in B.items() if k[0] in common}, lambda r: r["pass"])
-            # 费用/token 只在「两臂都记到了账」的题上比：漏记按 0 元入账会把比值拉偏（P0-6）
-            Aok = {k: v for k, v in A.items() if k[0] in common and not v.get("usage_missing")}
-            Bok = {k: v for k, v in B.items() if k[0] in common and not v.get("usage_missing")}
-            ccom = sorted({t for t, _ in Aok} & {t for t, _ in Bok})
-            ca = per_item({k: v for k, v in Aok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost", 0))
-            cb = per_item({k: v for k, v in Bok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost", 0))
+            common, sha_mm, n_only_a, n_only_b = pair_versioned(A, B)
+            common_set = set(common)
+            MISS[arm] = (len(common), n_only_a, n_only_b)
+            if sha_mm:
+                for m in sha_mm:
+                    report_data["sha_mismatches"].append({"arm": arm, **m})
+                sample_desc = "、".join(
+                    f"{m['task_id']}({arm}={','.join(m['arm_shas'])} vs {a.base}={','.join(m['base_shas'])})"
+                    for m in sha_mm[:5]
+                )
+                if len(sha_mm) > 5:
+                    sample_desc += f" 等 {len(sha_mm)} 题"
+                sha_warn.append(
+                    f"臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但题目指纹 (task_sha) 不一致，已排除配对：{sample_desc}（有效配对题数 {len(common)}）"
+                )
+            pa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
+            pb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
+            # 费用/token 只在「两臂都记到了完整账」的同版本题上比：漏记按 0 元入账会把比值拉偏（P0-6）
+            Aok = {k: v for k, v in A.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
+            Bok = {k: v for k, v in B.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
+            ccom = sorted({(k[0], k[1]) for k in Aok} & {(k[0], k[1]) for k in Bok}, key=lambda x: (x[0], x[1] or ""))
+            ccom_set = set(ccom)
+            ca = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost", 0))
+            cb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost", 0))
             miss_cost = len(common) - len(ccom)
             if miss_cost > 0:
                 miss_usage_notes.append(f"{arm} 有 {miss_cost}/{len(common)} 题缺记账，已从 token/费用比中剔除")
             tok = lambda r: sum(r["usage"].get(k, 0) for k in ("hit", "miss", "out"))
-            ta = per_item({k: v for k, v in Aok.items() if k[0] in ccom}, tok)
-            tb = per_item({k: v for k, v in Bok.items() if k[0] in ccom}, tok)
-            wa = per_item({k: v for k, v in A.items() if k[0] in common}, lambda r: r["wall_s"])
-            wb = per_item({k: v for k, v in B.items() if k[0] in common}, lambda r: r["wall_s"])
+            ta = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, tok)
+            tb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, tok)
+            wa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["wall_s"])
+            wb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["wall_s"])
             acc_items = [(pa[t], pb[t]) for t in common]
             cost_items = [(ca[t], cb[t], ta[t], tb[t]) for t in ccom]
             if not acc_items:
+                L.append(f"| {arm} | 0 (0) | - | - | - | 无配对题 | - | - | - | - | - |")
                 continue
             power_ctx = (common, pb, A)
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
             lo, hi = bootstrap(acc_items, lambda s: sum(x[0] - x[1] for x in s) / len(s) * 100)
             by_cluster = defaultdict(list)
-            for t in common:
-                by_cluster[suites.cluster_of(t)].append((pa[t], pb[t]))
+            for item_k in common:
+                by_cluster[suites.cluster_of(item_k[0])].append((pa[item_k], pb[item_k]))
             n_clusters = len(by_cluster)
             clo_c, chi_c = bootstrap_clusters(list(by_cluster.values()))
             if lo > -a.margin and clo_c > -a.margin:
@@ -659,25 +888,25 @@ def main():
             else:
                 ni = "未能证明"
             # R4：超时/非零退出按答错进分母，而「工具面更慢」更容易撞超时 —— 单出一行「仅正常结束」做敏感性对照（按题聚合再 bootstrap）
-            _okk = [k for k in A if k in B and k[0] in common
+            _okk = [k for k in A if k in B and (k[0], k[1]) in common_set
                     and str(A[k].get("status")) == "ok" and str(B[k].get("status")) == "ok"]
             if _okk:
                 _pa2 = per_item({k: A[k] for k in _okk}, lambda r: r["pass"])
                 _pb2 = per_item({k: B[k] for k in _okk}, lambda r: r["pass"])
-                _t2 = sorted(_pa2)
+                _t2 = sorted(_pa2, key=lambda x: (x[0], x[1] or ""))
                 _it = [(_pa2[t], _pb2[t]) for t in _t2]
                 _d2 = sum(q[0] - q[1] for q in _it) / len(_it) * 100
                 _l2, _h2 = bootstrap(_it, lambda s: sum(q[0] - q[1] for q in s) / len(s) * 100)
                 SENS.append((arm, len(_t2), len(_okk), _d2, _l2, _h2, len(common) - len(_t2)))
-            b = sum(1 for k in A if k in B and A[k]["pass"] and not B[k]["pass"])
-            c = sum(1 for k in A if k in B and not A[k]["pass"] and B[k]["pass"])
+            b = sum(1 for k in A if k in B and (k[0], k[1]) in common_set and A[k]["pass"] and not B[k]["pass"])
+            c = sum(1 for k in A if k in B and (k[0], k[1]) in common_set and not A[k]["pass"] and B[k]["pass"])
             if cost_items:
                 tr = sum(x[2] for x in cost_items) / max(sum(x[3] for x in cost_items), 1e-9)
                 tlo, thi = bootstrap(cost_items, lambda s: sum(x[2] for x in s) / sum(x[3] for x in s))
                 cr = sum(x[0] for x in cost_items) / max(sum(x[1] for x in cost_items), 1e-9)
                 clo, chi = bootstrap(cost_items, lambda s: sum(x[0] for x in s) / sum(x[1] for x in s))
-                na = per_item({k: v for k, v in Aok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost_nocache", 0))
-                nb = per_item({k: v for k, v in Bok.items() if k[0] in ccom}, lambda r: r["usage"].get("cost_nocache", 0))
+                na = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
+                nb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
                 nr = sum(na.values()) / max(sum(nb.values()), 1e-9)  # v1.5 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
             else:
                 tr = tlo = thi = cr = clo = chi = nr = float("nan")
@@ -697,6 +926,9 @@ def main():
             nr_cell = f"{nr:.2f}" if cost_items else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | [{clo_c:+.1f}, {chi_c:+.1f}] | {ni} | "
                      f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr:.2f} |")
+        for w in sha_warn:
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"\n> ⚠ 题目版本排除：{w}\n")
         for w in cluster_warn:
             report_data["meta"]["warnings"].append(w)
             L.append(f"\n> ⚠ 簇级警示：{w}\n")
@@ -709,7 +941,7 @@ def main():
                 import sample_size as _ss
                 _common, _pb, _A = power_ctx
                 _ps = [_pb[t] for t in _common]
-                _reps = max([len({k[1] for k in _A if k[0] == t}) or 1 for t in _common] or [1])
+                _reps = max([len({k[2] for k in _A if (k[0], k[1]) == t}) or 1 for t in _common] or [1])
                 _pw = _ss.power(_ps, _reps, a.margin / 100.0, sims=300)
                 report_data["power"] = {"n_items": len(_common), "reps": _reps, "margin": a.margin, "power": round(_pw, 3)}
                 L.append(f"> 功效：按当前 {len(_common)} 道配对题、r={_reps}、margin={a.margin:g} 分，真实 Δ=0 时「证明非劣效」的把握约 **{_pw:.2f}**。把握不足 0.8 时，「未能证明非劣效」不能读成「掉分了」（见审计 R9）。\n")
@@ -787,9 +1019,16 @@ def main():
                 rs = [r for r in res[arm].values() if r["dimension"] == dim]
                 if rs:
                     apct = sum(r["pass"] for r in rs) / len(rs) * 100
-                    cst = sum(r["usage"].get("cost", 0) for r in rs)
-                    drow["arms"][arm] = {"n": len(rs), "acc_pct": round(apct, 2), "cost": round(cst, 4)}
-                    cells.append(f"{apct:.0f}% / {cst:.2f}")
+                    u_rs = [r for r in rs if not r.get("usage_missing")]
+                    cst = sum(r["usage"].get("cost", 0) for r in u_rs) if u_rs else None
+                    partial_d = 0 < len(u_rs) < len(rs)
+                    drow["arms"][arm] = {
+                        "n": len(rs), "acc_pct": round(apct, 2),
+                        "cost": round(cst, 4) if cst is not None else None,
+                        "usage_ok": len(u_rs), "cost_partial": partial_d,
+                    }
+                    cstr = "-" if cst is None else (f"{cst:.2f}({len(u_rs)}/{len(rs)})" if partial_d else f"{cst:.2f}")
+                    cells.append(f"{apct:.0f}% / {cstr}")
                 else:
                     cells.append("-")
             report_data["dimensions"].append(drow)

@@ -326,6 +326,7 @@ tbody tr:last-child td, tbody tr:last-child th { border-block-end: 0; }
   tbody td:nth-child(10)::before { content: var(--label-10) ": "; }
   tbody td:nth-child(11)::before { content: var(--label-11) ": "; }
   tbody td:nth-child(12)::before { content: var(--label-12) ": "; }
+  tbody td:nth-child(13)::before { content: var(--label-13) ": "; }
 }
 
 /* Tabs (modern-web-guidance: tabs) */
@@ -777,14 +778,24 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   }
 
   // 总览与健康度表
+  function fmtTokM(v) {
+    return typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(2)}M` : "-";
+  }
+  function fmtCostCov(v, digits, o) {
+    if (!(typeof v === "number" && Number.isFinite(v))) return "-";
+    return o.cost_partial ? `${v.toFixed(digits)} (已知 ${o.usage_ok}/${o.n})` : v.toFixed(digits);
+  }
   const ovHost = document.getElementById("overview-table-host");
   ovHost.appendChild(buildTable(
     "overview-tbl",
     "各臂运行总览",
-    ["臂", "次数", "正确率", "命中 tok", "未命中 tok", "输出 tok", `费用 ${CUR}`, "耗时 h", "工具调用", "API 请求", `单对费用 ${CUR}`, "输出占比"],
+    ["臂", "次数", "正确率", "记账覆盖", "命中 tok", "未命中 tok", "输出 tok", `费用 ${CUR}`, "耗时 h", "工具调用", "API 请求", `单对费用 ${CUR}`, "输出占比"],
     (DATA.overview || []).map(o => [
-      o.arm, o.n, `${fmt(o.acc_pct, 1)}%`, `${fmt(o.hit_m, 2)}M`, `${fmt(o.miss_m, 2)}M`, `${fmt(o.out_m, 2)}M`,
-      fmt(o.cost, 2), fmt(o.wall_h, 2), o.tool_calls, o.requests, fmt(o.cost_per_correct, 4), `${fmt(o.output_cost_pct, 0)}%`
+      o.arm, o.n, `${fmt(o.acc_pct, 1)}%`, `${o.usage_ok ?? o.n}/${o.n}`,
+      fmtTokM(o.hit_m), fmtTokM(o.miss_m), fmtTokM(o.out_m),
+      fmtCostCov(o.cost, 2, o), fmt(o.wall_h, 2), o.tool_calls, o.requests,
+      fmtCostCov(o.cost_per_correct, 4, o),
+      typeof o.output_cost_pct === "number" && Number.isFinite(o.output_cost_pct) ? `${fmt(o.output_cost_pct, 0)}%` : "-"
     ])
   ));
 
@@ -856,7 +867,9 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     return {
       arm: o.arm,
       acc: o.acc_pct,
-      cost: o.cost,
+      cost: typeof o.cost === "number" && Number.isFinite(o.cost) ? o.cost : null,
+      cost_partial: !!o.cost_partial,
+      usage_ok: o.usage_ok ?? o.n,
       local_h: dg.has_api_timing ? dg.local_h : o.wall_h,
       wall_h: o.wall_h,
       n: o.n,
@@ -882,15 +895,22 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
   function renderPareto() {
     const host = document.getElementById("pareto-svg");
+    const detailBox = document.getElementById("pareto-detail");
     host.replaceChildren();
-    if (!paretoPts.length) {
-      host.appendChild(el("div", { class: "empty", text: "暂无可绘制数据。" }));
+    const plotPts = paretoPts.filter(p => typeof p[paretoX] === "number" && Number.isFinite(p[paretoX]));
+    const skippedPts = paretoPts.filter(p => !(typeof p[paretoX] === "number" && Number.isFinite(p[paretoX])));
+    if (!plotPts.length) {
+      const msg = paretoX === "cost"
+        ? "当前各臂均缺少完整 token 记账，已跳过费用 Pareto 图（请切换到本地工具耗时或总墙钟耗时视图）。"
+        : "暂无可绘制数据。";
+      host.appendChild(el("div", { class: "empty", text: msg }));
+      detailBox.textContent = msg;
       return;
     }
     const W = 760, H = 360, ml = 68, mr = 32, mt = 24, mb = 52;
     const pw = W - ml - mr, ph = H - mt - mb;
-    const xs = paretoPts.map(p => p[paretoX]);
-    const ys = paretoPts.map(p => p.acc);
+    const xs = plotPts.map(p => p[paretoX]);
+    const ys = plotPts.map(p => p.acc);
     const minX = Math.min(...xs), maxX = Math.max(...xs);
     const padX = (maxX - minX) * 0.16 || Math.max(maxX * 0.2, 0.1);
     const x0 = Math.max(0, minX - padX), x1 = maxX + padX;
@@ -928,31 +948,37 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       transform: `rotate(-90 18 ${mt + ph / 2})`
     }, "正确率 (%) ↑ 越高越好"));
 
-    // 基准参考十字线
-    const bp = paretoPts.find(p => p.arm === BASE);
+    // 基准参考十字线（仅当基准臂当前横轴有有效数值时绘制）
+    const bp = plotPts.find(p => p.arm === BASE);
     if (bp) {
       svg.appendChild(svgEl("line", { x1: sx(bp[paretoX]), y1: mt, x2: sx(bp[paretoX]), y2: H - mb, stroke: "var(--muted)", "stroke-dasharray": "5 4", opacity: 0.7 }));
       svg.appendChild(svgEl("line", { x1: ml, y1: sy(bp.acc), x2: W - mr, y2: sy(bp.acc), stroke: "var(--muted)", "stroke-dasharray": "5 4", opacity: 0.7 }));
     }
 
     // Pareto 前沿连线
-    const frontier = computePareto(paretoPts, paretoX);
+    const frontier = computePareto(plotPts, paretoX);
     if (frontier.length >= 2) {
       const d = frontier.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p[paretoX]).toFixed(1)},${sy(p.acc).toFixed(1)}`).join(" ");
       svg.appendChild(svgEl("path", { d, fill: "none", stroke: "var(--accent)", "stroke-width": 2.2, "stroke-dasharray": "6 4" }));
     }
 
-    const detailBox = document.getElementById("pareto-detail");
+    const skipNote = skippedPts.length
+      ? `（已跳过缺完整记账臂：${skippedPts.map(p => p.arm).join("、")}）`
+      : "";
+    detailBox.textContent = `点击或聚焦图中任意臂节点查看明细。${skipNote}`;
+
     const showDetail = p => {
       const onF = frontier.some(f => f.arm === p.arm) ? "（Pareto 非支配前沿）" : "";
-      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${fmt(p.acc, 1)}%（n=${p.n}）｜费用 ${CUR}${fmt(p.cost, 2)}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${fmt(p.wall_h, 2)}h｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）`;
+      const costStr = p.cost == null ? "-" : `${CUR}${fmt(p.cost, 2)}${p.cost_partial ? ` (已知 ${p.usage_ok}/${p.n})` : ""}`;
+      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${fmt(p.acc, 1)}%（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${fmt(p.wall_h, 2)}h｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
     };
 
     const placedLabels = [];
-    for (const p of paretoPts) {
+    for (const p of plotPts) {
       const cx = sx(p[paretoX]), cy = sy(p.acc);
       const onF = frontier.some(f => f.arm === p.arm);
-      const g = svgEl("g", { tabindex: "0", role: "button", "aria-label": `${p.arm}: 正确率 ${fmt(p.acc, 1)}%`, style: "cursor:pointer" });
+      const partialTag = paretoX === "cost" && p.cost_partial ? ` 已知${p.usage_ok}/${p.n}` : "";
+      const g = svgEl("g", { tabindex: "0", role: "button", "aria-label": `${p.arm}: 正确率 ${fmt(p.acc, 1)}%${partialTag}`, style: "cursor:pointer" });
       if (onF) {
         g.appendChild(svgEl("circle", { cx, cy, r: 12, fill: "none", stroke: armColors[p.arm], "stroke-width": 1.6, opacity: 0.55 }));
       }
@@ -965,7 +991,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       placedLabels.push({ x: cx, y: ly });
       const lx = cx > W - mr - 120 ? cx - 11 : cx + 11;
       const anchor = cx > W - mr - 120 ? "end" : "start";
-      g.appendChild(svgEl("text", { x: lx, y: ly, "text-anchor": anchor, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${p.arm} (${fmt(p.acc, 1)}%)`));
+      g.appendChild(svgEl("text", { x: lx, y: ly, "text-anchor": anchor, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${p.arm} (${fmt(p.acc, 1)}%${partialTag})`));
       g.addEventListener("click", () => showDetail(p));
       g.addEventListener("focus", () => showDetail(p));
       g.addEventListener("mouseenter", () => showDetail(p));
@@ -1096,7 +1122,14 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         ["维度", ...armNames.map(a => `${a} 正确率 / 费用${CUR}`)],
         DATA.dimensions.map(d => [
           d.dimension,
-          ...armNames.map(a => d.arms[a] ? `${fmt(d.arms[a].acc_pct, 1)}% / ${fmt(d.arms[a].cost, 2)}` : "-")
+          ...armNames.map(a => {
+            const x = d.arms[a];
+            if (!x) return "-";
+            const cs = typeof x.cost === "number" && Number.isFinite(x.cost)
+              ? (x.cost_partial ? `${fmt(x.cost, 2)} (${x.usage_ok}/${x.n})` : fmt(x.cost, 2))
+              : "-";
+            return `${fmt(x.acc_pct, 1)}% / ${cs}`;
+          })
         ])
       ));
     }
@@ -1145,49 +1178,6 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         });
       });
       svgHost.appendChild(svg);
-
-      // 若有 scorecard 的 Δ 置信区间，额外绘制相对基准分差 + 非劣效红线图
-      if (SC && SC.delta && Object.keys(SC.delta).length) {
-        const dArms = Object.keys(SC.delta).filter(a => labels.some(l => SC.delta[a] && SC.delta[a][l]));
-        if (dArms.length) {
-          const margin = Number(META.margin ?? 5);
-          const allVals = [-margin, 0];
-          for (const a of dArms) for (const l of labels) {
-            const it = SC.delta[a]?.[l];
-            if (Array.isArray(it) && Array.isArray(it[1])) allVals.push(it[0], it[1][0], it[1][1]);
-          }
-          const loX = Math.min(-margin - 5, Math.floor((Math.min(...allVals) - 4) / 5) * 5);
-          const hiX = Math.max(5, Math.ceil((Math.max(...allVals) + 4) / 5) * 5);
-          const dRowH = Math.max(26, dArms.length * 14 + 12);
-          const dH = mt + mb + labels.length * dRowH;
-          const dsx = v => ml + ((v - loX) / Math.max(hiX - loX, 1e-9)) * pw;
-          const dsvg = svgEl("svg", { viewBox: `0 0 ${W} ${dH}`, style: "margin-top:12px", role: "img", "aria-label": `各能力轴相对 ${BASE} 的分差与 95% 置信区间` },
-            svgEl("title", null, `相对 ${BASE} 的能力轴分差`)
-          );
-          const step = (hiX - loX) > 60 ? 20 : 10;
-          for (let t = Math.ceil(loX / step) * step; t <= hiX; t += step) {
-            const x = dsx(t);
-            dsvg.appendChild(svgEl("line", { x1: x, y1: mt, x2: x, y2: dH - mb, stroke: t === 0 ? "var(--text)" : "var(--border)", "stroke-dasharray": t === 0 ? null : "3 3" }));
-            dsvg.appendChild(svgEl("text", { x, y: dH - 10, "text-anchor": "middle", fill: "var(--muted)", "font-size": 11 }, `${t >= 0 ? "+" : ""}${t}`));
-          }
-          const mx = dsx(-margin);
-          dsvg.appendChild(svgEl("line", { x1: mx, y1: mt, x2: mx, y2: dH - mb, stroke: "var(--bad)", "stroke-width": 1.6, "stroke-dasharray": "4 3" }));
-          dsvg.appendChild(svgEl("text", { x: mx - 4, y: mt + 11, "text-anchor": "end", fill: "var(--bad)", "font-size": 10.5 }, `非劣界 -${margin}`));
-          labels.forEach((lb, ri) => {
-            const yTop = mt + ri * dRowH;
-            dsvg.appendChild(svgEl("text", { x: ml - 10, y: yTop + dRowH / 2 + 4, "text-anchor": "end", fill: "var(--text)", "font-size": 12 }, lb));
-            dArms.forEach((a, ai) => {
-              const it = SC.delta[a]?.[lb];
-              if (!Array.isArray(it) || !Array.isArray(it[1])) return;
-              const y = yTop + 10 + ai * 13;
-              const x0 = dsx(it[1][0]), x1 = dsx(it[1][1]), xm = dsx(it[0]);
-              dsvg.appendChild(svgEl("line", { x1: x0, y1: y, x2: x1, y2: y, stroke: armColors[a], "stroke-width": 2 }));
-              dsvg.appendChild(svgEl("circle", { cx: xm, cy: y, r: 4, fill: armColors[a] }));
-            });
-          });
-          svgHost.appendChild(dsvg);
-        }
-      }
     } else {
       svgHost.appendChild(el("div", { class: "empty", text: "事件流中暂无工具级明细（旧版 v1.1/v1.2 日志或未触发工具）。" }));
     }

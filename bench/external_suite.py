@@ -51,6 +51,7 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None):
         t.setdefault("role", "main")
         t["_layout"] = "standard"
         t["_task_dir"] = tdir
+        t["_orig_grader"] = t.get("grader")
         if grader_cmd and (t.get("grader") == "external_cmd" or not t.get("grader")):
             t["grader"] = "external_cmd"
             t.setdefault("grader_cmd", grader_cmd)
@@ -114,9 +115,15 @@ def task_fingerprint(task, tdir=None):
     tdir = os.path.abspath(tdir or (task.get("_task_dir") if isinstance(task, dict) else ""))
     h = hashlib.sha256()
     tid = str(task.get("task_id") or os.path.basename(tdir))
+    layout = task.get("_layout") if isinstance(task, dict) else None
+    is_office = layout == "office_manifest" or (
+        not os.path.isdir(os.path.join(tdir, "workspace")) and os.path.isdir(os.path.join(tdir, "inputs"))
+    )
     h.update(tid.encode("utf-8"))
     h.update(b"\0")
-    h.update(str(task.get("grader") or "").encode("utf-8"))
+    # 办公清单题在作答/重评间切换内置结构校验与外部私有判分器（--grader-cmd）不改变题面本身，指纹需保持稳定
+    grader_id = "office_manifest" if is_office else str(task.get("_orig_grader", task.get("grader")) or "")
+    h.update(grader_id.encode("utf-8"))
     h.update(b"\0")
     try:
         import prompting
@@ -125,10 +132,7 @@ def task_fingerprint(task, tdir=None):
         prompt_text = str(task.get("prompt") or "")
     h.update(prompt_text.encode("utf-8", "replace"))
     h.update(b"\0")
-    layout = task.get("_layout") if isinstance(task, dict) else None
-    if layout == "office_manifest" or (
-        not os.path.isdir(os.path.join(tdir, "workspace")) and os.path.isdir(os.path.join(tdir, "inputs"))
-    ):
+    if is_office:
         in_dir = os.path.join(tdir, "inputs")
         h.update(b"office_manifest\0")
         outputs = task.get("outputs")

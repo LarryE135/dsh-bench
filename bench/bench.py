@@ -608,17 +608,27 @@ def _rec_matches_suite(r, want_sha, want_src, is_ext):
 
 
 def _verify_graded_results(out_dir, want, last):
-    """自动评分（grading=after）后核实每份应评作答都有对应 rid 的有效评分记录且无 grader_error。"""
+    """自动评分（grading=after）后核实每份应评作答都有对应 rid 的有效评分记录且无 grader_error / work_missing。"""
     res_by_rid = {}
-    for fp in glob.glob(os.path.join(out_dir, "results_*.jsonl")):
+    for fp in sorted(glob.glob(os.path.join(out_dir, "results_*.jsonl"))):
         for l in open(fp, encoding="utf-8"):
             try:
                 r = json.loads(l)
             except Exception:
                 continue
             rid = r.get("rid")
-            if rid:
-                res_by_rid[rid] = r
+            if not rid:
+                continue
+            prev = res_by_rid.get(rid)
+            if prev is not None:
+                # 恢复补评后可能存在旧的 work_missing 与新的有效评分：优先保留已判分且 graded_at 更新的记录
+                prev_ok = prev.get("graded", True) is not False and prev.get("status") != "work_missing"
+                cur_ok = r.get("graded", True) is not False and r.get("status") != "work_missing"
+                if prev_ok and not cur_ok:
+                    continue
+                if prev_ok == cur_ok and float(r.get("graded_at") or 0) < float(prev.get("graded_at") or 0):
+                    continue
+            res_by_rid[rid] = r
     missing_res = []
     err_res = []
     for k in want:
@@ -627,9 +637,14 @@ def _verify_graded_results(out_dir, want, last):
             continue
         rid = att.get("rid")
         res = res_by_rid.get(rid) if rid else None
+        detail = (res.get("detail") or {}) if isinstance(res, dict) else {}
         if res is None or res.get("pass") is None:
             missing_res.append(k)
-        elif "grader_error" in (res.get("detail") or {}):
+        elif (
+            "grader_error" in detail
+            or res.get("graded") is False
+            or res.get("status") == "work_missing"
+        ):
             err_res.append(k)
     return missing_res, err_res
 
@@ -793,9 +808,10 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
     return False
 
 
-def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False, tasks_dir=None, grader_cmd=None):
+def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False, tasks_dir=None, grader_cmd=None, legacy_unhashed="auto"):
     tdir = tasks_dir or TASKS
-    cmd = [sys.executable, os.path.join(HERE, "grade_runs.py"), "--runs", out_dir, "--tasks", tdir, "--config", CONFIG]
+    cmd = [sys.executable, os.path.join(HERE, "grade_runs.py"), "--runs", out_dir, "--tasks", tdir, "--config", CONFIG,
+           "--legacy-unhashed", legacy_unhashed]
     if grader_cmd:
         cmd += ["--grader-cmd", grader_cmd if isinstance(grader_cmd, str) else json.dumps(grader_cmd, ensure_ascii=False)]
     cmd += (["--regrade"] if regrade else []) + (["--docker"] if use_docker else [])
@@ -808,13 +824,14 @@ def cmd_grade(a):
     cfg = cfg_load() if os.path.exists(CONFIG) else {}
     tdir = tasks_dir_of(cfg, a)
     gcmd = getattr(a, "grader_cmd", None) or cfg.get("external_grader_cmd")
+    legacy = getattr(a, "legacy_unhashed", "auto") or "auto"
     dirs = [a.runs] if a.runs else ["runs_smoke", "runs_pre", "runs"]
     rc = 0
     for d in dirs:
         p = os.path.join(ROOT, d)
         if os.path.isdir(p):
             rc |= grade_runs_dir(p, a.regrade, a.prefix, use_docker=getattr(a, "docker", False),
-                                 tasks_dir=tdir, grader_cmd=gcmd)
+                                 tasks_dir=tdir, grader_cmd=gcmd, legacy_unhashed=legacy)
     return rc
 
 
@@ -1108,20 +1125,37 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
         ok &= arm_ok
     if other:
         print(f" {WARN} 其它未完成状态：" + "，".join(f"{k} {v}" for k, v in other.items()))
-    # 上游错误率：代理按状态码记过，这里汇总；再加熔断日志里的暂停时长
-    st = collections.Counter()
+    # 上游错误率：按本轮计划项选定的运行 tag/rid 过滤计入门槛；目录历史累计单独展示，避免历史 503 误伤本轮
+    plan_tags = set()
+    for k in want_keys:
+        r = recs.get(k)
+        if r is None:
+            continue
+        if r.get("tag"):
+            plan_tags.add(r["tag"])
+        if r.get("rid"):
+            plan_tags.add(r["rid"])
+    st_plan = collections.Counter()
+    st_all = collections.Counter()
     for fp in glob.glob(os.path.join(out_dir, "usage_*.jsonl")):
         for l in open(fp, encoding="utf-8"):
             try:
                 u = json.loads(l)
             except Exception:
                 continue
-            st[u.get("status")] += 1
-    if st:
-        tot = sum(st.values()); errs = sum(v for k, v in st.items() if k not in (200, 204))
-        print(f"   上游：{tot} 次请求，非 2xx {errs} 次（{errs/max(tot,1)*100:.1f}%）；" +
-              "，".join(f"{k}×{v}" for k, v in sorted(st.items(), key=lambda kv: -kv[1])[:4]))
+            code = u.get("status")
+            st_all[code] += 1
+            if u.get("tag") in plan_tags:
+                st_plan[code] += 1
+    if st_plan:
+        tot = sum(st_plan.values()); errs = sum(v for k, v in st_plan.items() if k not in (200, 204))
+        print(f"   上游（本轮）：{tot} 次请求，非 2xx {errs} 次（{errs/max(tot,1)*100:.1f}%）；" +
+              "，".join(f"{k}×{v}" for k, v in sorted(st_plan.items(), key=lambda kv: -kv[1])[:4]))
         ok &= errs == 0 or errs / max(tot, 1) < 0.02
+    if st_all and st_all != st_plan:
+        tot_all = sum(st_all.values()); errs_all = sum(v for k, v in st_all.items() if k not in (200, 204))
+        print(f"   上游（目录累计，不计入本轮门槛）：{tot_all} 次请求，非 2xx {errs_all} 次（{errs_all/max(tot_all,1)*100:.1f}%）；" +
+              "，".join(f"{k}×{v}" for k, v in sorted(st_all.items(), key=lambda kv: -kv[1])[:4]))
     gp = os.path.join(out_dir, "_gate.jsonl")
     if os.path.exists(gp):
         ev = collections.Counter()
@@ -1141,7 +1175,7 @@ def paired_task_count(cfg, out_dir):
     sets = {}
     for (arm, tid, _rep), r in latest_records(out_dir, set(arms)).items():
         if str(r.get("status")) == "ok" and r.get("graded", True) is not False:
-            sets.setdefault(arm, set()).add(tid)
+            sets.setdefault(arm, set()).add((tid, r.get("task_sha")))
     if not arms or any(a not in sets for a in arms):
         return 0
     return len(set.intersection(*[sets[a] for a in arms]))
@@ -1210,7 +1244,7 @@ def cmd_stage(a, which):
     for arm in active_arms(cfg, st.get("arms")):
         for r in split_reps(list(range(st["rep_from"], st["rep_to"])), st.get("slots_per_arm", 1)):
             plan.append((arm, r))
-    only = set(a.only) if getattr(a, "only", None) else None
+    only = set(a.only) if getattr(a, "only", None) is not None else None
     split = "all" if is_external_dir(tdir) else "main"
     if getattr(a, "suite", None):
         s_ids = suites.load_suite(a.suite)["task_set"]
@@ -1425,21 +1459,23 @@ def main():
             sp.add_argument("--dry-run", action="store_true", help="只报条数，不改文件")
             sp.add_argument("--purge-logs", action="store_true", help="顺手删掉这些运行的 _logs 目录")
         if name == "smoke":
-            sp.add_argument("--arms", nargs="*")
+            sp.add_argument("--arms", nargs="+")
         if name == "pre":
             sp.add_argument("--slots", type=int, default=0, help="并行槽数，默认每个重复一个槽")
         if name in ("stage1", "stage2"):
-            sp.add_argument("--only", nargs="*", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
+            sp.add_argument("--only", nargs="+", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
         if name in ("pre", "stage1", "stage2", "interim", "report", "snapshot"):
             sp.add_argument("--suite", default=None, help="指定分级套件（如 quick / v1-core / plugin-stress / permissive / full）")
         if name in ("pre", "stage1", "stage2"):
             sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1）")
         if name == "grade":
             sp.add_argument("--runs", default=None, help="只评某个目录：runs_smoke / runs_pre / runs；默认三个都评")
-            sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（判分器修好后用，旧结果自动备份）")
-            sp.add_argument("--prefix", nargs="*", help="只评这些题号前缀")
+            sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（仅限当前套件范围，旧结果自动备份）")
+            sp.add_argument("--prefix", nargs="+", help="只评这些题号前缀")
             sp.add_argument("--docker", action="store_true", help="在 --network none 一次性容器内隔离判分")
             sp.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（覆盖 config.external_grader_cmd）")
+            sp.add_argument("--legacy-unhashed", choices=["auto", "include", "skip"], default="auto",
+                            help="缺少 task_sha 的旧记录处理策略：auto / include / skip")
         if name == "forget":
             sp.add_argument("prefix", nargs="+", help="题号前缀，例如 long-chain-")
             sp.add_argument("--runs", default="runs", help="runs 或 runs_pre")

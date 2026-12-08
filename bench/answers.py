@@ -8,7 +8,7 @@
 用法：python answers.py pack   <tasks_dir>    # 把各题 hidden/ 收进 _answers.bin 并删除 hidden/
       python answers.py unpack <tasks_dir>    # 反过来（维护题目时用）
 """
-import contextlib, io, json, os, shutil, sys, tempfile, zipfile
+import contextlib, io, json, os, shutil, sys, tempfile, uuid, zipfile
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -20,6 +20,8 @@ for _s in (sys.stdout, sys.stderr):
 # 看不到这个包）。要让答案离开代码树：DSHB_ANSWERS 指向外部副本；要换混淆键：DSHB_KEY（换键后需重打包）。
 KEY = (os.environ.get("DSHB_KEY") or "DSH-Bench-v1|20261103|not-a-secret").encode()
 PACK = "_answers.bin"
+CLEANUP_DIR = ".answers_cleanup"
+_OFFICE_PROMPTS = ("任务说明.md", "prompt.md", "PROMPT.md", "instructions.md", "README.md")
 
 
 def _xor(b):
@@ -67,6 +69,11 @@ def _load(tasks_dir):
 
 
 def pack(tasks_dir):
+    # 若上次清理明文 hidden/ 时中断，专用暂存目录里只剩已归档成功的残留：重试时先清空残留，
+    # 绝不把半删除状态误认为用户新一轮编辑的 hidden/
+    cleanup_root = os.path.join(tasks_dir, CLEANUP_DIR)
+    if os.path.isdir(cleanup_root):
+        shutil.rmtree(cleanup_root)
     buf = io.BytesIO(); n = 0
     old = _load(tasks_dir)
     packed_hidden = []
@@ -75,12 +82,14 @@ def pack(tasks_dir):
         if old:  # 保留已打包的题（增量加入新题，例如 GPQA）
             for info in old.infolist():
                 tid = info.filename.split("/", 1)[0]
-                if not os.path.isdir(os.path.join(tasks_dir, tid)):
+                if tid.startswith(".") or not os.path.isdir(os.path.join(tasks_dir, tid)):
                     continue  # 题已从磁盘删掉（例如查出许可问题）：答案也要一起消失
                 if not os.path.isdir(os.path.join(tasks_dir, tid, "hidden")):
                     z.writestr(info, old.read(info))
                     packed_entries.add(info.filename)
         for tid in sorted(os.listdir(tasks_dir)):
+            if tid.startswith("."):
+                continue
             hid = os.path.join(tasks_dir, tid, "hidden")
             if not os.path.isdir(hid):
                 continue
@@ -90,7 +99,7 @@ def pack(tasks_dir):
                     arc = f"{tid}/" + os.path.relpath(full, hid).replace(os.sep, "/")
                     z.write(full, arc)
                     packed_entries.add(arc)
-            packed_hidden.append(hid); n += 1
+            packed_hidden.append((tid, hid)); n += 1
     payload = _xor(buf.getvalue())
     dst = os.path.join(tasks_dir, PACK)
     fd, tmp = tempfile.mkstemp(prefix=".answers_", suffix=".tmp", dir=tasks_dir)
@@ -121,8 +130,14 @@ def pack(tasks_dir):
         except OSError:
             pass
         raise
-    for hid in packed_hidden:
-        shutil.rmtree(hid)
+    # 先把每个已归档的 hidden/ 原子移入专用暂存目录，再统一递归删除：
+    # 即使删除中途中断，tasks/<题>/hidden/ 也已整体移出，不会残留“半删目录”并在下次 pack 时覆盖归档
+    if packed_hidden:
+        os.makedirs(cleanup_root, exist_ok=True)
+        for tid, hid in packed_hidden:
+            staged = os.path.join(cleanup_root, f"{tid}_{uuid.uuid4().hex[:8]}")
+            os.rename(hid, staged)
+        shutil.rmtree(cleanup_root)
     print(f"packed {n} tasks -> {PACK}")
 
 
@@ -140,11 +155,16 @@ def unpack(tasks_dir):
 
 @contextlib.contextmanager
 def view(tdir):
-    """给判分器一个“带 hidden/ 的题目目录”。明文 hidden/ 已存在就直接用；否则临时解出这一题，用完删掉。"""
+    """给判分器一个只读题目目录视图：
+    - 标准题（含 task.json）：明文 hidden/ 已存在就直接用；否则从 _answers.bin 临时解出这一题，用完删掉；
+    - 外部办公清单题（task_manifest.json + inputs/，无 task.json）：按办公布局拷出清单、题面与 inputs/
+      到只读临时视图，供 Docker 容器内运行内置 office_structural 判分器且不暴露宿主机其它目录。
+    """
     tdir = os.path.abspath(tdir)
-    if os.path.isdir(os.path.join(tdir, "hidden")):
+    is_standard = os.path.isfile(os.path.join(tdir, "task.json"))
+    is_office = (not is_standard) and os.path.isfile(os.path.join(tdir, "task_manifest.json")) and os.path.isdir(os.path.join(tdir, "inputs"))
+    if is_standard and os.path.isdir(os.path.join(tdir, "hidden")):
         yield tdir; return
-    z = _load(os.path.dirname(tdir)); tid = os.path.basename(tdir)
     # 权限收到 0700：判分用的明文 hidden/ 不能给同机其他用户看（同用户的被测代码仍能读，
     # 这一条只有容器/沙箱才挡得住，见 docs/审计-v1.0.0.md 的 known issue）
     _base = os.path.join(tempfile.gettempdir(), "dshb_grade")
@@ -155,6 +175,27 @@ def view(tdir):
         pass
     tmp = tempfile.mkdtemp(prefix="g_", dir=_base)
     try:
+        if is_office:
+            mf_src = os.path.join(tdir, "task_manifest.json")
+            try:
+                mf = json.load(open(mf_src, encoding="utf-8"))
+                if isinstance(mf, dict) and not mf.get("task_id"):
+                    mf["task_id"] = os.path.basename(tdir)
+                with open(os.path.join(tmp, "task_manifest.json"), "w", encoding="utf-8") as f:
+                    json.dump(mf, f, ensure_ascii=False, indent=2)
+            except Exception:
+                shutil.copy(mf_src, os.path.join(tmp, "task_manifest.json"))
+            for pname in _OFFICE_PROMPTS:
+                pp = os.path.join(tdir, pname)
+                if os.path.isfile(pp):
+                    shutil.copy(pp, os.path.join(tmp, pname))
+                    break
+            shutil.copytree(os.path.join(tdir, "inputs"), os.path.join(tmp, "inputs"))
+            yield tmp
+            return
+        if not is_standard:
+            raise FileNotFoundError(f"无法识别的题目目录布局（缺少 task.json 或 task_manifest.json+inputs/）：{tdir}")
+        z = _load(os.path.dirname(tdir)); tid = os.path.basename(tdir)
         shutil.copy(os.path.join(tdir, "task.json"), tmp)
         if os.path.isdir(os.path.join(tdir, "workspace")):  # 少数判分器要对照原始输入
             shutil.copytree(os.path.join(tdir, "workspace"), os.path.join(tmp, "workspace"))

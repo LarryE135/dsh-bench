@@ -1,8 +1,21 @@
 # 变更记录
 
-## 1.3.1 — v1.3.0 深度审计修复（11 项 P1/P2）
+## 1.3.1 — v1.3.0 两轮深度审计修复（21 项 P1/P2）
 
-### P1 修复（安全、隔离与数据正确性）
+### 第二轮审计修复（6 项 P1 + 4 项 P2）
+
+- **跨题库重评范围与旧记录策略隔离（`bench/grade_runs.py`、`bench/bench.py`、`bench/external_suite.py`）**：评分与 `--regrade` 先按所选 `--tasks` 套件的 `task_sha` 指纹界定范围，再备份并仅替换范围内的成绩，避免另一套同题号题库改写历史结果；新增显式 `--legacy-unhashed {auto,include,skip}` 策略处理无指纹旧记录，并确保办公清单题在切换内置结构校验与 `--grader-cmd` 重评时指纹保持稳定。
+- **跨臂比较、快照与评分卡纳入题目版本指纹（`bench/analyze.py`、`bench/snapshot.py`、`bench/scorecard.py`、`bench/bench.py`）**：`analyze.load()` 按 `(arm, task_id, task_sha, rep)` 去重保留多版本，`snapshot.py` 持久化每题 `task_sha`；报告、分歧题、评分卡与期中配对计数均严格按 `(task_id, task_sha)` 配对，同题号不同指纹时配对数为 0 并在报告和 JSON 中显式说明排除原因。
+- **答案包清理原子移出与中断重试保护（`bench/answers.py`）**：写包校验并原子替换 `_answers.bin` 后，先将各题 `hidden/` 原子改名移入专用暂存目录 `.answers_cleanup/` 再递归删除，重试时优先清空暂存残留，区分中断清理残留与用户下一轮编辑，杜绝重试覆盖丢失答案。
+- **空 `--only` 参数提前拒绝（`bench/bench.py`、`bench/run_bench.py`、`bench/grade_runs.py`）**：将 `--only`、`--arms`、`--prefix` 收紧为 `nargs="+"` 至少接收一个参数，同时在 `cmd_stage()` 保留对空集合的拒绝，在健康探测和调度前返回退出码 2。
+- **费用总览、分维度与 HTML Pareto 图按覆盖率展示（`bench/analyze.py`、`bench/html_report.py`）**：总览与分维度新增记账覆盖率，完全缺账时输出 `null`/`-` 并在 HTML Pareto 成本图中跳过该点；部分缺账时按已知子集计算总额与单对费用并显式标注覆盖比例（同时修复 `html_report.py` 中 `renderTools()` 残留重复代码块）。
+- **按协议校验完整输入/输出 token 字段（`bench/analyze.py`）**：区分显式 `0` 与字段缺失，按 OpenAI/DeepSeek/Anthropic 协议核对完整输入+输出计价字段组合；缺少输出或输入字段的 HTTP 2xx 请求保留请求数/耗时但标为缺账，不再产出虚假费用比。
+- **答卷归档缺失计为评分错误并支持恢复补评（`bench/grade_runs.py`、`bench/bench.py`）**：应评作答缺失 `_logs/<rid>/work` 时写入 `grader_error="work_missing"`、返回退出码 1 且不占位 `done`；`_verify_graded_results()` 同时校验 `graded` 与 `status`，恢复归档后直接重跑 `grade` 即可补评并清理旧占位行。
+- **阶段对账按本轮计划运行过滤上游错误率（`bench/bench.py`）**：`stage_summary()` 仅按本轮计划项选定的运行 `tag`/`rid` 计算上游非 2xx 比例门槛，并将目录累计请求作为附加信息单列展示。
+- **冻结基线跨价表统一重算与披露（`bench/analyze.py`、`bench/snapshot.py`、`bench/scorecard.py`）**：快照补充记录币种 `currency`，加载 `--baseline` 时在报告与评分卡中统一按当前价表重算费用，单列保留快照历史账面金额 `cost_recorded`，并在基线说明中显式披露价表/币种变化。
+- **Docker 判分支持外部办公清单套件（`bench/answers.py`、`bench/grade_runs.py`）**：`answers.view()` 按题目布局准备只读视图，为 `task_manifest.json + inputs/` 办公题生成不含宿主机其他路径的隔离视图，支持内置 `office_structural` 判分器通过 `--docker` 入口运行。
+
+### 第一轮审计修复（11 项 P1/P2）
 
 - **Docker 容器归属隔离（`bench/isolation.py`、`bench/run_bench.py`、`bench/bench.py`）**：维护本进程实际创建的评测容器注册表 `OWNED_CONTAINERS`，退出钩子仅清理本进程登记过的容器，绝不枚举 `docker ps` 或误杀其他评测进程与无关项目的 `wk-*` 容器。
 - **Docker 判分禁止静默回退宿主机（`bench/grade_runs.py`）**：同时指定 `--docker` 与外部判分器（`--grader-cmd` / `external_grader_cmd` / `external_cmd`）时明确拒绝执行并报错退出，按实际执行环境准确记录 `graded_on`。
