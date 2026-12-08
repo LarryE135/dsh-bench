@@ -1,0 +1,255 @@
+"""Regression coverage for grading, provenance and paired reporting."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+BENCH = ROOT / "bench"
+sys.path.insert(0, str(BENCH))
+import analyze
+import answers
+import bench
+import events
+import external_suite
+import grade
+import selftest
+import suites
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+def rows(path, records):
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def cli(script, *args, expected=0):
+    p = subprocess.run([sys.executable, str(BENCH / script), *map(str, args)],
+                       capture_output=True, encoding="utf-8", errors="replace")
+    assert p.returncode == expected, (p.stdout, p.stderr)
+    return p
+
+
+def row(arm, tid, rep=0, **extra):
+    rid = f"{arm}-{tid}-{rep}"
+    return dict({"arm": arm, "task_id": tid, "rep": rep, "rid": rid, "tag": rid, "graded": True,
+                 "ts": 1, "pass": True, "status": "ok", "wall_s": 1, "dimension": "audit",
+                 "detail": {}, "task_sha": "v1"}, **extra)
+
+
+def usage(r, tokens):
+    return {"tag": r["tag"], "status": 200, "prompt_tokens": tokens, "completion_tokens": 0}
+
+
+def report(tmp):
+    path = tmp / "report.json"
+    cli("analyze.py", "--runs", tmp, "--json-out", path)
+    return read(path)
+
+
+@pytest.fixture
+def office(tmp_path):
+    td = tmp_path / "suite" / "O01"
+    (td / "inputs").mkdir(parents=True)
+    (td / "prompt.md").write_text("Deliver out.csv", encoding="utf-8")
+    write(td / "task_manifest.json", {"task_id": "O01", "pass_q_min": 80,
+                                      "outputs": {"out.csv": {"headers": ["id"]}}})
+    return td
+
+
+def grader(score, rc=0):
+    return [sys.executable, "-c", f"print({json.dumps(score)!r}); raise SystemExit({rc})"]
+
+
+def test_office_migration_threshold_and_recovery(office, tmp_path):
+    task = external_suite.load_task_dir(str(office))
+    old = external_suite.task_fingerprint(task, str(office), legacy_grader="office_structural")
+    current = external_suite.task_fingerprint(task, str(office))
+    assert current != old
+    attempt = row("std", "O01", task_sha=old)
+    work = tmp_path / "_logs" / attempt["rid"] / "work"
+    work.mkdir(parents=True)
+    rows(tmp_path / "attempts_std_r0.jsonl", [attempt])
+    args = ("--tasks", office.parent, "--runs", tmp_path, "--grader-cmd")
+    f = tmp_path / "results_std_r0.jsonl"
+    cli("grade_runs.py", *args, json.dumps(grader({"pass": True}, 2)), expected=1)
+    assert "grader_error" in read(f)["detail"]
+    assert not report(tmp_path)["overview"]
+    cli("grade_runs.py", *args, json.dumps(grader({"valid": True, "Q": 79})))
+    assert not read(f)["pass"] and read(f)["task_sha"] == current
+    cli("grade_runs.py", *args, json.dumps(grader({"valid": True, "Q": 80})), "--regrade")
+    assert read(f)["pass"]
+
+
+@pytest.mark.parametrize("prefix", ["office-self-minutes-", "office-self-budget-"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_office_deliverables(prefix, index, tmp_path):
+    td = ROOT / "tasks" / f"{prefix}{index}"
+    work = tmp_path / "work"
+    shutil.copytree(td / "workspace", work)
+    with answers.view(str(td)) as view:
+        assert selftest.oracle(read(td / "task.json"), view, str(work))
+    assert grade.grade(str(td), str(work))["pass"]
+    if "minutes" in prefix:
+        dest = work / "todo.json"
+        items = read(dest)
+        for item in items:
+            item["task"] = "x"
+        write(dest, items)
+    else:
+        from openpyxl import load_workbook
+        dest = work / "budget.xlsx"
+        wb = load_workbook(dest)
+        ws = wb["Summary"]
+        ws.cell(ws.max_row, 1).value = None
+        wb.save(dest)
+        wb.close()
+    assert not grade.grade(str(td), str(work))["pass"]
+
+
+def test_cluster_snapshot_model_and_health(tmp_path):
+    std = row("std", "T", cluster="template", model="A")
+    ptc = row("ptc", "T", cluster="template", model="A")
+    shared = [std, ptc, row("std", "U", cluster="template", model="A"),
+              row("ptc", "U", cluster="template", model="A")]
+    rows(tmp_path / "results_sample.jsonl", shared + [row("std", "flagged", leak_suspect=True)])
+    r = report(tmp_path)
+    assert r["meta"]["model"] == "A" and r["paired"][0]["n_clusters"] == 1
+    health = next(h for h in r["health"] if h["arm"] == "std")
+    assert health["leak_suspect"] == 1 and health["blocked"] == 0
+    dest = tmp_path / "snap.json"
+    def freeze():
+        cli("snapshot.py", "--runs", tmp_path, "--arm", "std", "--out", dest)
+        return read(dest)
+    first = freeze()
+    assert all(x["cluster"] == "template" and x["model"] == "A" for x in first["records"])
+    assert first["suite_sha256"] == freeze()["suite_sha256"]
+    rows(tmp_path / "results_sample.jsonl", [dict(x, task_sha="v2") for x in shared])
+    assert first["suite_sha256"] != freeze()["suite_sha256"]
+
+
+def test_interim_counts_selected_graded_pairs(tmp_path):
+    tids = suites.load_suite("quick")["task_ids"]
+    cfg = {"stages": {"stage1": {"arms": ["std", "ptc"]}}}
+    samples = [row(a, t) for a in ("std", "ptc") for t in [tids[0], "outside"]]
+    samples.append(row("std", tids[1], detail={"grader_error": "offline"}))
+    samples.append(row("ptc", tids[1]))
+    rows(tmp_path / "results_sample.jsonl", samples)
+    assert bench.paired_task_count(cfg, str(tmp_path), "quick") == 1
+
+
+def test_cache_and_zero_denominator(tmp_path):
+    assert analyze.parse_usage_tokens({"prompt_tokens": 100, "prompt_cache_miss_tokens": 20,
+                                       "completion_tokens": 0}) == (80, 20, 0)
+    std, ptc = row("std", "T"), row("ptc", "T")
+    rows(tmp_path / "results_log.jsonl", [std, ptc])
+    rows(tmp_path / "usage_log.jsonl", [usage(std, 0), usage(ptc, 100)])
+    pair = report(tmp_path)["paired"][0]
+    assert pair["tok_ratio"] is None and pair["cost_ratio"] is None
+
+
+def test_multiarm_scorecard_coverage(tmp_path):
+    shared = [row(a, t) for a in ("std", "ptc", "third") for t in ("know-one", "O01")]
+    extra = [row(a, "know-extra") for a in ("std", "ptc")]
+    rows(tmp_path / "results_log.jsonl", shared + extra)
+    rows(tmp_path / "usage_log.jsonl", [usage(r, 100) for r in shared if r["arm"] != "third"]
+         + [usage(extra[0], 100), usage(extra[1], 900)])
+    cli("scorecard.py", "--runs", tmp_path, "--out", tmp_path / "card")
+    card = read(tmp_path / "card.json")
+    assert sum(card["result"]["n_items"].values()) == 2
+    assert card["cost"]["ptc"] == {"cost_ratio": 1, "value_index": 1, "n_items": 2}
+    md = (tmp_path / "card.md").read_text(encoding="utf-8")
+    assert "| 费用比（÷标准） | | 1.00 | 1.00 | - |" in md
+
+
+def test_calibration_incomplete_and_external(tmp_path, monkeypatch):
+    td = tmp_path / "tasks" / "T"
+    td.mkdir(parents=True)
+    write(td / "task.json", {"task_id": "T", "source": "audit", "role": "main"})
+    log = tmp_path / "results_std_r0.jsonl"
+    one = row("std", "T")
+    rows(log, [one, one])
+    out = tmp_path / "out.json"
+    args = ("--tasks", td.parent, "--runs", tmp_path, "--apply", "--out", out)
+    cli("calibrate.py", *args, expected=2)
+    assert not out.exists() and read(td / "task.json")["role"] == "main"
+    rows(log, [one, row("std", "T", 1)])
+    cli("calibrate.py", *args)
+    assert read(out)["final"] == [{"task_id": "T", "layer": "easy"}]
+    monkeypatch.setattr(bench, "cfg_load", lambda: {"suite_dir": str(tmp_path / "external")})
+    assert bench.cmd_calibrate(SimpleNamespace(dry=False)) == 2
+
+
+def test_multiframe_events(tmp_path, monkeypatch):
+    zstd = pytest.importorskip("zstandard")
+    monkeypatch.setitem(sys.modules, "compression", None)
+    compressed = zstd.ZstdCompressor()
+    path = tmp_path / "events.jsonl.zstd"
+    path.write_bytes(b"".join(compressed.compress((json.dumps({"i": i}) + "\n").encode())
+                              for i in range(3)))
+    assert [r["i"] for r in events.iter_jsonl(str(path))] == [0, 1, 2]
+
+
+def test_model_change_requires_new_attempt_and_preserves_attribution(tmp_path, monkeypatch):
+    import run_bench
+
+    td = tmp_path / "suite" / "T"
+    (td / "workspace").mkdir(parents=True)
+    write(td / "task.json", {"task_id": "T", "grader": "exact_int", "source": "audit",
+                             "dimension": "audit", "prompt": "1+1"})
+    task = external_suite.load_task_dir(str(td))
+    historical = row("std", "T", model="A", task_sha=external_suite.task_fingerprint(task))
+    rows(tmp_path / "attempts_std_r0.jsonl", [historical])
+    cfg = {"seed": 1, "model": "B", "grading": "manual", "dsh_command": [sys.executable],
+           "dsh_home": str(tmp_path / "home"), "work_root": str(tmp_path / "work"),
+           "state_root": str(tmp_path / "state"), "arms": {"std": {"profile": "p", "patches": []}}}
+    monkeypatch.setattr(run_bench, "tag", lambda *args: None)
+    monkeypatch.setattr(run_bench.isolation, "clean_env", lambda *args: {})
+    assert run_bench.run_slot(cfg, "std", [0], "all", str(td.parent), str(tmp_path), 1, dry_run=True) == 1
+    rows(tmp_path / "results_log.jsonl", [historical])
+    write(tmp_path / "cfg.json", cfg)
+    cli("analyze.py", "--config", tmp_path / "cfg.json", "--runs", tmp_path, "--json-out", tmp_path / "r.json")
+    assert read(tmp_path / "r.json")["meta"]["model"] == "A"
+
+
+def test_smoke_checks_each_served_model(tmp_path, monkeypatch):
+    out = tmp_path / "runs_smoke"
+    out.mkdir()
+    records = [row(a, "T") for a in ("std", "ptc")]
+    rows(out / "results_runs.jsonl", records)
+    cfg = {"model_version_expected": "expected", "smoke_tasks": ["T"], "arms": {"std": {}, "ptc": {}}}
+    monkeypatch.setattr(bench, "ROOT", str(tmp_path))
+    monkeypatch.setattr(bench, "cfg_load", lambda: cfg)
+    monkeypatch.setattr(bench, "run_slots", lambda *args, **kwargs: True)
+    opts = SimpleNamespace(arms=None, no_gate=True)
+    for model, expected_rc in [("other", 1), ("expected", 0)]:
+        rows(out / "usage_log.jsonl", [dict(usage(records[0], 10), resp_model="expected"),
+                                       dict(usage(records[1], 10), resp_model=model)])
+        assert bench.cmd_smoke(opts) == expected_rc
+
+
+def test_nondefault_pilot_arm(tmp_path, monkeypatch):
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    cfg = {"base_arm": "alt", "arms": {"alt": {}}, "pre_repeats": 2}
+    scheduled = []
+    def schedule(cfg, plan, *args, **kwargs):
+        scheduled.extend(plan)
+        return True
+    monkeypatch.setattr(bench, "ROOT", str(tmp_path))
+    monkeypatch.setattr(bench, "TASKS", str(tasks))
+    monkeypatch.setattr(bench, "cfg_load", lambda: cfg)
+    monkeypatch.setattr(bench, "run_slots", schedule)
+    assert bench.cmd_pre(SimpleNamespace(slots=1, no_gate=True)) == 0
+    assert scheduled == [("alt", [0, 1])]
+    assert bench.cmd_calibrate(SimpleNamespace(dry=False)) == 2

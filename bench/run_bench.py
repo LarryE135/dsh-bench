@@ -217,6 +217,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 continue
             if r.get("graded", True) is False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上（v1.5）
                 continue
+            if r.get("model") != cfg.get("model"):
+                continue
             rtid = r.get("task_id")
             if rtid not in want_sha:
                 continue
@@ -357,7 +359,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             text += open(pth, encoding="utf-8", errors="replace").read()[-2_000_000:]
                     except OSError:
                         pass
-                rec = {"arm": arm_name, "task_id": tid, "task_sha": want_sha[tid], "rep": rep, "rid": rid, "dimension": t["dimension"], "source": t["source"],
+                rec = {"model": cfg.get("model"), "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid], "rep": rep, "rid": rid, "dimension": t["dimension"], "source": t["source"],
                        "stratum": t.get("stratum"), "role": t.get("role"), "status": status, "wall_s": round(wall, 1),
                        "graded": graded, "pass": g["pass"], "frac": g["frac"], "detail": g["detail"], "tag": rid, "ts": t0, "isolation": mode, "host": isolation.host_platform(cfg),
                        "events": ev, "leak_suspect": bool(LEAK.search(text) or sib.search(text)),
@@ -391,7 +393,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 except Exception:
                     pass
                 rid = rid or isolation.new_id()
-                rec = {"arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),
+                rec = {"model": cfg.get("model"), "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),
                        "source": t.get("source"), "stratum": t.get("stratum"), "role": t.get("role"),
                        "status": "crash", "wall_s": 0.0, "graded": False, "pass": False, "frac": 0.0,
                        "detail": {"error": repr(ex)[:300], "traceback": traceback.format_exc()[-1500:]},

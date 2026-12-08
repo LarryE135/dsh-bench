@@ -63,6 +63,9 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None):
         prompt = open(pf, encoding="utf-8").read().strip() if pf else ""
         tid = str(mf.get("task_id") or os.path.basename(tdir))
         ver = str(mf.get("version") or "")
+        threshold = mf.get("pass_q_min", 0)
+        if isinstance(threshold, bool) or not 0 <= float(threshold) <= 100:
+            raise ValueError(f"{tid}: pass_q_min must be between 0 and 100")
         effective_cmd = mf.get("grader_cmd") or grader_cmd or os.environ.get("DSHB_EXTERNAL_GRADER")
         grader_name = "external_cmd" if effective_cmd else "office_structural"
         label = suite_label or os.path.basename(os.path.dirname(tdir)) or "external"
@@ -81,6 +84,7 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None):
             "timeout_s": int(mf.get("timeout_s") or 1200),
             "prompt": prompt,
             "prompt_raw": True,
+            "pass_q_min": float(threshold),
             "outputs": mf.get("outputs") or {},
             "version": ver,
             "title": str(mf.get("title") or tid),
@@ -110,7 +114,7 @@ def load_tasks_from_dir(tasks_dir, split="all", grader_cmd=None):
     return out
 
 
-def task_fingerprint(task, tdir=None):
+def task_fingerprint(task, tdir=None, *, legacy_grader=None):
     """计算单题内容指纹（题面 + 判分器 + 全部输入文件），防止跨外部套件或改题后错误复用旧作答。"""
     tdir = os.path.abspath(tdir or (task.get("_task_dir") if isinstance(task, dict) else ""))
     h = hashlib.sha256()
@@ -123,7 +127,7 @@ def task_fingerprint(task, tdir=None):
     h.update(b"\0")
     # 办公清单题在作答/重评间切换内置结构校验与外部私有判分器（--grader-cmd）不改变题面本身，指纹需保持稳定
     grader_id = "office_manifest" if is_office else str(task.get("_orig_grader", task.get("grader")) or "")
-    h.update(grader_id.encode("utf-8"))
+    h.update((legacy_grader or grader_id).encode("utf-8"))
     h.update(b"\0")
     try:
         import prompting
@@ -167,6 +171,16 @@ def task_fingerprint(task, tdir=None):
                 h.update(b"UNREADABLE")
             h.update(b"\n")
     return h.hexdigest()[:16]
+
+
+def grading_fingerprints(task, tdir):
+    canonical = task_fingerprint(task, tdir)
+    hashes = {canonical}
+    if task.get("_layout") == "office_manifest":
+        # Older runners hashed the effective grader alongside the same task content.
+        for grader in ("office_structural", "external_cmd"):
+            hashes.add(task_fingerprint(task, tdir, legacy_grader=grader))
+    return canonical, hashes
 
 
 def stage_workspace(task, tdir, wdir):

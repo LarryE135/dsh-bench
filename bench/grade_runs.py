@@ -82,10 +82,11 @@ def _suite_catalog(tasks_dir, grader_cmd=None):
     if os.path.isdir(tasks_abs):
         for t in external_suite.load_tasks_from_dir(tasks_abs, split="all", grader_cmd=grader_cmd):
             tdir = t["_task_dir"]
+            sha, accepted = external_suite.grading_fingerprints(t, tdir)
             by_id[t["task_id"]] = {
                 "task": t,
                 "tdir": tdir,
-                "sha": external_suite.task_fingerprint(t, tdir),
+                "sha": sha, "accepted": accepted,
                 "source": t.get("source"),
             }
     return by_id, is_ext
@@ -107,7 +108,7 @@ def _record_scope_status(rec, catalog, is_ext, legacy_unhashed="auto", att_by_ri
     if not rsha and att_by_rid and rec.get("rid") in att_by_rid:
         rsha = att_by_rid[rec["rid"]].get("task_sha")
     if rsha:
-        if rsha == info["sha"]:
+        if rsha in info["accepted"]:
             return True, "match"
         return False, "sha_mismatch"
     # 没有 task_sha 的旧记录：按显式策略处理
@@ -123,27 +124,24 @@ def _record_scope_status(rec, catalog, is_ext, legacy_unhashed="auto", att_by_ri
     return True, "match"
 
 
-def _prune_stale_work_missing(fp, rid):
-    """恢复归档并补评成功后，移除同一结果文件里该 rid 的旧 work_missing 占位行。"""
-    if not rid or not os.path.isfile(fp):
-        return
-    keep = []
-    changed = False
-    for line in open(fp, encoding="utf-8"):
-        try:
-            obj = json.loads(line)
-        except Exception:
-            keep.append(line)
-            continue
-        if obj.get("rid") == rid and obj.get("status") == "work_missing":
-            changed = True
-            continue
-        keep.append(line if line.endswith("\n") else line + "\n")
-    if changed:
-        tmp = fp + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.writelines(keep)
-        os.replace(tmp, fp)
+def _needs_regrading(row):
+    return row.get("status") == "work_missing" or "grader_error" in (row.get("detail") or {})
+
+
+def _replace_failed_results(path, rid, replacement=None):
+    """Atomically replace failed grades, preserving other attempts and raw log lines."""
+    tmp = path + ".retry.tmp"
+    with open(tmp, "w", encoding="utf-8") as dst, open(path, encoding="utf-8") as src:
+        for line in src:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                row = {}
+            if row.get("rid") != rid or not _needs_regrading(row):
+                dst.write(line.rstrip("\n") + "\n")
+        if replacement is not None:
+            dst.write(json.dumps(replacement, ensure_ascii=False) + "\n")
+    os.replace(tmp, path)
 
 
 def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catalog=None):
@@ -178,16 +176,18 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
     # 指纹二次防线：即使直接调用 grade_one，也不能拿另一套题的答案去判不同 task_sha 的答卷
     att_sha = att.get("task_sha")
     if att_sha:
-        exp_sha = info["sha"] if info else None
-        if exp_sha is None:
+        accepted = info["accepted"] if info else None
+        if accepted is None:
             _loaded_t = external_suite.load_task_dir(tdir, grader_cmd=grader_cmd)
             if _loaded_t is not None:
-                exp_sha = external_suite.task_fingerprint(_loaded_t, tdir)
-        if exp_sha and att_sha != exp_sha:
+                _, accepted = external_suite.grading_fingerprints(_loaded_t, tdir)
+        if accepted and att_sha not in accepted:
             raise ValueError(
-                f"题目指纹不匹配（task_id={att['task_id']}，作答 task_sha={att_sha}，目标题库 task_sha={exp_sha}）："
+                f"题目指纹不匹配（task_id={att['task_id']}，作答 task_sha={att_sha}，目标题库指纹={sorted(accepted)}）："
                 f"拒绝按另一套题的标准评分。"
             )
+    if info and att_sha:
+        r["task_sha"] = info["sha"]
     if use_docker and _task_uses_external_cmd(tdir, grader_cmd=grader_cmd):
         raise ValueError(
             "不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd / external_cmd）混用："
@@ -325,12 +325,27 @@ def main():
         print("评分范围过滤：" + "；".join(parts))
 
     done = set()
+    retry_paths = {}
     for fp in res_files:
         for r in _lines(fp):
             # work_missing 不占位：归档目录恢复后重新运行普通 grade 即可补评
-            if r.get("rid") and r.get("status") != "work_missing":
+            if _needs_regrading(r):
+                retry_paths.setdefault(r.get("rid"), set()).add(fp)
+            elif r.get("rid"):
                 done.add(r["rid"])
 
+    if not a.regrade:
+        for fp in res_files:
+            for r in _lines(fp):
+                rid = r.get("rid")
+                if not rid or rid in att_rids or not _needs_regrading(r):
+                    continue
+                if a.prefix and not any(r["task_id"].startswith(p) for p in a.prefix):
+                    continue
+                matched, _ = _record_scope_status(r, catalog, is_ext, a.legacy_unhashed, att_by_rid)
+                if matched and r.get("status") != "work_missing":
+                    atts.append(r)
+                    att_rids.add(rid)
     todo = [x for x in atts if x.get("rid") not in done]
     if not todo:
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
@@ -347,9 +362,14 @@ def main():
                   or (x.get("graded", True) is not False and (r.get("graded") is False or r.get("status") == "work_missing")))
         n_pass += bool(r["pass"]); n_err += int(is_err)
         fp = os.path.join(runs, f"results_{r['arm']}_r{r['rep']}.jsonl")
-        _prune_stale_work_missing(fp, r.get("rid"))
-        with open(fp, "a", encoding="utf-8") as f:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        stale = retry_paths.get(r["rid"], set())
+        if fp in stale:
+            _replace_failed_results(fp, r["rid"], r)
+        else:
+            with open(fp, "a", encoding="utf-8") as f:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        for old_path in stale - {fp}:
+            _replace_failed_results(old_path, r["rid"])
         if i % 25 == 0 or i == len(todo):
             print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.time() - t0:.0f}s")
     if n_err:

@@ -8,6 +8,7 @@
 安全与防漂移：快照记录了 dsh_version、model、llm_provider、host 平台、以及题目指纹（suite_sha256）。
 对比时若模型/DSH 版本/平台不一致，analyze.py 会显式发出警告，并检查锚点题是否漂移。
 """
+import hashlib
 import argparse
 import json
 import os
@@ -71,6 +72,8 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "arm": arm,
             "task_id": tid,
             "task_sha": sha,
+            "model": r.get("model"),
+            "cluster": r.get("cluster"),
             "rep": rep,
             "rid": r.get("rid"),
             "dimension": r.get("dimension"),
@@ -89,18 +92,23 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "usage_missing": bool(r.get("usage_missing", False)),
         })
 
+    versions = sorted({(r["task_id"], r["task_sha"] or "") for r in compact})
+    digest = hashlib.sha256(json.dumps(versions, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+    models = {r["model"] for r in compact}
+    if len(models - {None}) > 1:
+        raise SystemExit("无法冻结包含多个模型的基准臂")
     snap = {
         "schema_version": 1,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "arm": arm,
         "suite": suite_name,
-        "suite_sha256": suites.suite_fingerprint(tids, tasks_dir),
+        "suite_sha256": digest,
         "n_tasks": len(tids),
         "n_records": len(compact),
         "hosts": hosts,
         "dsh_version": setup.get("dsh_version") or cfg.get("dsh_version_pin"),
         "llm_provider": cfg.get("llm_provider"),
-        "model": cfg.get("model"),
+        "model": next(iter(models)) if len(models) == 1 else None,
         "model_version_expected": cfg.get("model_version_expected"),
         "currency": analyze.CUR,
         "pricing": price,

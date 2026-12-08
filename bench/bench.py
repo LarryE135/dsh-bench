@@ -760,7 +760,7 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
                 r = json.loads(l)
             except Exception:
                 continue
-            if not _rec_matches_suite(r, want_sha, want_src, is_ext):
+            if r.get("model") != cfg.get("model") or not _rec_matches_suite(r, want_sha, want_src, is_ext):
                 continue
             k = (r.get("arm"), r.get("task_id"), r.get("rep"))
             if k in last:
@@ -896,10 +896,16 @@ def cmd_smoke(a):
     import analyze
     price = analyze.load_price(CONFIG)  # v1.7.5：跟随 currency/价表，不再写死 usd 键
     res = analyze.load(out, price); bad = grade_bad
-    models = set()
+    active = active_arms(cfg, a.arms)
+    request_arms = {row.get("tag") or row.get("rid"): arm for arm in active
+                    for (tid, rep), row in res.get(arm, {}).items() if tid in ids and rep == 0}
+    observed_models = {arm: set() for arm in active}
     for p in glob.glob(os.path.join(out, "usage_*.jsonl")):
         for l in open(p, encoding="utf-8"):
-            u = json.loads(l); models.add(u.get("resp_model") or u.get("model"))
+            u = json.loads(l)
+            arm = request_arms.get(u.get("tag"))
+            if arm is not None and 200 <= (u.get("status") or 200) < 300:
+                observed_models[arm].add(u.get("resp_model"))
     print("\n== 冒烟结果")
     for arm in active_arms(cfg, a.arms):
         for (tid, rep), r in sorted(res.get(arm, {}).items()):
@@ -909,11 +915,10 @@ def cmd_smoke(a):
             print(f" {OK if good else BAD} {arm:6s} {tid:32s} 判分{'对' if r['pass'] else '错'}  状态 {r['status']}  "
                   f"代理记到 {u.get('requests', 0):.0f} 次请求 / {tok/1e3:.1f}k token  事件自报 {r.get('events', {}).get('ev_total', 0)/1e3:.1f}k")
     want_model = cfg.get("model_version_expected")
-    print(f" 服务端模型名：{', '.join(sorted(m for m in models if m)) or '（未返回）'}；期望 {want_model}")
-    if want_model and models and want_model not in models:
-        bad += 1
-        print(f" {BAD} 服务端模型名与期望不一致（{sorted(m for m in models if m)} vs {want_model}）"
-              "—— 两臂若跑在不同模型上，结论不成立")
+    for arm, observed in observed_models.items():
+        print(f" {arm} 服务端模型：{sorted(m or '（未返回）' for m in observed)}；期望 {want_model}")
+        if want_model and observed != {want_model}:
+            bad += 1
     surf = tool_surface(out)
     print("\n== 工具面实测（会话里真正调到的工具；这是各臂“处理”是否真的生效的直接证据）")
     for arm in active_arms(cfg, a.arms):
@@ -1016,24 +1021,29 @@ def cmd_pre(a):
             return 2
     if not getattr(a, "no_gate", False) and not health_gate(cfg):
         return 2
-    return 0 if run_slots(cfg, [("std", r) for r in split_reps(reps, a.slots or len(reps))], split,
+    return 0 if run_slots(cfg, [(cfg.get("base_arm") or "std", r) for r in split_reps(reps, a.slots or len(reps))], split,
                           os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir) else 1
 
 
 def cmd_calibrate(a):
     cfg = cfg_load()
+    base = cfg.get("base_arm") or "std"
+    if is_external_dir(tasks_dir_of(cfg, a)):
+        print("外部套件不支持写回内置校准清单，请使用套件自身的选题流程。")
+        return 2
+    pattern = os.path.join(ROOT, "runs_pre", f"results_{base}_r*.jsonl")
     # 没有 results 时 calibrate 会「110 题全是 unpiloted」却退出 0，坏题照样进正式跑（审计 P1-3）
-    if not glob.glob(os.path.join(ROOT, "runs_pre", "results_std_r*.jsonl")):
-        print(f" {BAD} runs_pre 里没有 results_std_r*.jsonl：先跑 `bench.py pre`，并确认**评分过**"
+    if not glob.glob(pattern):
+        print(f" {BAD} runs_pre 里没有 results_{base}_r*.jsonl：先跑 `bench.py pre`，并确认**评分过**"
               "（python bench/bench.py grade --runs runs_pre）。没有预跑结果就没法校准题目、也剔不掉坏题。")
         return 2
     rc = subprocess.call([sys.executable, os.path.join(HERE, "calibrate.py"), "--tasks", TASKS, "--runs", os.path.join(ROOT, "runs_pre"),
-                          "--arm", cfg.get("base_arm") or "std", "--out", os.path.join(ROOT, "manifest", "final_ids.json")]
+                          "--arm", base, "--repeats", str(cfg.get("pre_repeats", 2)), "--out", os.path.join(ROOT, "manifest", "final_ids.json")]
                          + (["--dry"] if a.dry else ["--apply"]))
     if rc == 0 and not a.dry:
         cmd_manifest(a)
         rc2 = subprocess.call([sys.executable, os.path.join(HERE, "sample_size.py"),
-                               "--pre", os.path.join(ROOT, "runs_pre", "results_std_r*.jsonl")])
+                               "--pre", pattern])
         if rc2 != 0:  # 功效估计失败不能吞掉：它决定「这一批数据够不够用来下结论」
             print(f" {WARN} 功效估计（sample_size.py）返回 {rc2}：这不影响已校准的题单，但别忽视")
     return rc
@@ -1097,7 +1107,7 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
                 if slot_only is None or t["task_id"] in slot_only:
                     want_keys.add((arm, t["task_id"], rep))
     exp = collections.Counter(arm for arm, _, _ in want_keys)
-    recs = latest_records(out_dir, set(exp), predicate=lambda r: _rec_matches_suite(r, want_sha, want_src, is_ext))
+    recs = latest_records(out_dir, set(exp), predicate=lambda r: r.get("model") == cfg.get("model") and _rec_matches_suite(r, want_sha, want_src, is_ext))
     have = collections.Counter(); bad = collections.Counter(); miss = collections.Counter(); other = collections.Counter()
     for k in want_keys:
         arm = k[0]
@@ -1170,15 +1180,23 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     return ok
 
 
-def paired_task_count(cfg, out_dir):
-    arms = cfg["stages"]["stage1"].get("arms") or []
-    sets = {}
-    for (arm, tid, _rep), r in latest_records(out_dir, set(arms)).items():
-        if str(r.get("status")) == "ok" and r.get("graded", True) is not False:
-            sets.setdefault(arm, set()).add((tid, r.get("task_sha")))
-    if not arms or any(a not in sets for a in arms):
-        return 0
-    return len(set.intersection(*[sets[a] for a in arms]))
+def paired_task_count(cfg, out_dir, suite=None, baseline=None):
+    import analyze
+    import snapshot
+    analyze.load(out_dir, analyze.PRICE_DEFAULT)
+    by_arm = dict(analyze.VERSIONED)
+    base = cfg.get("base_arm") or "std"
+    if baseline:
+        meta, records = snapshot.load_snapshot_versioned(baseline)
+        if meta.get("arm") != base:
+            raise SystemExit(f"基线快照属于 {meta.get('arm')}，期望 {base}")
+        by_arm[base] = records
+    selected = suites.load_suite(suite)["task_set"] if suite else None
+    arms = set(cfg["stages"]["stage1"].get("arms") or []) | {base}
+    samples = [{(tid, sha) for (tid, sha, _), row in by_arm.get(arm, {}).items()
+                if row.get("status") == "ok" and (selected is None or tid in selected)}
+               for arm in arms]
+    return len(set.intersection(*samples)) if len(samples) >= 2 else 0
 
 
 def cmd_retry(a):
@@ -1282,10 +1300,10 @@ def cmd_stage(a, which):
 
 def cmd_interim(a):
     cfg = cfg_load(); out_dir = os.path.join(ROOT, "runs")
-    n = paired_task_count(cfg, out_dir)   # v1.9.2：数据不足时说清楚，别对着 4 道配对题算 99% 区间
+    n = paired_task_count(cfg, out_dir, getattr(a, "suite", None), getattr(a, "baseline", None))   # v1.9.2：数据不足时说清楚，别对着 4 道配对题算 99% 区间
     # 演练（bench/mock/rehearse.py）只有十道题，用 DSHB_MIN_PAIRS 放宽；正式跑不要设这个变量
     need = int(os.environ.get("DSHB_MIN_PAIRS") or (10 if getattr(a, "suite", None) in ("quick", "plugin-stress") else 30))
-    if not getattr(a, "baseline", None) and n < need:
+    if n < need:
         print(f" {BAD} 只有 {n} 道题在各臂上都有有效结果（至少要 {need} 道才值得看区间）。")
         print("    先补齐 stage1：重跑 python bench/bench.py stage1（只补缺的），或用 python bench/bench.py retry 清掉坏记录再跑。")
         return 2
@@ -1448,7 +1466,7 @@ def main():
     for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
                  "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot"):
         sp = sub.add_parser(name)
-        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck"):
+        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate"):
             sp.add_argument("--suite-dir", dest="sub_suite_dir", default=None, help="挂载外部题目套件目录")
         if name in ("pre", "smoke", "stage1", "stage2"):
             sp.add_argument("--no-gate", action="store_true", help="跳过上游健康闸门（只用于离线调试）")

@@ -26,22 +26,35 @@ def main():
     ap.add_argument("--arm", default="std"); ap.add_argument("--out", required=True)
     ap.add_argument("--apply", action="store_true", help="把结果写回各题 task.json：入选=main，其余=dropped")
     ap.add_argument("--dry", action="store_true", help="试运行：只打印结果，不写 final_ids.json 也不改 task.json")
+    ap.add_argument("--repeats", type=int, default=2)
     a = ap.parse_args()
+    if a.repeats < 1:
+        ap.error("--repeats must be positive")
     tasks = {}
     for tid in os.listdir(a.tasks):
         p = os.path.join(a.tasks, tid, "task.json")
         if os.path.isfile(p):
             tasks[tid] = json.load(open(p, encoding="utf-8"))
-    runs = defaultdict(list)
+    runs = defaultdict(dict)
     import glob
     for fp in glob.glob(os.path.join(a.runs, f"results_{a.arm}_r*.jsonl")):
         for l in open(fp, encoding="utf-8"):
             r = json.loads(l)
             if r.get("graded", True) is False or r.get("status") in ("leak_blocked", "dry"):
                 continue  # v1.5：没真正跑过的不参与选题（否则会被当成“坏题”剔除）
-            runs[r["task_id"]].append(r)
+            rep = r.get("rep")
+            if r.get("arm") == a.arm and r["task_id"] in tasks and rep in range(a.repeats):
+                by_rep = runs[r["task_id"]]
+                if rep not in by_rep or r.get("ts", 0) >= by_rep[rep].get("ts", 0):
+                    by_rep[rep] = r
+    incomplete = {tid: sorted(set(range(a.repeats)) - set(rs)) for tid, rs in runs.items()
+                  if len(rs) < a.repeats}
+    if not runs or incomplete:
+        print(f"预跑数据不足，需补跑：{incomplete or a.arm}")
+        return 0 if a.dry else 2
     verdict = {}
-    for tid, rs in runs.items():
+    for tid, repeats in runs.items():
+        rs = repeats.values()
         if any("grader_error" in r["detail"] for r in rs) or all(r["status"] != "ok" for r in rs):
             verdict[tid] = "broken"
         elif not any(r["pass"] for r in rs):
@@ -89,4 +102,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

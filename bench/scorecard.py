@@ -78,12 +78,8 @@ def compute(scores, weights, base, n_boot=2000):
     by_axis = defaultdict(list)
     sort_key = lambda x: (_key_tid(x), (x[1] or "") if isinstance(x, tuple) else "")
     for t in sorted(common, key=sort_key):
-        a = axis_of(_key_tid(t))
-        if a:
-            by_axis[a].append(t)
-    if not by_axis:
-        # 外部套件（例如 --suite-dir 挂载的 O01–O08 / P01–P05）题号不带内置前缀时，归入「外部套件」单轴，避免空雷达崩掉
-        by_axis["外部套件"] = sorted(common, key=sort_key)
+        axis = axis_of(_key_tid(t)) or "外部套件"
+        by_axis[axis].append(t)
     out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()}}
     boots = {arm: defaultdict(list) for arm in scores}
     for a, items in by_axis.items():
@@ -101,8 +97,8 @@ def compute(scores, weights, base, n_boot=2000):
             vals = [out["axes"][arm][a] for a, dd, _ in AXES if dd == dname and a in out["axes"][arm]]
             if vals:
                 dims[dname] = sum(vals) / len(vals)
-        if not dims and out["axes"].get(arm):
-            dims["外部套件"] = sum(out["axes"][arm].values()) / len(out["axes"][arm])
+        if "外部套件" in by_axis:
+            dims["外部套件"] = out["axes"][arm]["外部套件"]
         out["dims"][arm] = dims
         out["overall"][arm] = sum(dims.values()) / len(dims) if dims else float("nan")
         if base in scores and arm != base:
@@ -193,8 +189,8 @@ def table_md(res, base, cost=None):
         L.append(f"| **维度：{d}** | | " + " | ".join(f"{res['dims'][arm].get(d, float('nan')):.1f}" for arm in arms) + " |")
     L.append("| **综合分** | | " + " | ".join(f"**{res['overall'][arm]:.1f}**" for arm in arms) + " |")
     if cost:
-        L.append("| 费用比（÷标准） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else "1.00" for a in arms) + " |")
-        L.append("| 性价比指数 | | " + " | ".join(f"{cost[a]['value_index']:.2f}" if a in cost else "1.00" for a in arms) + " |")
+        L.append("| 费用比（÷标准） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
+        L.append("| 性价比指数 | | " + " | ".join(f"{cost[a]['value_index']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
     return "\n".join(L) + "\n"
 
 
@@ -228,6 +224,7 @@ def main():
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
     a = ap.parse_args()
     cost_ratio = {}
+    covered_items = {}
     notes = []
     if a.demo:
         recs, cost_ratio = demo_data()
@@ -262,6 +259,10 @@ def main():
         recs = {arm: list(v.values()) for arm, v in loaded.items()}
         use_versioned = True
         # 与 analyze.py 统一费用比口径（审计 R3 + R2-2）：只在「两臂同版本 (task_id, task_sha) 且都记到完整账」的共同题上按题均值之和求比
+        models = {r.get("model") for records in loaded.values() for r in records.values()}
+        if len(models - {None}) > 1:
+            raise SystemExit("评分卡包含多个模型，请分批生成")
+        shared = set.intersection(*({(t, sha) for t, sha, _ in rows} for rows in loaded.values())) if loaded else set()
         B = loaded.get(a.base, {})
         for arm, A in loaded.items():
             if arm == a.base or not B:
@@ -269,10 +270,11 @@ def main():
             common, sha_mm, _, _ = analyze.pair_versioned(A, B)
             if sha_mm:
                 notes.append(f"⚠ 臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但 task_sha 不一致，已从评分卡配对中排除")
-            common_set = set(common)
+            common_set = shared.intersection(common)
             Aok = {k: v for k, v in A.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
             Bok = {k: v for k, v in B.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
             ccom = {(k[0], k[1]) for k in Aok} & {(k[0], k[1]) for k in Bok}
+            covered_items[arm] = ccom
             if ccom:
                 ca = analyze.per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
                 cb = analyze.per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
@@ -294,8 +296,18 @@ def main():
         for n in notes:
             print(f"  {n}")
         return 1
-    cost = {arm: {"cost_ratio": cr, "value_index": (res["overall"][arm] / res["overall"][a.base]) / cr}
-            for arm, cr in cost_ratio.items() if cr is not None and cr > 0 and res["overall"].get(a.base, 0) > 0} if a.base in res["overall"] else None
+    cost = {}
+    for arm, cr in cost_ratio.items():
+        if cr is None or cr <= 0 or a.base not in scores:
+            continue
+        paired_scores = res["overall"]
+        if arm in covered_items:
+            items = covered_items[arm]
+            subset = {name: {key: scores[name][key] for key in items} for name in (arm, a.base)}
+            paired_scores = compute(subset, weights, a.base, n_boot=1)["overall"]
+        if paired_scores[a.base] > 0:
+            cost[arm] = {"cost_ratio": cr, "value_index": paired_scores[arm] / paired_scores[a.base] / cr,
+                         "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     title = "DSH-Bench 多维能力评分卡" + ("（模拟数据示例，非真实结果）" if a.demo else "")
     try:  # matplotlib 是可选依赖：没装也要出 md/json，不能让报告整份失败
