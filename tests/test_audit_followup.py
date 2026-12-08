@@ -253,3 +253,75 @@ def test_nondefault_pilot_arm(tmp_path, monkeypatch):
     assert bench.cmd_pre(SimpleNamespace(slots=1, no_gate=True)) == 0
     assert scheduled == [("alt", [0, 1])]
     assert bench.cmd_calibrate(SimpleNamespace(dry=False)) == 2
+
+
+def test_legacy_regrade_remains_pending_after_exception(office, tmp_path):
+    manifest = office / "task_manifest.json"
+    write(manifest, dict(read(manifest), grader_cmd=grader({"valid": True, "Q": 100})))
+    att = row("std", "O01")
+    del att["task_sha"]
+    (tmp_path / "_logs" / att["rid"] / "work").mkdir(parents=True)
+    dest = tmp_path / "results_std_r0.jsonl"
+    rows(dest, [att])
+    args = ("--tasks", office.parent, "--runs", tmp_path, "--legacy-unhashed", "include")
+    cli("grade_runs.py", *args, "--regrade", "--docker", expected=1)
+    assert read(next(tmp_path.glob("_regrade_backup_*/results_std_r0.jsonl"))) == att
+    cli("grade_runs.py", *args)
+    result = read(dest)
+    assert result["rid"] == att["rid"] and result["pass"] and result["detail"]["Q"] == 100
+    cli("grade_runs.py", *args)
+    assert read(dest) == result
+
+
+@pytest.mark.parametrize("script,output_arg", [("analyze.py", "--json-out"), ("scorecard.py", "--out")])
+def test_report_rejects_wrong_baseline_arm(tmp_path, script, output_arg):
+    rows(tmp_path / "results_live.jsonl", [row("std", "T"), row("ptc", "T")])
+    snap = tmp_path / "snap.json"
+    cli("snapshot.py", "--runs", tmp_path, "--arm", "ptc", "--out", snap)
+    result = cli(script, "--runs", tmp_path, "--base", "std", "--baseline", snap,
+                 output_arg, tmp_path / "rejected", expected=1)
+    assert "ptc" in result.stderr and "std" in result.stderr
+    assert not list(tmp_path.glob("rejected*"))
+
+
+def test_power_follows_arm_design_and_confidence(tmp_path):
+    path = tmp_path / "results_sample.jsonl"
+    data = [row(arm, f"T{i:02}", rep, **{"pass": bool(rep)}) for arm in ("std", "ptc")
+            for i in range(30) for rep in range(2)]
+    rows(path, data)
+    power = report(tmp_path)["power"]
+    assert (power["conf"], power["power"], power["reps"]) == (.95, .09, 2)
+    output = tmp_path / "interim.json"
+    cli("analyze.py", "--runs", tmp_path, "--conf", ".99", "--json-out", output)
+    assert read(output)["power"]["power"] == .04
+    renamed = []
+    for arm in ("alpha", "zeta"):
+        rows(path, data + [row(arm, "T00", rep) for rep in range(5)] + [row(arm, "T01")])
+        result = report(tmp_path)
+        estimates = {p["arm"]: p["power"] for p in result["paired"]}
+        assert result["power"] is None and estimates["ptc"] == power
+        actual = estimates[arm]
+        assert actual["arm"] == arm and actual["base"] == "std" and actual["n_items"] == 2
+        assert actual["reps"] is None and actual["arm_reps_range"] == [1, 5]
+        assert actual["base_reps_range"] == [2, 2]
+        renamed.append(actual["power"])
+    assert renamed[0] == renamed[1]
+
+
+def test_dsh_version_follows_selected_runs(tmp_path, monkeypatch):
+    import snapshot
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    rows(archive / "results_sample.jsonl", [row("std", "T")])
+    cfg = tmp_path / "config.json"
+    write(cfg, {"dsh_version_pin": "expected"})
+    monkeypatch.setattr(snapshot, "ROOT", str(tmp_path))
+    for folder, version in ((tmp_path / "runs", "live"), (archive, "archived")):
+        (folder / "_setup").mkdir(parents=True)
+        write(folder / "_setup" / "setup.json", {"dsh_version": version})
+    for expected in ("archived", None):
+        if expected is None:
+            (archive / "_setup" / "setup.json").unlink()
+        assert report(archive)["meta"]["dsh_version"] == expected
+        snap = snapshot.export_snapshot(str(archive), "std", str(tmp_path / "snap.json"), str(cfg))
+        assert snap["dsh_version"] == expected

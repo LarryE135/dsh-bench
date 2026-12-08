@@ -236,12 +236,12 @@ def main():
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
         if a.baseline:
             import snapshot as _snap
-            snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline)
+            snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
             snap_v, price_note, _ = analyze.reprice_snapshot(snap_meta, snap_v, price, analyze.CUR)
             if price_note:
                 notes.append(price_note)
                 print(price_note)
-            loaded[snap_meta.get("arm") or a.base] = snap_v
+            loaded[a.base] = snap_v
         suite_set = suites.load_suite(a.suite)["task_set"] if a.suite else None
         if a.platform or a.batch or suite_set is not None:
             batch_of = {}

@@ -695,7 +695,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     {
       label: "配对题数（独立簇）",
       value: bestPaired ? `${bestPaired.n_items}（${bestPaired.n_clusters} 簇）` : `${totalRuns} 运行`,
-      sub: DATA.power ? `统计功效 ≈ ${fmt(DATA.power.power, 2)}（r=${DATA.power.reps}）` : `共 ${armNames.length} 个对照臂`,
+      sub: bestPaired ? `${bestPaired.arm} vs ${BASE}` : `共 ${armNames.length} 个臂`,
     },
     {
       label: "最高相对正确率 Δ",
@@ -765,12 +765,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
         fmt(p.cost_nocache_ratio, 2),
         fmt(p.wall_ratio, 2),
+        fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2),
       ];
     });
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "McNemar b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "McNemar b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效"],
       pRows
     ));
   } else {
