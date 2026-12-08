@@ -10,7 +10,7 @@
   * 省钱：token/费用比值（臂 ÷ 标准）同样用按题 bootstrap 给区间。
 """
 import argparse, glob, json, math, os, random, sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -21,10 +21,18 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import events as _events, suites  # noqa: E402
+import events as _events, sample_size, suites  # noqa: E402
 
 PRICE_DEFAULT = {"cache_hit": 0.04, "cache_miss": 2.0, "output": 8.0}  # v1.7.4：元/百万 tokens（deepseek-flash 高峰价）
 CUR = "¥"
+
+
+def measured_dsh_version(runs_dir):
+    try:
+        with open(os.path.join(runs_dir, "_setup", "setup.json"), encoding="utf-8") as setup:
+            return json.load(setup).get("dsh_version") or None
+    except FileNotFoundError:
+        return None
 
 
 def load_price(path):
@@ -628,6 +636,8 @@ def main():
     ap.add_argument("--json-out", default=None, help="导出结构化汇总 JSON（供 bench/html_report.py 渲染交互式报告）")
     a = ap.parse_args()
     global CONF
+    if not 0 < a.conf < 1:
+        ap.error("--conf 必须在 0 和 1 之间")
     CONF = a.conf
     price = load_price(a.config)
     load(a.runs, price, platform=a.platform); L = []
@@ -672,8 +682,8 @@ def main():
     }
     if a.baseline:
         import snapshot as _snap
-        snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline)
-        b_arm = snap_meta.get("arm") or a.base
+        snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
+        b_arm = a.base
         snap_v, price_note, snap_rec_cost = reprice_snapshot(snap_meta, snap_v, price, CUR)
         if b_arm in res:
             baseline_notes.append(f"基线快照 `{os.path.basename(a.baseline)}` 覆盖了当前 runs 中的 `{b_arm}`（共 {len(snap_v)} 条）")
@@ -728,11 +738,9 @@ def main():
     L.append(f"# 对比报告（置信水平 {CONF:.0%}）\n")
     for note in baseline_notes:
         L.append(f"> {note}\n")
-    setup = os.path.join(os.path.dirname(os.path.abspath(a.runs)), "runs", "_setup", "setup.json")
-    if os.path.exists(setup):
-        _dver = json.load(open(setup, encoding="utf-8")).get("dsh_version", "?")
-        report_data["meta"]["dsh_version"] = _dver
-        L.append(f"DSH 版本：{_dver}\n")
+    version = measured_dsh_version(a.runs)
+    report_data["meta"]["dsh_version"] = version
+    L.append(f"DSH 版本：{version or '未知'}\n")
     if os.path.exists(a.config):  # v1.7.3：报告头写清“哪条路、哪个模型”，免得把 wb 路由的数据当官方 1017 看
         _c = json.load(open(a.config, encoding="utf-8"))
         _route = _c.get("llm_provider") or "deepseek"
@@ -867,7 +875,8 @@ def main():
         L.append(f"\n## 与「{a.base}」的配对比较（非劣效界限 −{a.margin:g} 分）\n")
         L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {CONF:.0%} CI | 簇级 {CONF:.0%} CI | 非劣效? | McNemar b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
         L.append("|---|---|---|---|---|---|---|---|---|---|---|")
-        power_ctx = None
+        power_notes = []
+        base_counts = Counter((tid, sha) for tid, sha, _ in base)
         miss_usage_notes = []
         cluster_warn = []
         sha_warn = []
@@ -912,7 +921,17 @@ def main():
             if not acc_items:
                 L.append(f"| {arm} | 0 (0) | - | - | - | 无配对题 | - | - | - | - | - |")
                 continue
-            power_ctx = (common, pb, A)
+            arm_counts = Counter((tid, sha) for tid, sha, _ in A)
+            design = [(pb[t], arm_counts[t], base_counts[t]) for t in common]
+            arm_range = [min(arm_counts[t] for t in common), max(arm_counts[t] for t in common)]
+            base_range = [min(base_counts[t] for t in common), max(base_counts[t] for t in common)]
+            estimate = sample_size.design_power(design, a.margin / 100, sims=300, conf=CONF)
+            power = {"arm": arm, "base": a.base, "n_items": len(common), "conf": CONF, "margin": a.margin,
+                     "reps": arm_range[0] if arm_range == base_range and arm_range[0] == arm_range[1] else None,
+                     "arm_reps_range": arm_range, "base_reps_range": base_range, "power": round(estimate, 3)}
+            power_notes.append(f"> 功效（{arm} 对 {a.base}）：按当前 {len(common)} 道配对题的实际遍数"
+                               f"（{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍），"
+                               f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效为 **{estimate:.2f}**。\n")
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
             lo, hi = bootstrap(acc_items, lambda s: sum(x[0] - x[1] for x in s) / len(s) * 100)
             by_cluster = defaultdict(list)
@@ -954,7 +973,7 @@ def main():
             wr = ratio(sum(wa.values()), sum(wb.values()))
             mp = mcnemar_exact(b, c)
             report_data["paired"].append({
-                "arm": arm, "n_items": len(acc_items), "n_clusters": n_clusters,
+                "arm": arm, "power": power, "n_items": len(acc_items), "n_clusters": n_clusters,
                 "delta_pp": round(d, 2), "item_ci": [_jnum(round(lo, 2)), _jnum(round(hi, 2))],
                 "cluster_ci": [_jnum(round(clo_c, 2)), _jnum(round(chi_c, 2))],
                 "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": round(mp, 4),
@@ -978,17 +997,9 @@ def main():
             L.append("\n> 记账剔除提示：" + "；".join(miss_usage_notes) + "。\n")
         # 读法提示（P3-4）与功效（P2-5）：区间没做多重比较校正；功效按实际题数与遍数现算。
         L.append(f"\n> **读法提示**：每条轴各自一个 {CONF:.0%} 区间，未做多重比较校正（多条轴同看时族错误率明显高于 5%）；判据以「综合分」为主，其余轴当描述。\n")
-        if power_ctx:
-            try:
-                import sample_size as _ss
-                _common, _pb, _A = power_ctx
-                _ps = [_pb[t] for t in _common]
-                _reps = max([len({k[2] for k in _A if (k[0], k[1]) == t}) or 1 for t in _common] or [1])
-                _pw = _ss.power(_ps, _reps, a.margin / 100.0, sims=300)
-                report_data["power"] = {"n_items": len(_common), "reps": _reps, "margin": a.margin, "power": round(_pw, 3)}
-                L.append(f"> 功效：按当前 {len(_common)} 道配对题、r={_reps}、margin={a.margin:g} 分，真实 Δ=0 时「证明非劣效」的把握约 **{_pw:.2f}**。把握不足 0.8 时，「未能证明非劣效」不能读成「掉分了」（见审计 R9）。\n")
-            except Exception as _ex:
-                L.append(f"> 功效：估算不可用（{_ex!r}）\n")
+        L.extend(power_notes)
+        if len(report_data["paired"]) == 1:
+            report_data["power"] = report_data["paired"][0]["power"]
         if SENS:
             L.append("\n### 敏感性：只算「两臂都正常结束」的题\n")
             L.append("| 臂 | 正常结束题数（题×遍） | Δ正确率(分) | %d%% CI | 被排除题数 |" % round(CONF * 100))

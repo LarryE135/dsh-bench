@@ -1187,9 +1187,7 @@ def paired_task_count(cfg, out_dir, suite=None, baseline=None):
     by_arm = dict(analyze.VERSIONED)
     base = cfg.get("base_arm") or "std"
     if baseline:
-        meta, records = snapshot.load_snapshot_versioned(baseline)
-        if meta.get("arm") != base:
-            raise SystemExit(f"基线快照属于 {meta.get('arm')}，期望 {base}")
+        _, records = snapshot.load_snapshot_versioned(baseline, expected_arm=base)
         by_arm[base] = records
     selected = suites.load_suite(suite)["task_set"] if suite else None
     arms = set(cfg["stages"]["stage1"].get("arms") or []) | {base}

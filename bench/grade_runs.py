@@ -295,13 +295,20 @@ def main():
             if fp_removed:
                 plan_writes.append((fp, keep))
                 removed_count += fp_removed
-        if extra_atts:
-            atts.extend(extra_atts)
         if plan_writes:
-            bak = os.path.join(runs, f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}")
-            os.makedirs(bak, exist_ok=True)
+            bak = tempfile.mkdtemp(prefix=f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}_", dir=runs)
             for fp in res_files:
                 shutil.copy(fp, bak)
+            if extra_atts:
+                # Publish legacy attempts before removing the only active copy of their records.
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=runs,
+                                                 prefix="attempts_legacy_", suffix=".tmp", delete=False) as f:
+                    for attempt in extra_atts:
+                        f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(f.name, os.path.splitext(f.name)[0] + ".jsonl")
+                atts.extend(extra_atts)
             for fp, keep in plan_writes:
                 tmp = fp + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:

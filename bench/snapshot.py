@@ -59,10 +59,6 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         raise SystemExit("过滤后没有任何可导出的基准记录")
 
     cfg = json.load(open(cfg_path, encoding="utf-8")) if cfg_path and os.path.exists(cfg_path) else {}
-    setup_path = os.path.join(os.path.abspath(runs_dir), "_setup", "setup.json")
-    if not os.path.exists(setup_path):
-        setup_path = os.path.join(ROOT, "runs", "_setup", "setup.json")
-    setup = json.load(open(setup_path, encoding="utf-8")) if os.path.exists(setup_path) else {}
 
     tids = sorted({k[0] for k in filtered})
     hosts = sorted({r.get("host") or "unknown" for r in filtered.values()})
@@ -106,7 +102,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "n_tasks": len(tids),
         "n_records": len(compact),
         "hosts": hosts,
-        "dsh_version": setup.get("dsh_version") or cfg.get("dsh_version_pin"),
+        "dsh_version": analyze.measured_dsh_version(runs_dir),
         "llm_provider": cfg.get("llm_provider"),
         "model": next(iter(models)) if len(models) == 1 else None,
         "model_version_expected": cfg.get("model_version_expected"),
@@ -132,13 +128,17 @@ def load_snapshot(path):
     return snap, arm_map
 
 
-def load_snapshot_versioned(path):
+def load_snapshot_versioned(path, expected_arm=None):
     """按 (task_id, task_sha, rep) 加载快照记录，保留完整题目指纹。"""
     snap = json.load(open(path, encoding="utf-8"))
     if snap.get("schema_version") != 1 or not isinstance(snap.get("records"), list):
         raise SystemExit(f"基线快照格式不合法：{path}")
+    if expected_arm is not None and snap.get("arm") != expected_arm:
+        raise SystemExit(f"基线快照属于 {snap.get('arm')}，期望 {expected_arm}")
     ver_map = {}
     for r in snap["records"]:
+        if expected_arm is not None and r.get("arm", expected_arm) != expected_arm:
+            raise SystemExit(f"基线快照中的记录属于 {r.get('arm')}，期望 {expected_arm}")
         ver_map[(r["task_id"], analyze.task_version(r), r["rep"])] = r
     return snap, ver_map
 

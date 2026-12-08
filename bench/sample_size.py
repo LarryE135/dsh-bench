@@ -27,15 +27,24 @@ def prior(n, rng):
 
 
 def power(ps, r, margin, sims=2000, delta=0.0, seed=1):
-    rng = random.Random(seed); n = len(ps); hit = 0
+    return design_power([(p, r, r) for p in ps], margin, sims, delta, seed)
+
+
+def design_power(design, margin, sims=2000, delta=0.0, seed=1, conf=.95):
+    """Each item supplies its baseline success probability and observed repeats in both arms."""
+    rng = random.Random(seed)
+    n = len(design)
+    hit = 0
+    critical = statistics.NormalDist().inv_cdf((1 + conf) / 2)
     for _ in range(sims):
         d = []
-        for p in ps:
+        for p, arm_reps, base_reps in design:
             q = min(1, max(0, p + delta))
-            a = sum(rng.random() < q for _ in range(r)) / r; b = sum(rng.random() < p for _ in range(r)) / r
+            a = sum(rng.random() < q for _ in range(arm_reps)) / arm_reps
+            b = sum(rng.random() < p for _ in range(base_reps)) / base_reps
             d.append(a - b)
         m = statistics.fmean(d); se = statistics.pstdev(d) / n ** .5
-        hit += (m - 1.96 * se) > -margin
+        hit += (m - critical * se) > -margin
     return hit / sims
 
 
