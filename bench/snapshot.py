@@ -68,6 +68,10 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "ts": r.get("ts", 0.0),
             "usage": r.get("usage") or {},
             "usage_missing": bool(r.get("usage_missing", False)),
+            # 审计 S-02：事件级诊断（工具耗时、裁切返工、真实压缩）也要冻结，否则基线这几列在报告里全变成 0
+            "events": r.get("events") if isinstance(r.get("events"), dict) else None,
+            # 下游 #12：运行条件（并发、reasoning 档位）随记录保存，报告头才能对上
+            **{k: r[k] for k in analyze.RUN_CONDITION_KEYS if r.get(k) is not None},
         })
 
     versions = sorted({(r["task_id"], r["task_sha"] or "") for r in compact})
@@ -92,6 +96,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "model_version_expected": provenance.get("model_version_expected") if provenance else None,
         "currency": analyze.CUR,
         "pricing": price,
+        "events_saved": True,
         "records": compact,
     }
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)

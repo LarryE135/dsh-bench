@@ -2,12 +2,12 @@
 
 **用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
-- **题库规模 + 外部套件挂载**：170 道自带题（104 v1 主测 + 56 候补 + 10 插件压测），分 5 套预置分级套件（`quick` 24 题 / `v1-core` 104 题 / `plugin-stress` 10 题 / `permissive` 91 题商业友好 / `full` 114 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 104 v1 主测 + 56 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 104 题 / `plugin-stress` 10 题 / `permissive` 91 题商业友好 / `full` 114 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
 
-版本：`1.3.0`（见 [VERSION](VERSION)）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.3.1`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -56,10 +56,10 @@ python tools/preset_to_overlay.py \
 
 ### 方式一：直接下载解压即用包（推荐，无需 git）
 
-前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载 `dsh-bench-v1.3.0.zip`（与 `SHA256SUMS.txt`），解压后直接进入目录：
+前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.3.1 为例，Release 发布后可用），解压后直接进入目录：
 
 ```bash
-unzip dsh-bench-v1.3.0.zip && cd dsh-bench-v1.3.0
+unzip dsh-bench-v1.3.1.zip && cd dsh-bench-v1.3.1
 pip install -r requirements.txt
 export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
 ./run.sh doctor                    # 自动生成 config.json 并自检环境
@@ -84,7 +84,7 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh suites                       # 查看 5 套分级套件（quick / v1-core / plugin-stress / permissive / full）
 ./run.sh setup                        # 建评测专用 DSH_HOME/profile，启动金丝雀与保真检查
 ./run.sh smoke                        # 2 道题的冒烟：确认整条链路与工具面实测通过
-./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴，适合 PR 迭代）
+./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴；只看方向，题数不够不下非劣效结论）
 ./run.sh stage1                       # 正式 v1-core：2 臂 × 104 题 × 5 遍（或 --suite full 跑 114 题）
 ./run.sh grade                        # 判分（Docker 作答默认容器判分，宿主机作答可加 --docker）
 ./run.sh report                       # 输出 report.md、交互式 report.html、disagreements.md 与 scorecard.png
@@ -129,13 +129,14 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 dsh-bench/
 ├─ README.md              本文
 ├─ CONTRIBUTING.md        贡献、加臂、加题与本地校验说明
-├─ LICENSE                MIT（本仓库代码 + 自建题）；第三方题面见 NOTICE / THIRD-PARTY-DATA.md
-├─ VERSION                当前版本号（1.3.0）
+├─ LICENSE                代码 MIT；tasks/ 下第三方题按 NOTICE 各自许可（自建题 CC0）
+├─ LICENSES/              第三方题面许可证全文（Apache-2.0 / MIT / CC BY-SA 4.0），随发布包分发
+├─ VERSION                当前版本号（唯一来源，README/Release 都以它为准）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
 ├─ configs/               场景配置模板（官方 API / 插件对照 / OpenAI / Anthropic / WB 网关）
 ├─ suites/                分级套件定义（quick / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
-├─ bench/                 评测运行时、判分、统计与自检脚本（见 docs/技术.md）
+├─ bench/                 评测运行时、判分、统计与自检脚本（见 docs/technical.md）
 │  ├─ bench.py            主编排：doctor/setup/stage1/grade/report/suites/snapshot…
 │  ├─ run_bench.py        单次运行：建会话、发题、抓用量、隔离检查
 │  ├─ events.py           事件级解析器：工具耗时、裁切返工率、真实压缩与 zstd 会话读取
@@ -145,7 +146,7 @@ dsh-bench/
 │  ├─ answers.py          答案桶打包/解包（_answers.bin）
 │  ├─ analyze.py          配对统计：题级+簇级 bootstrap、McNemar、工具耗时归因与结构化 JSON 导出
 │  ├─ html_report.py      单文件零依赖交互式 HTML 报告（Pareto 前沿 / 能力轴 / 工具归因 / 分歧浏览器）
-│  ├─ scorecard.py        多维评分卡（8/10 轴雷达 + 分差图 + JSON）
+│  ├─ scorecard.py        多维评分卡（10 轴雷达 + 分差图 + JSON；--adjust holm 做多重比较校正）
 │  ├─ suites.py           分级套件与独立簇映射
 │  ├─ snapshot.py         冻结基线快照导出/加载
 │  ├─ check_tasks.py      题单 / tasks / 答案桶 / 套件 / 工作区哈希一致性校验
@@ -158,15 +159,17 @@ dsh-bench/
 ├─ manifest/              题单（csv / jsonl / upstream.json / 工作区文件清单）
 ├─ tasks/                 每题一个目录：task.json + workspace/（答案在 _answers.bin）
 ├─ docker/                严格隔离模式的镜像
-└─ docs/                  设计、技术、流程与审计记录
+└─ docs/                  设计（design.md）、技术（technical.md）、流程校准（calibration-workflow.md）与审计记录（audit-v1.0.0.md）
 ```
 
 ## 6. 判分与统计
 
 - **判分全部客观**：选择题比字母、整数题比数值、文件题按脚本核对单元格/字段/目录结构、编程题跑隐藏测试用例、多步任务按检查项逐条算。
 - **配对设计**：同一道题、同一随机种子（`seed`）、同一提示词模板；各臂在同一随机题序上错开起点。
-- **区间**：题级配对 bootstrap（默认 10000 次重采样）给正确率差与费用比的 95% 置信区间。配对正确率用 McNemar 精确检验。只有至少两个独立题簇时，才计算簇级置信区间和非劣效结论。
-- **非劣界**：默认 `margin: 5`，即「正确率差的下限 > −5 个百分点」才算不掉分。
+- **唯一主终点**：配对 Δ正确率（按题等权）。题级配对 bootstrap 与簇级（按独立题簇整簇重抽）bootstrap 各给一个 95% 区间（默认 10000 次重采样）。
+- **非劣界**：默认 `margin: 5`，两个区间的下限都 > −5 个百分点才算不掉分；且配对题 ≥ 30、独立簇 ≥ 10（`analyze.py --min-items/--min-clusters`），不够时报告写「样本不足，不下结论」——`quick` 套件只看方向。
+- **描述性指标**：按题聚合的符号检验（同一道题的多遍先取平均，不当独立配对）、token/费用/耗时比、分维度表、评分卡综合分与各轴。评分卡各轴默认不做多重比较校正并在报告中标明，可用 `scorecard.py --adjust holm`。
+- **报告头**：写明全局并发 `max_parallel`、每臂槽数 `slots_per_arm`、`slot_shards` 与 reasoning 档位（运行记录未写时注明来源或「provider 默认档/未记录」）；不同并发量级下的墙钟与本地工具耗时不可比。
 - **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
 
 ### 答案放在哪里
@@ -222,7 +225,7 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 | 项 | 参考值（单机、32 核、本机记账代理） |
 |---|---|
-| 题量 | 160 道：104 主测（编程 38 / 办公 25 / 知识 8 / 长任务注意力 33）+ 56 候补；另 8 道 C-Eval 只披露不发布（§10） |
+| 题量 | 随包 170 道 = 候选池 160（104 主测：编程 38 / 办公 25 / 知识 8 / 长任务注意力 33；+ 56 候补）+ 10 道插件压测；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 178 道 |
 | 一遍全跑 | 2 臂 × 104 题，2 槽/臂下约 1–2.5 小时 |
 | 5 遍 | 约 7–12 小时（这是默认；r=3 时的检验把握只有 0.38，见 §9） |
 | 单题 token | 1 万–40 万；长任务题可达 60 万 |
@@ -230,7 +233,8 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 ## 10. 数据来源与许可
 
 题面来自 LiveCodeBench、Aider Polyglot、SpreadsheetBench Verified、MMLU-Pro、LongBench v2，以及自建的办公 / 长任务 / 仓库检索题。
-逐题的 `source` / `source_id` / `license` 写在 `manifest/manifest.csv`；署名与再分发条件见 [NOTICE](NOTICE) 与 [THIRD-PARTY-DATA.md](THIRD-PARTY-DATA.md)。
+逐题的 `source` / `source_id` / `license` 写在 `manifest/manifest.csv`；署名与再分发条件见 [NOTICE](NOTICE) 与 [THIRD-PARTY-DATA.md](THIRD-PARTY-DATA.md)，
+第三方许可证全文在 [LICENSES/](LICENSES/)（发布包里同样附带）。
 
 ### 受限题目：只披露题号，不发布题面
 
@@ -244,8 +248,8 @@ python bench/check_tasks.py                   # 抓回后会提示「已本地�
 ```
 
 抓回来的题按题号前缀写进了 `.gitignore`，不会被误提交；抓取与使用都发生在你自己的机器上、没有再分发，
-署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以「160 道」是本包直接可跑的规模，
-「168 道」是加上这 8 道之后的完整题单。GPQA Diamond 同理（门控数据集，`./run.sh gpqa` 现场生成）。
+署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以本包随附 170 道（候选池 160 + 插件压测 10），
+加上这 8 道之后的完整题单是 178 道。GPQA Diamond 同理（门控数据集，`./run.sh gpqa` 现场生成）。
 
 **注意**：LiveCodeBench 的 33 道题面版权归 LeetCode / AtCoder，**仅限评测研究**——这 33 道仍在包里，引用分数时请按研究用途对待。商业用途请先自行核对。
 
@@ -254,6 +258,7 @@ python bench/check_tasks.py                   # 抓回后会提示「已本地�
 欢迎提 issue / PR，细则见 [CONTRIBUTING.md](CONTRIBUTING.md)。改动代码、题目或判分器后，请先跑完以下离线自检：
 
 ```bash
+python -m compileall -q bench tools tests   # 语法检查（Windows PowerShell / cmd 也能用，不依赖 shell 展开 *.py）
 python bench/check_tasks.py           # manifest / tasks / 答案桶 / 哈希一致
 python tools/check_package.py         # 打包与题面模板渲染检查
 ./run.sh leakcheck                    # 泄漏自检

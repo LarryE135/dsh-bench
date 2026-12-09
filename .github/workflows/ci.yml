@@ -6,6 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 判分器自检里「没有参考解、只做空答卷判错」的题数上限（审计 S-06）。数值按现状设定：
+# 判分路补上 LCB / Polyglot 参考解后调低；超过上限说明有题丢了正向校验，CI 直接失败。
+env:
+  SELFTEST_MAX_NO_ORACLE: '59'          # 含 7 道 JS 题的全量自检（lcb 33 + polyglot 20 + repo_python 6）
+  SELFTEST_MAX_NO_ORACLE_SKIP_JS: '52'  # SKIP_JS=1 时（不含 7 道 JS 题）
+
 jobs:
   package:
     name: 题目包与单元测试
@@ -21,8 +27,10 @@ jobs:
           python-version: '${{ matrix.python }}'
       - name: 安装依赖
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
-      - name: 脚本语法检查
-        run: python -m py_compile bench/*.py bench/mock/*.py tools/*.py tests/*.py
+      - name: 脚本语法检查（compileall，与 CONTRIBUTING 同一写法，跨平台）
+        run: python -m compileall -q bench tools tests
+      - name: 版本一致性（README / CHANGELOG / VERSION）
+        run: python tools/check_package.py --versions-only
       - name: manifest / tasks / 答案桶一致性
         run: python bench/check_tasks.py
       - name: 打包与题面渲染自检
@@ -50,6 +58,7 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: 默认编码下运行自检与回归测试（不依赖 PYTHONUTF8）
         run: |
+          python -m compileall -q bench tools tests
           python bench/check_tasks.py
           python tools/encoding_check.py
           pytest -q tests/
@@ -76,13 +85,25 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
       # SKIP_JS：JS 题判分要联网装 jest，CI 里跳过（本地跑全量时不要设）
-      - name: 每道题的「标准答案判对 / 空答卷判错」
+      - name: 每道题的「标准答案判对 / 空答卷判错」（无参考解的题只做负向校验，数量设上限）
+        shell: bash
         env:
           SKIP_JS: '1'
-        run: python bench/selftest.py tasks
+        run: |
+          python bench/selftest.py tasks | tee selftest.out
+          python - "$SELFTEST_MAX_NO_ORACLE_SKIP_JS" <<'PY'
+          import re, sys
+          text = open("selftest.out", encoding="utf-8").read()
+          m = re.search(r"no oracle=(\d+)", text)
+          if not m:
+              sys.exit("selftest 输出里找不到 no oracle 计数")
+          n, cap = int(m.group(1)), int(sys.argv[1])
+          print(f"无参考解（仅负向校验）{n} 道，上限 {cap}")
+          sys.exit(0 if n <= cap else f"无参考解的题 {n} 道超过上限 {cap}：有题丢了正向校验")
+          PY
 
   selftest-js:
-    name: 判分器回归（含 7 道 JS 题）
+    name: 判分器回归（含 7 道 JS 题；无参考解的编程题仅负向校验）
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -100,8 +121,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nodekit-
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
-      - name: 全量自检（含 7 道 JS 题，正式门禁）
-        run: python bench/selftest.py tasks
+      - name: 全量自检（含 7 道 JS 题，正式门禁；无参考解的题数设上限）
+        shell: bash
+        run: |
+          python bench/selftest.py tasks | tee selftest.out
+          python - "$SELFTEST_MAX_NO_ORACLE" <<'PY'
+          import re, sys
+          text = open("selftest.out", encoding="utf-8").read()
+          m = re.search(r"no oracle=(\d+)", text)
+          if not m:
+              sys.exit("selftest 输出里找不到 no oracle 计数")
+          n, cap = int(m.group(1)), int(sys.argv[1])
+          print(f"无参考解（仅负向校验）{n} 道，上限 {cap}")
+          sys.exit(0 if n <= cap else f"无参考解的题 {n} 道超过上限 {cap}：有题丢了正向校验")
+          PY
       - name: JS 判分防配置作弊回归（审计 G-01，缺 jest 视为失败）
         env:
           DSHB_REQUIRE_JS: '1'

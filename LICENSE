@@ -1,3 +1,8 @@
+许可范围：本仓库的代码按下方 MIT 许可；tasks/ 下的第三方题面按 NOTICE 与 THIRD-PARTY-DATA.md 各自的许可使用
+（Apache-2.0 / MIT / CC BY-SA 4.0 等，许可证全文见 LICENSES/），自建题为 CC0。MIT 不覆盖第三方题面。
+Scope: the code in this repository is MIT-licensed (below). Third-party task content under tasks/ keeps its own
+license as listed in NOTICE / THIRD-PARTY-DATA.md (full texts in LICENSES/); self-made tasks are CC0.
+
 MIT License
 
 Copyright (c) 2026 LarryE135 (本文库的脚本与自建题目；第三方数据集题面另有许可，见 NOTICE 与 THIRD-PARTY-DATA.md)
@@ -31,4 +36,5 @@ SOFTWARE.
   - C-Eval Hard 子集（8 题，不随仓库发布，见 manifest/upstream.json） CC BY-NC-SA 4.0（**非商用**）
   - LiveCodeBench（33 题）           数据集卡 CC；题面版权归 LeetCode/AtCoder，仅限评测研究
 
-逐题许可见 manifest/manifest.csv 的 license 列，出处与再分发条件见 THIRD-PARTY-DATA.md。
+逐题许可见 manifest/manifest.csv 的 license 列，出处与再分发条件见 THIRD-PARTY-DATA.md，
+第三方许可证全文见 LICENSES/（随发布包分发）。
