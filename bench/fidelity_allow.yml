@@ -1,0 +1,52 @@
+# 预设保真检查（bench/preset_fidelity.py）的放行表，按 DSH 版本分节（审计 R-20，下游#8）。
+#
+# 为什么是数据文件：这些差异随 DSH 版本漂移（新版本多一行、少一行、改一个默认值），原来写死在代码常量里，
+# 换 DSH 版本就得改代码。现在 setup 把实际 `dsh --version` 传进来，按 versions 里的通配模式选一节；
+# 一节都对不上就 fail-closed（保真检查返回 2，setup 不发通行证）——新版本必须有人看过差异、写好理由再放行。
+#
+# 每条放行都必须写 reason（为什么这个差异不影响“这一臂就是它声称的预设”）和 until（预计在哪个版本前复核/到期）。
+#
+#   allow          —— 行存在但取值不同时放行。写了 keys 就只放行这些 config 键上的差异（逐键放行），
+#                     别的键再有差异照样判 mismatch；不写 keys = 整行放行（只用于与任务无关的整行差异）。
+#   absent_allow   —— “预设要求这一行，但合成配置里根本没有”时放行（下游#4）。这张表和 allow 分开：
+#                     缺席分支如果直接复用 allow，“覆盖层被静默忽略、漏了一整行”的门禁又会变空（1.0.0 的 P0）。
+#   web_only       —— 确认是 Web/桌面端专用的插件行，headless 组合包里本来就没有，只记录为“headless 口径缺失”。
+#   factory_persona_prefix —— 出厂 system-prompt.personaPrefix。dump 只在“非默认”时打印它，
+#                     所以预设显式写了它、而 dump 没有 → 两者相同。
+
+schema: 1
+sections:
+  - id: dsh-0.2.2-rc
+    versions: ["0.2.2-rc.*", "0.2.2"]
+    factory_persona_prefix: "You are a coding agent powered by the {{model}} model."
+    web_only:
+      - time-context
+      - tool-schedule
+      - tool-ask-user
+      - present
+      - tool-plugin-market
+      - tool-ralph
+      - tool-subagent-codex
+      - tool-subagent-claude-code
+    allow:
+      tool-web:
+        reason: 各臂统一关闭联网工具（overlays/common.patch.yml），这是实验控制条件
+        until: 0.3.0
+      tool-plugin-manager:
+        reason: headless 无图形界面，插件市场管理器在 headless 出厂即停用（与 Web/桌面端不同，不影响任务）
+        until: 0.3.0
+      plan-mode:
+        reason: 预设 section 比 headless 出厂旧两处措辞，且只在计划模式生效；评测不进入计划模式
+        until: 0.3.0
+      skill-filesystem:
+        keys: [customSkillDirs]
+        reason: >-
+          customSkillDirs 是路径类配置：桌面/Web 预设指向用户自己的技能目录，评测用专用 DSH_HOME，不应加载用户技能。
+          只放行这一个键，skill-filesystem 的其它键有差异照样判 mismatch（下游#4，DSH 0.2.2-rc.3 实测）
+        until: 0.3.0
+    absent_allow:
+      tool-office:
+        reason: >-
+          DSH 0.2.2-rc.3 的桌面/Web 预设新增了 tool-office 行，headless 组合包没有这个插件；
+          两臂同样缺席，不构成臂间差异（下游#4 实测）。headless 包加入这一行后应从这里删掉
+        until: 0.2.3

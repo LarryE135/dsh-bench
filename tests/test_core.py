@@ -995,9 +995,10 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             out_dir = os.path.join(td, "runs")
             os.makedirs(out_dir)
             with open(os.path.join(out_dir, "attempts_std_r0.jsonl"), "w", encoding="utf-8") as f:
-                # Historical OK on unrelated task + timeout on the single planned task
+                # Historical OK on unrelated task + an unfinished (interrupted) run on the single planned task
+                # （审计 R-07：timeout 是有效失败样本、算完成，所以这里用没跑完的 interrupted 来验“历史 ok 不充数”）
                 f.write(json.dumps({"arm": "std", "task_id": "T_HIST", "task_sha": sha_hist, "rep": 0, "rid": "h1", "status": "ok", "graded": True, "ts": 1.0}) + "\n")
-                f.write(json.dumps({"arm": "std", "task_id": "T_PLAN", "task_sha": sha_plan, "rep": 0, "rid": "p1", "status": "timeout", "graded": True, "ts": 2.0}) + "\n")
+                f.write(json.dumps({"arm": "std", "task_id": "T_PLAN", "task_sha": sha_plan, "rep": 0, "rid": "p1", "status": "interrupted", "graded": False, "ts": 2.0}) + "\n")
 
             ok = bench_mod.stage_summary({}, [("std", [0])], out_dir, only={"T_PLAN"}, split="all", tasks_dir=tasks_dir)
             self.assertFalse(ok)
