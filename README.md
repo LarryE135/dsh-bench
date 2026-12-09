@@ -121,6 +121,16 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **中断**：Ctrl+C / 关窗口（Windows 还处理注销、关机）收尾时杀掉的运行记为 `interrupted`，不判分，续跑会补跑，不再被记成 `exit1` 答错。
 - **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次成功尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
 
+### 从 1.3.0 升级到 1.3.1
+
+完整清单见 [CHANGELOG.md](CHANGELOG.md) 1.3.1 段的「行为变化与兼容性」。最容易踩到的几条：
+
+- **旧成绩先重评再比较**：判分器与答案包都改了，所有题的 grading_id 都变了，报告只配对同一评分标准的成绩。用 1.3.0 跑出的作答先 `./run.sh grade --regrade` 重评（默认评 `runs_smoke` / `runs_pre` / `runs` 三个目录，可用 `--runs runs` 只评一个；挂外部套件的照旧带上 `--suite-dir`），再和新成绩一起出报告；旧快照（`--baseline`）也要在新判分器下重新导出。
+- **套件成员**：know-mmlupro-1706 移到候补，`v1-core` 103 题、`full` 113 题、`permissive` 90 题、候补 57；候选池 160、随包 170、完整题单 178 不变。
+- **`retry` 新默认**：只清 `provider_error`；要清 `timeout` / `exitN` 必须加 `--i-know-this-biases`。
+- **开跑要 setup 通行证**：没有通行证（含 docker 模式）时 `smoke` / `pre` / `stage1` / `stage2` 需加 `--unverified`。
+- **保真放行表**：`bench/fidelity_allow.yml` 目前只有 DSH 0.2.2 一节，换任何其它 DSH 版本都要先在这里登记，否则 setup 保真检查失败。
+
 ## 4. 配置速查
 
 `config.json`（全部键都有中文注释，见 `config.example.json`）：
