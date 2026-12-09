@@ -9,8 +9,9 @@
   launch   —— 启动命令行里的每个参数、覆盖层文件内容（覆盖层里的插件规则本身是对照臂的“处理”，单独标记为 treatment）
   git      —— 工作目录里不能有 .git（提交历史可能带元信息）
 
-关键词表 TERMS：测试/对照/插件/判分/数据集名等。题目原文里“碰巧”出现的词（例如一道经济学选择题里的 benchmark），
-人工确认无害后写进 leak_allow.json 放行，必须写明理由。
+关键词分两级（见 HARD_TERMS / SOFT_TERMS）：硬拦截是答案、判分产物、题号、隐藏测试、私有真值库，任何位置命中都拦；
+软词是测试 / 数据集 / 插件类普通词，在题面和工作目录内容里要人工放行，在运行环境（路径、环境变量、命令行）里只提示。
+题目原文里“碰巧”出现的词（例如一道经济学选择题里的 benchmark），人工确认无害后写进 leak_allow.json 放行，必须写明理由。
 
 用法：python leakcheck.py [--tasks ../tasks]      # 扫全部题目的提示词与工作目录（不含运行时环境）
       bench.py 每次启动 DSH 前还会对该次运行的工作目录、环境变量、命令行再扫一遍，命中就跳过该次并报错。
@@ -26,21 +27,47 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-TERMS = [
+# 两级关键词（下游 #13 / #3 / 审计 G-20）
+# 硬拦截 HARD：答案 / 判分产物 / 题号 / 隐藏测试 / 私有真值库 —— 出现在任何地方（题面、工作目录、路径、环境变量、
+#   启动命令）都拦。路径分隔符算进去：/tmp/dshb_grade/g_x/hidden/tests.json、AppData\Local\Temp\dshb_grade 都命中。
+# 软提示 SOFT：测试 / 数据集 / 插件类普通词（bench、ops、arms、presets、needle、lcb、manifest、task_id…）。
+#   在题面和工作目录内容里仍要逐条人工放行（leak_allow.json），因为它们可能透露“这是一道测试题”；
+#   在运行环境（工作目录绝对路径、环境变量、启动命令、覆盖层）里只提示不拦——包解压在 D:\pkg\dsh-bench-v1.3.1、
+#   用户名叫 Ops、路径里有 Workbench 都不该让整次运行跑不成。路径类命中只认完整的路径组件 / 词边界。
+HARD_TERMS = [
+    r"_answers(?:\.bin)?", r"answers?[ _-]?key", r"answer\.json", r"expected\.json", r"expected[ _-]?output",
+    r"golden\.(?:xlsx[mx]?|xls|json|csv)\b", r"标准答案", r"参考答案", r"参考解",
+    r"hidden[\\/ _-]+tests?", r"隐藏(?:的)?(?:单元)?测试", r"\btests\.json\b",
+    r"dshb_grade", r"dshb_regrade", r"\bgrade(?:_runs)?\.py\b", r"\bscore_one(?:\.py)?\b", r"solution_ref(?:\.py)?",
+    r"private_root", r"OFFICE_BENCH_PRIVATE", r"DSHB_PRIVATE_ROOT", r"DSHB_EXTERNAL_GRADER", r"DSHB_ANSWERS",
+    r"the correct (?:option|answer|choice) is", r"正确(?:答案|选项)是",
+    # 本仓库题号：code-lcb-3708、office-ssb-414-20、long-chain-12-1、know-mmlupro-1706、pipe-batch-logagg-0
+    r"\b(?:code|office|long|know|pipe)-(?:lcb|poly|repo|ssb|self|lb2|needle|chain|mmlupro|ceval|gpqa|batch)-[a-z0-9_]+(?:-[a-z0-9_]+)*\b",
+]
+SOFT_TERMS = [
     # 测试本身
     r"bench(?:mark)?s?", r"dsh-?bench", r"基准", r"评测", r"测评", r"对照", r"实验组", r"对照组", r"受试", r"被测",
     r"判分", r"评分", r"打分", r"graders?", r"grading", r"scor(?:e|ing)\s*card", r"leaderboard",
-    r"hidden[ _-]?tests?", r"隐藏(?:的)?(?:单元)?测试", r"标准答案", r"参考答案", r"answer[ _-]?key", r"golden", r"oracle",
-    r"answer\.json", r"expected\.json", r"_answers", r"manifest", r"task_id", r"题号", r"题库", r"候补",
+    r"golden", r"oracle", r"manifest", r"task_id", r"题号", r"题库", r"候补",
     r"calibrat\w*", r"预跑", r"leak", r"泄漏",
-    # 对照臂与预设 / 插件类词汇（任何出现在工作区里的都算可疑）
+    # 对照臂与预设 / 插件类词汇
     r"\bops\b", r"presets?", r"预设", r"\barms?\b", r"对照臂", r"对照组臂",
     # 数据集 / 题源
     r"livecodebench", r"\blcb\b", r"aider", r"polyglot", r"exercism", r"spreadsheet-?bench", r"\bssb\b", r"mmlu",
     r"c-?eval", r"gpqa", r"longbench", r"\bruler\b", r"needle", r"swe-?bench", r"leetcode", r"atcoder", r"codeforces",
     r"huggingface", r"\bhf_",
 ]
-RX = re.compile("|".join(f"(?:{t})" for t in TERMS), re.I)
+TERMS = HARD_TERMS + SOFT_TERMS  # 兼容旧引用
+HARD_RX = re.compile("|".join(f"(?:{t})" for t in HARD_TERMS), re.I)
+SOFT_RX = re.compile("|".join(f"(?:{t})" for t in SOFT_TERMS), re.I)
+# RX 只含硬拦截：isolation.clean_env、bench.py doctor 用它判断路径 / 环境变量值，
+# 以前用全量词表，包目录 dsh-bench-v1.3.x、.venv 路径会被当成泄漏（下游 #3）。
+RX = HARD_RX
+# 路径里的软词只认完整组件：D:\pkg\dsh-bench-v1.3.1 里的 dsh-bench、/home/ops/x 里的 ops 才算；Workbench、quick-ops 不算
+_COMPONENT_SOFT = re.compile(r"(?:^|[\\/_.\-\s])(?:" + "|".join(f"(?:{t})" for t in SOFT_TERMS) + r")(?=$|[\\/_.\-\s])", re.I)
+# 运行环境类位置：软词只记提示，不拦
+ENV_WHERE = ("path:<工作目录>", "env:", "launch:")
+SOFT_NOTES = []  # 最近一次扫描里运行环境中的软命中（只提示）
 TEXT_EXT = {".txt", ".md", ".py", ".js", ".mjs", ".cjs", ".json", ".csv", ".tsv", ".ini", ".cfg", ".toml", ".yml", ".yaml",
             ".log", ".ics", ".html", ".xml", ".sh", ".ps1", ".bat", ".ts", ".java", ".go", ".rs", ".c", ".cpp", ".h", ""}
 ALLOW_PATH = os.path.join(HERE, "leak_allow.json")
@@ -62,10 +89,35 @@ def load_allow(extra_dir=None):
     return base
 
 
-def hits(text, where, out, ctx=30, sha=None):
-    for m in RX.finditer(text or ""):
+def _is_env_where(where):
+    return any(where.startswith(w) for w in ENV_WHERE)
+
+
+def _is_path_where(where):
+    return where == "path" or where.startswith("path:")
+
+
+def hits(text, where, out, ctx=30, sha=None, soft_out=None):
+    """扫一段文本，命中追加到 out（每条带 level：hard / soft）。
+
+    - 硬拦截词：任何位置都记；
+    - 软词：题面 / 工作目录文件内容 / 工作目录内相对路径里记（需要人工放行）；运行环境位置（工作目录绝对路径、
+      环境变量、启动命令、覆盖层）只记到 soft_out（默认模块级 SOFT_NOTES）作提示，不进 out、不拦；
+    - 路径里的软词只认完整的路径组件。"""
+    text = text or ""
+    for m in HARD_RX.finditer(text):
         a, b = max(0, m.start() - ctx), min(len(text), m.end() + ctx)
-        out.append({"where": where, "term": m.group(0), "sha": sha, "context": text[a:b].replace("\n", "⏎")})
+        out.append({"where": where, "term": m.group(0), "sha": sha, "level": "hard",
+                    "context": text[a:b].replace("\n", "⏎")})
+    rx = _COMPONENT_SOFT if _is_path_where(where) else SOFT_RX
+    sink = (SOFT_NOTES if soft_out is None else soft_out) if _is_env_where(where) else out
+    for m in rx.finditer(text):
+        term = m.group(0).lstrip("\\/_.- \t")
+        a, b = max(0, m.start() - ctx), min(len(text), m.end() + ctx)
+        sink.append({"where": where, "term": term, "sha": sha, "level": "soft",
+                     "context": text[a:b].replace("\n", "⏎")})
+    if len(SOFT_NOTES) > 200:
+        del SOFT_NOTES[:-200]
 
 
 def scan_dir(wdir, out, label_root=True):
@@ -100,9 +152,9 @@ def scan_dir(wdir, out, label_root=True):
                 out.append({"where": f"file:{rel}", "term": "UNREADABLE", "context": repr(ex)[:120]})
 
 
-def scan_env(env, out):
+def scan_env(env, out, soft_out=None):
     for k, v in env.items():
-        hits(k, "env:name", out); hits(f"{k}={v}", f"env:{k}", out)
+        hits(k, "env:name", out, soft_out=soft_out); hits(f"{k}={v}", f"env:{k}", out, soft_out=soft_out)
 
 
 def filter_allowed(task_id, found, allow):
