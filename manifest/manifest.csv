@@ -63,7 +63,7 @@ know-mmlupro-10366,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",103
 know-mmlupro-11576,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",11576,engineering,mcq,MIT,600
 know-mmlupro-11776,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",11776,engineering,mcq,MIT,600
 know-mmlupro-1380,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",1380,law,mcq,MIT,600
-know-mmlupro-1706,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",1706,law,mcq,MIT,600
+know-mmlupro-1706,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",1706,law,mcq,MIT,600
 know-mmlupro-4128,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",4128,chemistry,mcq,MIT,600
 know-mmlupro-4147,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",4147,chemistry,mcq,MIT,600
 know-mmlupro-4780,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",4780,history,mcq,MIT,600
