@@ -40,4 +40,4 @@ python bench/mock/rehearse.py --tasks 10
 
 以上命令在 Linux / macOS / Windows（PowerShell、cmd）下写法相同：语法检查用 `compileall` 递归目录，不依赖 shell 展开 `*.py`（PowerShell 不展开通配符）。
 
-所有检查均在 GitHub Actions CI（`.github/workflows/ci.yml`）中自动运行；`release.yml` 只给 CI 已全绿的提交发版，并核对 README 版本与 `VERSION` 一致。
+所有检查均在 GitHub Actions CI（`.github/workflows/ci.yml`）中自动运行；`release.yml` 只给 CI 已全绿的提交发版，并核对 README 版本与 `VERSION` 一致。Release 正文由 `tools/release_notes.py` 从 CHANGELOG.md 的「## X.Y.Z」段生成（前面加下载与校验命令和 README 的「从 … 升级到 X.Y.Z」小节），所以发版前要把顶部的 `## Unreleased` 改成 `## X.Y.Z — 日期 · 说明`；可先本地预览：`python tools/release_notes.py --version X.Y.Z`。

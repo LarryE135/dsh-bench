@@ -1,5 +1,9 @@
 # 变更记录
 
+## Unreleased
+
+- **Release 正文改为从 CHANGELOG 截取（`.github/workflows/release.yml`、新增 `tools/release_notes.py`）**：发版时截取 CHANGELOG.md 的「## X.Y.Z」段，前面加下载与校验命令（`dsh-bench-vX.Y.Z.zip`、`sha256sum -c SHA256SUMS.txt`）和 README 里「从 … 升级到 X.Y.Z」小节，用 `gh release create --notes-file` 发布，不再用 `--generate-notes`。找不到该版本段、段为空或顶部还是 Unreleased 时工作流失败；正文超过 GitHub 125000 字符上限时截断并附 CHANGELOG 链接。已存在的 Release 只补传附件、不改正文。新增 `tests/test_release_notes.py`。
+
 ## 1.3.1 — 2026-12-09 · v1.3.0 全面审计修复：判分与题库 G-01~G-24、运行与隔离 R-01~R-23、统计报告与发布 S-01~S-23，以及此前两轮深度审计的 21 项 P1/P2
 
 本版合并了审计 P0 修复、三路后续修复（判分与题库、运行与隔离、统计报告与发布）及其集成，以及更早为 1.3.1 做的两轮深度审计修复（21 项 P1/P2，见本段末「v1.3.0 两轮深度审计修复」）。**从 1.3.0 升级前先读「行为变化与兼容性」**：套件成员、grading_id、默认值和若干落盘字段都有变化，旧成绩需 `grade --regrade` 后再与新成绩比较。

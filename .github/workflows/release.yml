@@ -54,6 +54,22 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: 版本一致性门禁（VERSION / README / CHANGELOG）
         run: python tools/check_package.py --versions-only --release
+      - name: 从 CHANGELOG 生成 Release 正文
+        # 截取 CHANGELOG.md 里「## X.Y.Z」段，前面加下载与校验命令和 README 的升级说明；
+        # 找不到该版本段、段为空或顶部还是 Unreleased 时失败，不发版。写到 RUNNER_TEMP，不进工作区与压缩包。
+        # 手动 dispatch 一个早于本脚本的旧标签（Release 已存在、只补传附件）时不需要正文，跳过。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [[ -f tools/release_notes.py ]]; then
+            python tools/release_notes.py --version "${TAG#v}" --out "$RUNNER_TEMP/release/notes.md"
+          elif gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "${TAG} 早于 tools/release_notes.py 且 Release 已存在：只补传附件，不生成正文"
+          else
+            echo "::error::${TAG} 里没有 tools/release_notes.py，无法从 CHANGELOG 生成 Release 正文"
+            exit 1
+          fi
       - name: 该提交的 CI 必须已全绿（门禁不弱于 ci.yml）
         # 要求 tag 指向的提交上已有一次 ci.yml 运行：conclusion=success，且 ci.yml 里的每个 job
         # （含 Windows 兼容、离线演练、JS 判分、Docker）都成功。还没跑或没跑完就拒绝发版。
@@ -107,10 +123,12 @@ jobs:
           ZIP: ${{ steps.pack.outputs.zip }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(cat dist/SOURCE_COMMIT.txt)"
+          # 已有同名 Release（如手动 dispatch 补传附件）时只更新附件，不改已发布的正文
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ZIP}" dist/SHA256SUMS.txt dist/SOURCE_COMMIT.txt --clobber
           else
+            test -s "$RUNNER_TEMP/release/notes.md"
             gh release create "${TAG}" "${ZIP}" dist/SHA256SUMS.txt dist/SOURCE_COMMIT.txt \
               --verify-tag --title "DSH-Bench ${TAG}" \
-              --generate-notes
+              --notes-file "$RUNNER_TEMP/release/notes.md"
           fi
