@@ -237,11 +237,10 @@ def test_js_clean_copy_and_config_come_from_task_originals(tmp_path):
 SSB = "office-ssb-414-20"
 
 
-def _ssb_answer(tmp_path, build):
-    import openpyxl
+def _ssb_answer(tmp_path, build, tid=SSB):
     d = tmp_path / "run"
-    shutil.copytree(TASKS / SSB / "workspace", d)
-    with answers.view(str(TASKS / SSB)) as v:
+    shutil.copytree(TASKS / tid / "workspace", d)
+    with answers.view(str(TASKS / tid)) as v:
         build(d, Path(v))
     return d
 
@@ -287,6 +286,53 @@ def test_ssb_414_20_off_by_one_and_junk_answers_fail_golden_passes(tmp_path):
                                          (deleted_14_rows, False), (junk, False))):
         r = judge(SSB, _ssb_answer(tmp_path / str(i), build))
         assert r["pass"] is expect, (build.__name__, r)
+
+
+# ------------------------------------------------------------------ office-ssb-105-24 判分区补 K 列
+
+SSB105 = "office-ssb-105-24"
+
+
+def test_ssb_105_24_region_covers_columns_c_and_k():
+    t = json.loads((TASKS / SSB105 / "task.json").read_text(encoding="utf-8"))
+    assert grade._ranges(t["answer_position"], t["answer_sheet"]) == [("Open", "C2:C23"), ("Open", "K2:K23")]
+    assert "'Open'!C2:C23,'Open'!K2:K23" in t["prompt"]
+
+
+def test_ssb_105_24_c_only_fails_golden_and_correct_pass(tmp_path):
+    import openpyxl
+
+    def _replace(d, cols):
+        wb = openpyxl.load_workbook(d / "input.xlsx")
+        prod, ws = wb["Productivity"], wb["Open"]
+        names = {str(a).strip(): b for a, b in prod.iter_rows(min_col=1, max_col=2, values_only=True)
+                 if a is not None and b is not None}
+        for col in cols:
+            for c in ws[col]:
+                if isinstance(c.value, str) and c.value.strip() in names:
+                    c.value = names[c.value.strip()]
+        wb.save(d / "output.xlsx")
+
+    def golden(d, v):
+        shutil.copy(v / "hidden" / "golden.xlsx", d / "output.xlsx")
+
+    def c_only(d, v):  # 只换 C 列、K 列原样：旧判分区 C2:C23 下能通过
+        _replace(d, "C")
+
+    def k_only(d, v):
+        _replace(d, "K")
+
+    def correct(d, v):  # 独立正确解：按 Productivity!A:B 查表，C、K 两列都换
+        _replace(d, "CK")
+
+    old = dict(json.loads((TASKS / SSB105 / "task.json").read_text(encoding="utf-8")), answer_position="'Open'!C2:C23")
+    for i, (build, expect) in enumerate(((golden, True), (correct, True), (c_only, False), (k_only, False))):
+        d = _ssb_answer(tmp_path / str(i), build, SSB105)
+        r = judge(SSB105, d)
+        assert r["pass"] is expect, (build.__name__, r)
+        if build is c_only:  # 反向确认：撤掉修复（只看 C 列）时这份答卷会被判对
+            with answers.view(str(TASKS / SSB105)) as v:
+                assert grade.g_ssb_cells(old, v, str(d))["pass"] is True
 
 
 # ------------------------------------------------------------------ S-01：功效估计

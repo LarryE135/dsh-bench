@@ -189,7 +189,10 @@ def build_polyglot(raw, out, pool, rng):
 # 上游 answer_position 漏掉了题目真正要改的单元格时，在这里修正（审计 G-03）。
 # 414-20：「删掉 Invoice No. 以上的行」，金标准里 Invoice No. 在 A1，上游判分区 A4:A18 全空，
 # 少删一行、或清空后在 A1 随便写字都能通过；判分区必须含 A1:A3。
-SSB_POSITION_FIX = {"414-20": "'Sheet1'!A1:A18"}
+# 105-24：题面要求把 Open 表 C、K 两列的 ID 都换成姓名，金标准 K4:K23 也已全部替换，
+# 上游判分区只有 C2:C23，只换 C 列也能通过；判分区补上 K2:K23（与 C 列同行范围）。
+SSB_POSITION_FIX = {"414-20": "'Sheet1'!A1:A18",
+                    "105-24": "'Open'!C2:C23,'Open'!K2:K23"}
 
 
 def build_ssb(raw, out, pool, rng):
