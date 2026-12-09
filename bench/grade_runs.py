@@ -58,8 +58,30 @@ def grade_lock(runs):
         yield
 
 
+def _parse_native_score(obj):
+    """容器里 grade.py 输出的是本判分器自己的结果 {pass, frac, detail, grading_id}：原样接收，只校验类型。
+    （不走 external_score 的一致性检查：内置判分器 pass=false 而 frac=1 是正常情况，例如多交了文件。）"""
+    if not isinstance(obj, dict) or not isinstance(obj.get("pass"), bool):
+        raise ValueError("缺少布尔 pass")
+    frac = grade.score_number(obj.get("frac", float(obj["pass"])), 1)
+    detail = obj.get("detail") if isinstance(obj.get("detail"), dict) else {}
+    out = {"pass": obj["pass"], "frac": frac, "detail": detail}
+    if obj.get("grading_id"):
+        out["grading_id"] = obj["grading_id"]
+    return out
+
+
 def _grade_in_docker(tdir, cp, image=None):
-    """在断网一次性容器里运行判分器：被测代码无法访问宿主机文件、网络或 _answers.bin。"""
+    """Docker 判分。
+
+    - 编程题（会运行被测代码，审计 G-04）：判分进程留在宿主机，把本题隐藏测试读进内存后删掉答案视图；
+      被测代码在只挂了判分临时目录（答卷副本 + 测试脚手架）的一次性断网容器里运行，容器里没有 /task、
+      没有 _answers.bin；期望输出不进容器，比对在宿主机判分进程里做。
+    - 其它题（不运行被测代码）：照旧整个判分器在断网容器里跑，题目视图以只读方式挂进去。"""
+    task = external_suite.load_task_dir(tdir)
+    if task is not None and task.get("grader") in grade.CODE_GRADERS:
+        runner = grade.DockerRunner(image or isolation.IMAGE, extra_args=isolation.docker_user())
+        return grade.grade(tdir, cp, runner=runner)
     name = f"wk-grade-{isolation.new_id()}"
     with answers.view(tdir) as v:
         cmd = [
@@ -84,12 +106,7 @@ def _grade_in_docker(tdir, cp, image=None):
     if p.returncode != 0 or not out:
         return grade.result(False, grader_error=f"docker_grade rc={p.returncode}: {(p.stderr or p.stdout)[-240:]}")
     try:
-        obj = json.loads(out[-1])
-        score = grade.external_score(obj, {}, p.returncode)
-        if obj.get("grading_id"):
-            score["detail"].pop("grading_id", None)
-            score["grading_id"] = obj["grading_id"]
-        return score
+        return _parse_native_score(json.loads(out[-1]))
     except Exception as ex:
         return grade.result(False, grader_error=f"docker_grade_json: {ex!r}")
 
@@ -150,7 +167,20 @@ def _record_scope_status(rec, catalog, is_ext, legacy_unhashed="auto", att_by_ri
 
 
 def _needs_regrading(row):
-    return row.get("status") == "work_missing" or "grader_error" in (row.get("detail") or {})
+    return (row.get("status") == "work_missing" or "grader_error" in (row.get("detail") or {})
+            or row.get("grade_status") == "structural_only")
+
+
+_GRADE_FIELDS = ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node", "grading_id")
+
+
+def _as_attempt(row):
+    """把一条结果行还原成待评分的作答记录：去掉评分字段；结构兜底留下的“未评分”标记也去掉（它不是作答状态）。"""
+    x = {k: v for k, v in row.items() if k not in _GRADE_FIELDS}
+    if x.pop("grade_status", None) == "structural_only":
+        x.pop("graded", None)
+        x.pop("structural_pass", None)
+    return x
 
 
 def _replace_failed_results(path, rid, replacement=None, *, needs_grade=_needs_regrading):
@@ -233,6 +263,11 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
         shutil.rmtree(tmp, ignore_errors=True)
     r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"],
               "grading_id": g.get("grading_id")})
+    if (g.get("detail") or {}).get("mode") == "structural_only":
+        # 内置结构兜底只查交付文件名 / 表头 / 主键，没判数值真值（审计 G-09）：不算“判过分”，不进正确率。
+        # 配置 external_grader_cmd（或 --grader-cmd）接上真值判分器后用 --regrade 重评。
+        r.update({"pass": False, "graded": False, "grade_status": "structural_only",
+                  "structural_pass": bool(g["pass"])})
     return r
 
 
@@ -248,6 +283,9 @@ def main():
     ap.add_argument("--image", help=argparse.SUPPRESS)
     ap.add_argument("--grader-cmd", default=None, help="外部判分器命令模板（也可在 config.json 设 external_grader_cmd）")
     ap.add_argument("--config", default=None, help="可选配置文件路径，用于读取 external_grader_cmd")
+    ap.add_argument("--time-scale", type=float, default=None,
+                    help="编程题判分时限的机器系数（默认 1；慢机可用 python bench/grade.py --calibrate 测出建议值）。"
+                         "也可在 config.json 设 grade_time_scale 或设环境变量 DSHB_GRADE_TIME_SCALE；≠1 时写进 grading_id")
     ap.add_argument("--legacy-unhashed", choices=["auto", "include", "skip"], default="auto",
                     help="缺少 task_sha 的旧记录处理策略：auto（内置题库按题源兼容、外部套件默认跳过）/ include（纳入）/ skip（一律跳过）")
     a = ap.parse_args()
@@ -262,6 +300,14 @@ def main():
         with open(a.config, encoding="utf-8") as f:
             cfg = json.load(f)
     grader_cmd = grader_cmd or cfg.get("external_grader_cmd")
+    scale = a.time_scale if a.time_scale is not None else cfg.get("grade_time_scale")
+    if scale is not None:
+        os.environ["DSHB_GRADE_TIME_SCALE"] = str(scale)
+    if os.environ.get("DSHB_GRADE_TIME_SCALE"):
+        try:
+            print(f"编程题判分时限系数：{grade.time_scale()}")
+        except RuntimeError as ex:
+            raise SystemExit(str(ex))
     runs = os.path.abspath(a.runs)
     with grade_lock(runs):
         return grade_directory(a, cfg, runs, grader_cmd)
@@ -333,7 +379,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
                 rid = r.get("rid")
                 if hit and rid not in att_rids and os.path.isdir(os.path.join(runs, "_logs", str(rid), "work")):
                     # 旧版（跑完马上评分）留下的结果没有作答记录：在当前套件范围内且答卷还在的，转成待重评作答
-                    x = {k: v for k, v in r.items() if k not in ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node", "grading_id")}
+                    x = _as_attempt(r)
                     extra_atts.append(x); att_rids.add(rid)
                     fp_removed += 1
                 elif hit and rid in att_rids:
@@ -402,7 +448,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
                     continue
                 matched, _ = _record_scope_status(r, catalog, is_ext, a.legacy_unhashed, att_by_rid)
                 if matched and r.get("status") != "work_missing":
-                    atts.append(r)
+                    atts.append(_as_attempt(r))
                     att_rids.add(rid)
     todo = [x for x in atts if x.get("rid") not in done]
     if incompatible(todo):
@@ -412,7 +458,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
         return 0
     print(f"{os.path.basename(runs)}：待评分 {len(todo)} 份（逐题串行，避免并行抢 CPU 让编程题超时）")
-    n_pass = n_err = 0; t0 = time.time()
+    n_pass = n_err = n_struct = 0; t0 = time.time()
     for i, x in enumerate(todo, 1):
         try:
             r = grade_one(x, a.tasks, runs, use_docker=docker_for(x), grader_cmd=grader_cmd, catalog=catalog,
@@ -420,8 +466,10 @@ def grade_directory(a, cfg, runs, grader_cmd):
         except Exception as ex:  # 评分阶段的异常不影响作答记录，修好后再跑 grade 即可补评
             print(f"  ✘ {x.get('task_id')} {x.get('rid')} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
             n_err += 1; continue
+        n_struct += r.get("grade_status") == "structural_only"
         is_err = ("grader_error" in (r.get("detail") or {})
-                  or (x.get("graded", True) is not False and (r.get("graded") is False or r.get("status") == "work_missing")))
+                  or (x.get("graded", True) is not False and r.get("grade_status") != "structural_only"
+                      and (r.get("graded") is False or r.get("status") == "work_missing")))
         n_pass += bool(r["pass"]); n_err += int(is_err)
         fp = os.path.join(runs, f"results_{r['arm']}_r{r['rep']}.jsonl")
         stale = retry_paths.get(r["rid"], set())
@@ -434,6 +482,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
             _replace_failed_results(old_path, r["rid"], needs_grade=needs_grade)
         if i % 25 == 0 or i == len(todo):
             print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.time() - t0:.0f}s")
+    if n_struct:
+        print(f"  注意：{n_struct} 份只做了公开结构校验（office_structural，没判数值真值），记为未评分、不进正确率。"
+              "接上真值判分器（external_grader_cmd / --grader-cmd）后用 --regrade 重评。")
     if n_err:
         print(f"  注意：{n_err} 份判分器报错或答卷归档缺失（detail 里有 grader_error）。修好评分环境或恢复 _logs/<rid>/work 后重跑 grade。")
         return 1

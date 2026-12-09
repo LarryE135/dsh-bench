@@ -71,6 +71,15 @@ def mcq_prompt(q, opts):
     return q.strip() + "\n\n" + "\n".join(f"{letters[i]}. {o}" for i, o in enumerate(opts)) + MCQ_TAIL
 
 
+# 审计 G-10：上游标准答案在现行法下已过时的题，不改答案，移到候补并在题目元数据写明原因
+ROLE_OVERRIDE = {
+    "know-mmlupro-1706": ("reserve",
+                          "审计 G-10：标准答案 C（ex post facto）在现行美国法下已过时——Collins v. Youngblood (1990) 认定程序性变更不触发 "
+                          "ex post facto，Ramos v. Louisiana (2020) 认定州法院非一致裁决违反第六修正案（经第十四修正案适用），"
+                          "最接近的应是 G 或 D。不改上游答案，题目从主测移到候补（不进 v1-core / full / permissive）。"),
+}
+
+
 def build_mmlu_pro(raw, out, pool, rng):
     import pandas as pd
     df = pd.read_parquet(os.path.join(raw, "mmlu_pro_test.parquet"))
@@ -81,9 +90,13 @@ def build_mmlu_pro(raw, out, pool, rng):
     for s in pick(rng, by, QUOTA["mmlu_pro"], pool):
         q, opts, ans, src = s["payload"]
         tid = f"know-mmlupro-{s['source_id']}"
+        role, note = ROLE_OVERRIDE.get(tid, (s["role"], None))
+        meta = {"dimension": "知识", "source": "MMLU-Pro (TIGER-Lab/MMLU-Pro, test)", "source_id": str(s["source_id"]),
+                "license": "MIT", "stratum": s["stratum"], "role": role}
+        if note:
+            meta["role_note"] = note
         rows.append(write_task(out, tid, {
-            "dimension": "知识", "source": "MMLU-Pro (TIGER-Lab/MMLU-Pro, test)", "source_id": str(s["source_id"]),
-            "license": "MIT", "stratum": s["stratum"], "role": s["role"], "grader": "mcq",
+            **meta, "grader": "mcq",
             "prompt": mcq_prompt(q, opts), "timeout_s": 600},
             hidden_files={"answer.json": json.dumps({"answer": ans})}))
     return rows

@@ -1,6 +1,6 @@
 {
  "name": "v1-core",
- "description": "DSH-Bench v1.1 经典主测（104 题），与历史 v1 结果严格同集可比。",
+ "description": "DSH-Bench v1.1 经典主测（103 题；know-mmlupro-1706 因标准答案在现行法下过时移到候补，审计 G-10）。",
  "task_ids": [
   "code-lcb-3708",
   "code-lcb-3733",
@@ -42,7 +42,6 @@
   "code-poly-python-variable-length-quantity",
   "know-mmlupro-10359",
   "know-mmlupro-11576",
-  "know-mmlupro-1706",
   "know-mmlupro-4128",
   "know-mmlupro-4936",
   "know-mmlupro-7630",

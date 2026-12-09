@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """审计用：自建办公题的独立解题脚本（不读标准答案），验证判分与题面一致。
+覆盖全部 10 个自建办公族（invoices / logs / calendar / units / organize / dedupe / region / budget / config / minutes）；
+有 office-self-* 题却没有对应解题函数时直接判失败（审计 G-24：此前 budget / config / minutes 三族不在内，没人发现）。
 用法：python tools/audit_office_exec.py"""
 import csv, glob, json, os, re, shutil, sys, tempfile
 from collections import Counter
@@ -129,12 +131,83 @@ def s_region(d):
     wcsv(os.path.join(d, "region_summary.csv"), [["region", "order_count", "total_amount"]] + rows)
 
 
+def s_budget(d):
+    import openpyxl
+    tot = {}
+    for r in csv.DictReader(open(os.path.join(d, "expenses.csv"), encoding="utf-8")):
+        m = int(r["date"][5:7])
+        key = (r["category"].strip(), m)
+        tot[key] = tot.get(key, 0) + round(float(r["amount"]) * 100)  # 分为单位累加，避免浮点误差
+    cats = sorted({c for c, _ in tot})
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    ws.append(["类别"] + [f"{m}月" for m in range(1, 7)] + ["合计"])
+    for c in cats:
+        row = [tot.get((c, m), 0) for m in range(1, 7)]
+        ws.append([c] + [v / 100 for v in row] + [sum(row) / 100])
+    col = [sum(tot.get((c, m), 0) for c in cats) for m in range(1, 7)]
+    ws.append(["合计"] + [v / 100 for v in col] + [sum(col) / 100])
+    wb.save(os.path.join(d, "budget.xlsx"))
+
+
+def s_config(d):
+    mail = open(os.path.join(d, "email.txt"), encoding="utf-8").read()
+    port = re.search(r"端口改成\s*(\d+)", mail)[1]
+    ttl = re.search(r"ttl\s*=\s*(\d+)", mail)[1]
+    backend = re.search(r"backend\s*=\s*(\w+)", mail)[1]
+    out, sec = [], None
+    for line in open(os.path.join(d, "settings.ini"), encoding="utf-8").read().splitlines():
+        m = re.match(r"\s*\[(\w+)\]", line)
+        if m:
+            sec = m[1]
+            out.append(line)
+            continue
+        kv = re.match(r"\s*(\w+)\s*=\s*(.*)$", line)
+        if kv:
+            k, v = kv[1], kv[2].strip()
+            if sec == "server" and k == "port":
+                line = f"port = {port}"
+            elif sec == "server" and k == "debug":
+                line = "debug = false"
+            elif sec == "database" and k == "legacy_mode":
+                continue
+            elif sec == "database" and k == "pool_size":
+                line = f"pool_size = {int(v) * 2}"
+            elif sec == "mail" and k == "sender":
+                line = f"from_addr = {v}"
+        out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    out += ["", "[cache]", f"backend = {backend}", f"ttl = {ttl}"]
+    open(os.path.join(d, "settings.ini"), "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+
+def s_minutes(d):
+    todo = []
+    for raw in open(os.path.join(d, "minutes.md"), encoding="utf-8"):
+        line = raw.strip().lstrip("-").strip()
+        if "已完成" in line or line.startswith("讨论"):
+            continue
+        if m := re.match(r"ACTION:\s*(\S+)\s*-\s*(.+?)\s*\(due (\d{4}-\d{2}-\d{2})\)", line):
+            todo.append({"owner": m[1], "task": m[2], "due": m[3]})
+        elif m := re.match(r"@(\S+) 负责在 (\d+)月(\d+)日 前(.+?)。", line):
+            todo.append({"owner": m[1], "task": m[4], "due": f"2026-{int(m[2]):02d}-{int(m[3]):02d}"})
+        elif m := re.match(r"(\S+) 答应 (\d{4})/(\d{2})/(\d{2}) 之前(.+?)。", line):
+            todo.append({"owner": m[1], "task": m[5], "due": f"{m[2]}-{m[3]}-{m[4]}"})
+        elif m := re.match(r"待办：(.+?)，责任人 (\S+)，截止 (\d{2})-(\d{2})", line):
+            todo.append({"owner": m[2], "task": m[1], "due": f"2026-{m[3]}-{m[4]}"})
+    json.dump(todo, open(os.path.join(d, "todo.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
 def main():
     bad = 0
     for t in sorted(glob.glob(os.path.join(ROOT, "tasks", "office-self-*"))):
         k = os.path.basename(t).split("-")[2]
         fn = globals().get("s_" + k)
         if not fn:
+            print(os.path.basename(t), "缺少独立解题函数 s_" + k)
+            bad += 1
             continue
         d = new(t)
         try:

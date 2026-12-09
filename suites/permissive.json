@@ -1,6 +1,6 @@
 {
  "name": "permissive",
- "description": "100% 商业友好核心套（91 题）：剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
+ "description": "100% 商业友好核心套（90 题）：剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
  "task_ids": [
   "code-poly-javascript-connect",
   "code-poly-javascript-food-chain",
@@ -19,7 +19,6 @@
   "code-poly-python-variable-length-quantity",
   "know-mmlupro-10359",
   "know-mmlupro-11576",
-  "know-mmlupro-1706",
   "know-mmlupro-4128",
   "know-mmlupro-4936",
   "know-mmlupro-7630",

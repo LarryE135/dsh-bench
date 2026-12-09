@@ -252,13 +252,14 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
         for name in ("v1-core", "quick", "plugin-stress", "permissive", "full"):
             self.assertIn(name, rows)
             self.assertEqual(rows[name]["missing"], [])
-        self.assertEqual(rows["v1-core"]["n_tasks"], 104)
-        self.assertEqual(rows["v1-core"]["n_clusters"], 87)
+        # 审计 G-10：know-mmlupro-1706 移到候补，v1-core 104 → 103 题、87 → 86 簇
+        self.assertEqual(rows["v1-core"]["n_tasks"], 103)
+        self.assertEqual(rows["v1-core"]["n_clusters"], 86)
         self.assertEqual(rows["plugin-stress"]["n_tasks"], 10)
         self.assertEqual(rows["plugin-stress"]["n_clusters"], 10)
         self.assertEqual(rows["quick"]["n_tasks"], 24)
         self.assertEqual(rows["quick"]["n_clusters"], 24)
-        self.assertEqual(rows["full"]["n_tasks"], 114)
+        self.assertEqual(rows["full"]["n_tasks"], 113)
         self.assertEqual(suites.cluster_of("long-chain-32-100"), "long-chain")
         self.assertEqual(suites.cluster_of("long-needle-aggr-L-0"), "long-needle-aggr")
         self.assertEqual(suites.cluster_of("code-repo-ledger-0"), "code-repo-ledger")
@@ -513,7 +514,9 @@ class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
             v5_cmd = [sys.executable, "-c",
                       'import json; print(json.dumps({"task_id":"O99","Q":92.5,"valid":True,"issues":[]}))']
             g_v5 = grade.grade(tdir, wdir, grader_cmd=v5_cmd)
-            self.assertTrue(g_v5["pass"])
+            # 审计 G-08：清单没写 pass_q_min 时阈值按 100，Q=92.5 不再判通过（以前默认 0）
+            self.assertFalse(g_v5["pass"])
+            self.assertEqual(g_v5["detail"]["pass_q_min"], 100)
             self.assertAlmostEqual(g_v5["frac"], 0.925, places=4)
 
             v55_cmd = [sys.executable, "-c",
@@ -1543,7 +1546,10 @@ class TestExternalAuditRound2Fixes(unittest.TestCase):
                 r = grade_runs.grade_one(att, suite_dir, runs_dir, use_docker=True)
 
             self.assertEqual(len(docker_calls), 1)
-            self.assertTrue(r["pass"])
+            # 审计 G-09：结构兜底不判数值真值，结构通过记在 structural_pass，本条记为未评分、不进正确率
+            self.assertTrue(r["structural_pass"])
+            self.assertIs(r["graded"], False)
+            self.assertFalse(r["pass"])
             self.assertTrue(r["graded_on"].endswith("+docker"))
             self.assertEqual(r["detail"].get("mode"), "structural_only")
 

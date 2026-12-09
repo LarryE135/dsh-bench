@@ -2,12 +2,16 @@
 """生成并同步 suites/*.json 分级套件清单。
 
 套件说明：
-  - v1-core.json       ：104 题（DSH-Bench v1.1 经典主测，与历史结果严格可比）
+  - v1-core.json       ：103 题（DSH-Bench v1.1 经典主测；know-mmlupro-1706 因标准答案过时移到候补，见审计 G-10）
   - plugin-stress.json ：10 题（零污染 CC0 多文件工程 + 高频批量管线压测）
   - quick.json         ：24 题（覆盖全部 10 个能力轴、24 个独立簇，适合插件 PR 快速回归）
-  - permissive.json    ：91 题（100% 商业友好：剔除仅限研究的 LCB 题，含 v1 商业许可题 + plugin-stress）
-  - full.json          ：114 题（v1-core + plugin-stress 全量主测）
+  - permissive.json    ：90 题（100% 商业友好：剔除仅限研究的 LCB 题，含 v1 商业许可题 + plugin-stress）
+  - full.json          ：113 题（v1-core + plugin-stress 全量主测）
+
+用法：python tools/build_suites.py [--check]
+  --check：只比对，不写文件；与仓库里的套件文件不一致时退出码 1。
 """
+import argparse
 import csv
 import json
 import os
@@ -23,7 +27,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 
-def main():
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="生成并同步 suites/*.json 分级套件清单（会覆盖 suites/ 下的 5 个文件）")
+    ap.add_argument("--check", action="store_true", help="只比对、不写文件；不一致时退出码 1")
+    a = ap.parse_args(argv)
     rows = list(csv.DictReader(open(os.path.join(ROOT, "manifest", "manifest.csv"), encoding="utf-8-sig")))
     main_rows = [r for r in rows if r["role"] == "main"]
     plugin_rows = [r for r in rows if r["role"] == "suite" and r["batch"] == "plugin_v1"]
@@ -60,7 +67,7 @@ def main():
     defs = {
         "v1-core": {
             "name": "v1-core",
-            "description": "DSH-Bench v1.1 经典主测（104 题），与历史 v1 结果严格同集可比。",
+            "description": "DSH-Bench v1.1 经典主测（103 题；know-mmlupro-1706 因标准答案在现行法下过时移到候补，审计 G-10）。",
             "task_ids": v1_core,
         },
         "plugin-stress": {
@@ -75,22 +82,35 @@ def main():
         },
         "permissive": {
             "name": "permissive",
-            "description": "100% 商业友好核心套（91 题）：剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
+            "description": "100% 商业友好核心套（90 题）：剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
             "task_ids": permissive,
         },
         "full": {
             "name": "full",
-            "description": "完整主测套（114 题 = v1-core 104 + plugin-stress 10），适合发版前全量非劣效检验。",
+            "description": "完整主测套（113 题 = v1-core 103 + plugin-stress 10），适合发版前全量非劣效检验。",
             "task_ids": full,
         },
     }
     sdir = os.path.join(ROOT, "suites")
-    os.makedirs(sdir, exist_ok=True)
+    stale = []
     for name, payload in defs.items():
-        with open(os.path.join(sdir, f"{name}.json"), "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=1)
-            f.write("\n")
+        text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+        path = os.path.join(sdir, f"{name}.json")
+        if a.check:
+            try:
+                cur = open(path, encoding="utf-8").read()
+            except OSError:
+                cur = None
+            if cur != text:
+                stale.append(name)
+            continue
+        os.makedirs(sdir, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
         print(f"wrote suites/{name}.json ({len(payload['task_ids'])} tasks)")
+    if a.check:
+        print("套件文件与 manifest 一致" if not stale else "需要重新生成：" + "、".join(stale))
+        return 1 if stale else 0
     return 0
 
 
