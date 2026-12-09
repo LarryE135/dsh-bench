@@ -285,8 +285,8 @@ def test_changelog_top_section_is_current_version_with_groups():
     heads = re.findall(r"^## +(\S+)", text, re.M)
     assert heads and heads[0] in (ver, "Unreleased"), heads[:2]
     assert heads.count(ver) == 1 and heads.count("Unreleased") <= 1, heads
-    top = text.split("\n## ", 1)[1].split("\n## ", 1)[0]
-    unrel = top
+    # 顶部可以有一个开发中的 Unreleased 段；分组检查针对「## <VERSION>」段本身
+    unrel = next(s for s in text.split("\n## ")[1:] if re.match(re.escape(ver) + r"(?:\s|$)", s))
     for head in ("### 判分与题库", "### 运行与隔离", "### 统计报告与发布", "### 集成", "### 行为变化与兼容性"):
         assert head in unrel, head
     for fact in ("know-mmlupro-1706", "task_sha", "grading_id", "_answers.bin"):
