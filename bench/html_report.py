@@ -17,6 +17,7 @@
 import argparse
 import html
 import json
+import math
 import os
 import sys
 
@@ -27,9 +28,36 @@ for _s in (sys.stdout, sys.stderr):
         pass
 
 
+def _json_safe(obj):
+    """NaN / ±Inf → null（审计 S-15）：JSON.parse 不认 NaN，载荷里出现一个就整页空白。"""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_json_safe(v) for v in obj]
+    return obj
+
+
+def normalize_scorecard(sc):
+    """scorecard.json 把结果包在 result 里；把它摊平成页面脚本读取的形状（axes / delta / n_items ...），
+    并带上多重比较校正说明。"""
+    if not isinstance(sc, dict):
+        return None
+    if isinstance(sc.get("result"), dict):
+        flat = dict(sc["result"])
+        for k in ("adjust_label", "reading_note", "conf", "margin", "weighting", "notes"):
+            if k in sc:
+                flat[k] = sc[k]
+        if isinstance(sc.get("adjust"), str):
+            flat["adjust_method"] = sc["adjust"]
+        return flat
+    return sc
+
+
 def _safe_json_script(obj):
     """安全序列化内联 JSON，防止不受信任的失败详情里的 `</script>` 或 `<!--` 破坏 HTML 结构。"""
-    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    raw = json.dumps(_json_safe(obj), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return (
         raw.replace("<", "\\u003c")
         .replace(">", "\\u003e")
@@ -672,6 +700,20 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     ["平台", META.platform_filter || Object.values(META.hosts || {}).flat().filter((v, i, a) => a.indexOf(v) === i).join("/") || "unknown"],
     ["非劣界", `-${META.margin ?? 5} 分`],
   ];
+  // 下游 #12：并发与 reasoning 档位写进报告头
+  for (const [arm, cond] of Object.entries(META.run_conditions || {})) {
+    const c = k => (cond[k] && cond[k].value) || "未记录";
+    metaItems.push([`${arm} 运行条件`, `max_parallel=${c("max_parallel")} · slots_per_arm=${c("slots_per_arm")} · slot_shards=${c("slot_shards")} · reasoning=${c("reasoning_effort")}`]);
+  }
+  // 运行链路标注：--unverified 开跑、retry/forget 后重抽
+  for (const [arm, n] of Object.entries(META.unverified || {})) {
+    if (n) metaItems.push([`${arm} 未核实`, `${n} 条 --unverified`]);
+  }
+  for (const [arm, r] of Object.entries(META.resampled || {})) {
+    if (r && r.rows) metaItems.push([`${arm} 重抽`, `${r.rows} 格（清掉 ${r.cleared} 次）`]);
+  }
+  if (META.price_note) metaItems.push(["计价", META.price_note]);
+  if (SC) metaItems.push(["评分卡多重比较", SC.adjust_label || "未做多重比较校正，各轴仅作描述"]);
   for (const [k, v] of metaItems) {
     if (!v) continue;
     pills.appendChild(el("span", { class: "pill" }, `${k} `, el("strong", { text: v })));
@@ -748,30 +790,31 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
   // 配对比较表
   const pairedSub = document.getElementById("paired-sub");
-  safeSetHTML(pairedSub, `按题配对与独立簇重抽（${confPct}% CI，非劣效界限 -${META.margin ?? 5} 分）。`);
+  safeSetHTML(pairedSub, `主终点：配对 Δ正确率，按题配对与独立簇重抽（${confPct}% CI，非劣效界限 -${META.margin ?? 5} 分；配对题 ≥ ${META.min_items ?? 30}、独立簇 ≥ ${META.min_clusters ?? 10} 才下结论）。其余列为描述性。`);
   const pairedHost = document.getElementById("paired-table-host");
   if (paired.length) {
     const pRows = paired.map(p => {
-      const niCls = p.non_inferior === "是" ? "ok" : (p.non_inferior.includes("仅题级") ? "warn" : "bad");
+      const niText = String(p.non_inferior || "-");
+      const niCls = niText === "是" ? "ok" : ((niText.includes("仅题级") || niText.includes("样本不足")) ? "warn" : "bad");
       return [
         p.arm,
         `${p.n_items} (${p.n_clusters})`,
         fmtSigned(p.delta_pp, 1),
         `[${fmtSigned(p.item_ci[0], 1)}, ${fmtSigned(p.item_ci[1], 1)}]`,
         `[${fmtSigned(p.cluster_ci[0], 1)}, ${fmtSigned(p.cluster_ci[1], 1)}]`,
-        el("span", { class: `badge ${niCls}`, text: p.non_inferior }),
+        el("span", { class: `badge ${niCls}`, text: niText }),
         `${p.mcnemar_b}/${p.mcnemar_c}, p=${fmt(p.mcnemar_p, 3)}`,
         `${fmt(p.tok_ratio, 2)} [${fmt(p.tok_ci[0], 2)}, ${fmt(p.tok_ci[1], 2)}]`,
         `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
         fmt(p.cost_nocache_ratio, 2),
         fmt(p.wall_ratio, 2),
-        fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2),
+        (p.power?.skipped ? "样本太小" : fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2)),
       ];
     });
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "McNemar b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效(近似)"],
       pRows
     ));
   } else {
@@ -1086,7 +1129,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
           const dRowH = Math.max(26, dArms.length * 14 + 12);
           const dH = mt + mb + labels.length * dRowH;
           const dsx = v => ml + ((v - loX) / Math.max(hiX - loX, 1e-9)) * pw;
-          const dsvg = svgEl("svg", { viewBox: `0 0 ${W} ${dH}`, style: "margin-top:12px", role: "img", "aria-label": `各能力轴相对 ${BASE} 的分差与 95% 置信区间` },
+          const dsvg = svgEl("svg", { viewBox: `0 0 ${W} ${dH}`, style: "margin-top:12px", role: "img", "aria-label": `各能力轴相对 ${BASE} 的分差与 ${((SC.adjust && SC.adjust.delta_conf) ? (SC.adjust.delta_conf * 100).toFixed(1) : 95)}% 置信区间（${SC.adjust_label || "未做多重比较校正"}）` },
             svgEl("title", null, `相对 ${BASE} 的能力轴分差`)
           );
           const step = (hiX - loX) > 60 ? 20 : 10;
@@ -1181,7 +1224,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       });
       svgHost.appendChild(svg);
     } else {
-      svgHost.appendChild(el("div", { class: "empty", text: "事件流中暂无工具级明细（旧版 v1.1/v1.2 日志或未触发工具）。" }));
+      svgHost.appendChild(el("div", { class: "empty", text: "事件流中暂无工具级明细（旧版日志、未保存事件的基线快照，或未触发工具）。" }));
     }
 
     diagHost.appendChild(buildTable(
@@ -1190,6 +1233,12 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       ["臂", "轮次 P50/P90", "工具/轮", "首轮/峰值上下文", "代理早压缩", "事件工具调用(错)", "事件工具耗时 s", "裁切(返工率)", "真实压缩(s)", "LLM 重试"],
       armNames.map(a => {
         const d = diagMap[a] || {};
+        if (d.events_unavailable) {
+          const na = "快照未保存";
+          return [a, `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`, fmt(d.tools_per_turn, 2),
+            `${fmt((d.first_p50 || 0) / 1e3, 1)}k / ${fmt((d.peak_p50 || 0) / 1e3, 1)}k`,
+            d.comp_n ? String(d.comp_n) : "0", na, na, na, na, na];
+        }
         const pr = d.pruned_count ? `${d.pruned_count} (${Math.round((d.reread_rate || 0) * 100)}%)` : "0";
         const rc = d.real_comp_events ? `${d.real_comp_events} (${fmt(d.real_comp_dur_s, 1)}s)` : "0";
         const pc = d.comp_n ? `${d.comp_n}${d.comp_acc != null ? ` (${Math.round(d.comp_acc * 100)}%)` : ""}` : "0";
@@ -1317,7 +1366,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
 def render_html(report_data, scorecard_data=None, title="DSH-Bench 交互式评测报告"):
     """将 analyze.py 的结构化数据与可选 scorecard 数据渲染为单文件 HTML 字符串。"""
-    payload = {"report": report_data, "scorecard": scorecard_data}
+    payload = {"report": report_data, "scorecard": normalize_scorecard(scorecard_data)}
     out = HTML_TEMPLATE.replace("__TITLE__", html.escape(title, quote=True))
     out = out.replace("__DATA_JSON__", _safe_json_script(payload))
     return out

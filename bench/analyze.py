@@ -2,7 +2,7 @@
 """汇总与统计检验：把各臂的判分结果和记账代理日志合起来，输出对比报告（Markdown）。
 
 用法：python analyze.py --runs runs --base std --margin 5
-只用标准库。核心思路（通俗版见 docs/设计.md 第 4 节）：
+只用标准库。核心思路（通俗版见 docs/design.md 第 4 节）：
   * 配对：同一道题在两个臂上比，题目难易的差异被抵消，只剩“插件带来的差别”。
   * 正确率差 Δ：先把每题的多次重复取平均，再对“题”做 10000 次 bootstrap 重抽样，得到 95% 置信区间。
   * 非劣效：如果 Δ 的 95% 区间下限 > −margin（默认 −5 分），就判“正确率不比标准差”。
@@ -21,13 +21,15 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import events as _events, external_suite, provenance, sample_size, suites  # noqa: E402
+import events as _events, external_suite, integrity, provenance, sample_size, suites  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 MIN_CLUSTERS = 2
 
-PRICE_DEFAULT = {"cache_hit": 0.04, "cache_miss": 2.0, "output": 8.0}  # v1.7.4：元/百万 tokens（deepseek-flash 高峰价）
+PRICE_DEFAULT = {"cache_hit": 0.04, "cache_miss": 2.0, "output": 8.0}  # 元/百万 tokens（deepseek-flash 高峰价）
+PRICE_REQUIRED = ("cache_hit", "cache_miss", "output")
 CUR = "¥"
+PRICE_NOTE = None  # 报告头说明价表与汇率来源（审计 S-12）
 
 
 def measured_dsh_version(runs_dir):
@@ -39,25 +41,54 @@ def measured_dsh_version(runs_dir):
 
 
 def load_price(path):
-    """读 config 里的价表；兼容旧的 pricing_usd_per_mtok（换算成人民币）。"""
-    global CUR
+    """读 config 里的价表。币种只认 CNY / USD，且必须与价表类型一致（审计 S-12）：
+      - CNY + pricing_cny_per_mtok：直接用；
+      - CNY + pricing_usd_per_mtok：必须给 fx_usd_cny，按它换算成人民币；
+      - USD + pricing_usd_per_mtok：直接用（不换算）；
+      - USD + 只有 pricing_cny_per_mtok 或没有价表：报错（默认价表是人民币价，不能标成 $）；
+      - 价表缺 cache_hit / cache_miss / output 任一键：报错。"""
+    global CUR, PRICE_NOTE
     CUR = "¥"
+    PRICE_NOTE = "价表：内置默认（元/百万 tokens）"
     p = dict(PRICE_DEFAULT)
-    if path and os.path.exists(path):
-        c = json.load(open(path, encoding="utf-8"))
-        CUR = "¥" if (c.get("currency") or "CNY").upper() == "CNY" else "$"
-        tbl = c.get("pricing_cny_per_mtok")
-        if not tbl and c.get("pricing_usd_per_mtok"):
-            cur_upper = (c.get("currency") or "CNY").upper()
-            fx = float(c["fx_usd_cny"]) if c.get("fx_usd_cny") is not None else (7.0 if cur_upper == "CNY" else 1.0)
-            tbl = {k: (v * fx if isinstance(v, (int, float)) else v) for k, v in c["pricing_usd_per_mtok"].items()}
-        if tbl:
-            p = {k: v for k, v in tbl.items() if not k.startswith("_")}
+    if not (path and os.path.exists(path)):
+        return p
+    c = json.load(open(path, encoding="utf-8"))
+    cur = str(c.get("currency") or "CNY").upper()
+    if cur not in ("CNY", "USD"):
+        raise SystemExit(f"config 的 currency={c.get('currency')!r} 不支持：只能是 CNY 或 USD")
+    cny, usd = c.get("pricing_cny_per_mtok"), c.get("pricing_usd_per_mtok")
+    if cur == "CNY":
+        if cny:
+            tbl, PRICE_NOTE = cny, "价表：pricing_cny_per_mtok（元/百万 tokens）"
+        elif usd:
+            if c.get("fx_usd_cny") is None:
+                raise SystemExit("currency=CNY 但只给了 pricing_usd_per_mtok：请写 fx_usd_cny（美元兑人民币汇率），"
+                                 "或改用 pricing_cny_per_mtok，或把 currency 改成 USD")
+            fx = float(c["fx_usd_cny"])
+            if not (math.isfinite(fx) and fx > 0):
+                raise SystemExit(f"fx_usd_cny={c['fx_usd_cny']!r} 不是正数")
+            tbl = {k: (v * fx if isinstance(v, (int, float)) and not isinstance(v, bool) else v) for k, v in usd.items()}
+            PRICE_NOTE = f"价表：pricing_usd_per_mtok × fx_usd_cny={fx:g}（config 给定）换算为元/百万 tokens"
+        else:
+            tbl = None
+    else:
+        if not usd:
+            raise SystemExit("currency=USD 但没有 pricing_usd_per_mtok：内置默认价表与 pricing_cny_per_mtok 都是人民币价，"
+                             "不能标成 $。请补 pricing_usd_per_mtok，或把 currency 改成 CNY")
+        tbl, PRICE_NOTE = usd, "价表：pricing_usd_per_mtok（美元/百万 tokens，未换算）"
+        CUR = "$"
+    if tbl:
+        p = {k: v for k, v in tbl.items() if not str(k).startswith("_")}
+        missing = [k for k in PRICE_REQUIRED if not _is_tok_num(p.get(k))]
+        if missing:
+            raise SystemExit(f"价表缺少或不是非负数的键：{', '.join(missing)}（需要 {', '.join(PRICE_REQUIRED)}）")
     return p
 
 
 EXCLUDED = []
 BLOCKED = {}
+SUPERSEDED = {}  # arm -> 被较新的「排除类」记录覆盖掉的旧有效成绩条数（审计 S-11）
 _SEEN = {}  # 去重用 (arm, task, task_sha, rep) -> 最新记录
 VERSIONED = {}  # arm -> {(task_id, task_sha, rep): rec}，完整保留不同题目版本
 INPUT_TOKEN_FIELDS = ("hit", "miss", "write_5m", "write_1h")
@@ -67,6 +98,40 @@ CACHE_WRITE_FIELDS = (("write_5m", "ephemeral_5m_input_tokens"), ("write_1h", "e
 
 def _is_tok_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+
+def is_usable(r):
+    """这条成绩能不能进统计：自检拦下 / 演练 / 未判分 / 疑似偷看 / 判分器报错 / pass 缺失都不算。
+    analyze、scorecard 的 --pre、sample_size 的 --pre 共用这一口径（审计 S-11 / S-16）。"""
+    return not (r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False
+                or r.get("leak_suspect") or "grader_error" in (r.get("detail") or {})
+                or r.get("pass") is None)
+
+
+def pre_pass_rates(paths, arm=None):
+    """读预跑成绩（scorecard / sample_size 的 --pre 共用，审计 S-16）：
+    按 is_usable 过滤（自检拦下 / 判分器报错 / 未判分 / pass 缺失不算），同一 (题, 指纹, 第几遍) 只取最新一条；
+    同一道题有多个指纹时只用最新的那个版本。返回 {task_id: (task_sha, [pass...])}。"""
+    latest = {}
+    for fp in paths:
+        for r in integrity.iter_jsonl(fp):  # 截断在多字节字符中间的末行 / 坏行跳过，不崩
+            if "task_id" not in r or (arm and r.get("arm") not in (None, arm)):
+                continue
+            key = (r["task_id"], task_version(r), r.get("rep"))
+            if key in latest and float(r.get("ts") or 0) < float(latest[key].get("ts") or 0):
+                continue
+            latest[key] = r
+    by_task = defaultdict(lambda: defaultdict(list))
+    newest = {}
+    for (tid, sha, _), r in latest.items():
+        newest[(tid, sha)] = max(newest.get((tid, sha), 0.0), float(r.get("ts") or 0))
+        if is_usable(r):
+            by_task[tid][sha].append(bool(r["pass"]))
+    out = {}
+    for tid, versions in by_task.items():
+        sha = max(versions, key=lambda v: newest.get((tid, v), 0.0))
+        out[tid] = (sha, versions[sha])
+    return out
 
 
 def task_version(r):
@@ -326,34 +391,36 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
     for p in sorted(glob.glob(os.path.join(runs, "results_*.jsonl"))):
-        with open(p, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if platform and (r.get("host") or "unknown") != platform:
-                    continue
-                r = scope(r) if scope is not None else r
-                if r is not None:
-                    candidates.append(r)
+        for r in integrity.iter_jsonl(p):  # 截断在多字节字符中间的末行 / 坏行跳过，不崩
+            if platform and (r.get("host") or "unknown") != platform:
+                continue
+            r = scope(r) if scope is not None else r
+            if r is not None:
+                candidates.append(r)
     live = [r for r in candidates if r.get("arm") != baseline_arm] if baseline_arm else candidates
     selected = provenance.select_experiment(live, experiment)
     if experiment and live and not any(provenance.experiment_id(r) == selected for r in live):
         raise SystemExit(f"在当前筛选范围找不到实验 {selected}")
+    # 审计 S-11：先按 (臂, 题, 指纹, 第几遍) 取最新一条，再判断是否排除。
+    # 反过来做的话，较新的 leak_blocked / grader_error / dry 记录被排除后，较旧的有效成绩会顶上来继续计分。
+    SUPERSEDED.clear()
     for r in live:
         if provenance.experiment_id(r) != selected:
             continue
-        if (r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False
-                or r.get("leak_suspect") or "grader_error" in (r.get("detail") or {})):
-            EXCLUDED.append(r)
-            BLOCKED[r["arm"]] = BLOCKED.get(r["arm"], 0) + 1
-            continue
-        sha = task_version(r)
-        vkey = (r["arm"], r["task_id"], sha, r["rep"])
-        if vkey in _SEEN and float(r.get("ts") or 0) < float(_SEEN[vkey].get("ts") or 0):
+        vkey = (r["arm"], r["task_id"], task_version(r), r["rep"])
+        prev = _SEEN.get(vkey)
+        if prev is not None and float(r.get("ts") or 0) < float(prev.get("ts") or 0):
             continue
         _SEEN[vkey] = r
+    for vkey, r in _SEEN.items():
+        if not is_usable(r):
+            EXCLUDED.append(r)
+            BLOCKED[r["arm"]] = BLOCKED.get(r["arm"], 0) + 1
+            if any(is_usable(o) and o is not r and (o["arm"], o["task_id"], task_version(o), o["rep"]) == vkey
+                   for o in live if provenance.experiment_id(o) == selected):
+                SUPERSEDED[r["arm"]] = SUPERSEDED.get(r["arm"], 0) + 1
+            continue
+        sha = vkey[2]
         VERSIONED.setdefault(r["arm"], {})[(r["task_id"], sha, r["rep"])] = r
         pkey = (r["arm"], r["task_id"], r["rep"])
         if pkey not in latest_plain or float(r.get("ts") or 0) >= float(latest_plain[pkey].get("ts") or 0):
@@ -362,11 +429,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     use = defaultdict(lambda: defaultdict(float))  # tag -> metric
     req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok, dur_s)]
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
-        for l in open(p, encoding="utf-8"):
-            try:
-                u = json.loads(l)
-            except Exception:
-                continue
+        for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
             if not u.get("tag"):
                 continue
             m = use[u["tag"]]
@@ -375,9 +438,16 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             m["api_s"] += dur
             m["tool_calls"] += u.get("tool_calls", 0) or 0
             # 按协议核对计价所需的完整输入+输出 token 字段；缺任一侧（如只有输入缺输出）时保留请求/耗时，但记为缺账
+            # 只读上游原样回的顶层字段；代理推导的 derived.prompt_cache_miss_tokens（审计 R-21）只是给外部脚本的参考值，
+            # 不当上游值计价——这里的 usage_token_counts 已经能从 prompt_tokens − 命中 算出同一个数
             counts = usage_token_counts(u)
             st_code = u.get("status")
             is_ok_http = (st_code is None) or (isinstance(st_code, (int, float)) and not isinstance(st_code, bool) and 200 <= int(st_code) < 300)
+            incomplete = bool(u.get("incomplete"))  # 审计 R-01：上游中途断开，上游多半已计费、但 token 没收全
+            if incomplete or not is_ok_http:
+                m["upstream_errors"] += 1
+            if incomplete:
+                m["incomplete_requests"] += 1
             if counts is not None:
                 m["usage_ok_requests"] += 1
                 for k, v in counts.items():
@@ -385,7 +455,8 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                 m["reasoning"] += u.get("reasoning_tokens", 0) or 0
                 prompt = sum(counts.get(k, 0) for k in INPUT_TOKEN_FIELDS)
                 req_seq[u["tag"]].append((float(u.get("ts") or 0.0), prompt, dur))
-            elif is_ok_http:
+            if incomplete or (counts is None and is_ok_http):
+                # 中途断开的请求即使带了部分 usage 也算缺账：费用只是下限，整条运行从费用比与成本图剔除
                 m["usage_missing_requests"] += 1
     for tag, seq in req_seq.items():
         seq.sort(key=lambda x: x[0])
@@ -474,6 +545,14 @@ def pct(vals, p):
     return s[idx]
 
 
+def active_wall(r):
+    """一条记录里 DSH 真正在跑的总时间：各次尝试之和（含供应商重试前失败的那几次），不含排队与退避。"""
+    aw = r.get("attempts_wall_s")
+    if isinstance(aw, list) and aw and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in aw):
+        return float(sum(aw))
+    return float(r.get("wall_s") or 0.0)
+
+
 def diagnostics(recs):
     """从代理、运行日志与事件流计算插件级诊断指标（轮次、工具密度、首轮/峰值上下文、API vs 本地工具耗时、
     代理早压缩信号，以及 v1.3 事件级工具耗时、裁切返工率与真实压缩事件）。"""
@@ -485,9 +564,14 @@ def diagnostics(recs):
     first_p = [r["usage"].get("first_prompt", 0.0) for r in with_u if r["usage"].get("first_prompt", 0.0) > 0]
     peak_p = [r["usage"].get("peak_prompt", 0.0) for r in with_u if r["usage"].get("peak_prompt", 0.0) > 0]
     api_list = [r["usage"].get("api_s", 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0]
-    local_list = [max(0.0, float(r.get("wall_s") or 0.0) - r["usage"].get("api_s", 0.0))
+    # 审计 R-03：wall_s 现在只含最后一次真正跑 DSH 的时间；同一记账 tag 下 API 耗时却含了供应商重试前几次尝试的请求。
+    # 本地工具耗时 = 各次尝试的 DSH 运行时间之和（attempts_wall_s，旧记录退回 wall_s）− API 耗时；
+    # 熔断排队 queue_s 与供应商退避 backoff_s 不是 agent 在干活，单独列出、不算进本地工具耗时。
+    local_list = [max(0.0, active_wall(r) - r["usage"].get("api_s", 0.0))
                   for r in with_req if r["usage"].get("api_s", 0.0) > 0]
-    wall_with_api = sum(float(r.get("wall_s") or 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0)
+    wall_with_api = sum(active_wall(r) for r in with_req if r["usage"].get("api_s", 0.0) > 0)
+    queue_s = sum(float(r.get("queue_s") or 0.0) for r in rs)
+    backoff_s = sum(float(r.get("backoff_s") or 0.0) for r in rs)
     comp_runs = [r for r in with_u if r["usage"].get("compactions", 0) > 0]
     nocomp_runs = [r for r in with_u if r["usage"].get("compactions", 0) == 0]
     tot_turns = sum(turns); tot_tools = sum(tools)
@@ -559,6 +643,8 @@ def diagnostics(recs):
         "api_h": sum(api_list) / 3600.0,
         "local_h": sum(local_list) / 3600.0,
         "local_share": sum(local_list) / max(wall_with_api, 1e-9) if wall_with_api > 0 else 0.0,
+        "queue_h": queue_s / 3600.0,
+        "backoff_h": backoff_s / 3600.0,
         "local_p50": pct(local_list, 0.5),
         "has_api_timing": bool(api_list),
         # v1.3 事件级归因
@@ -579,6 +665,22 @@ def diagnostics(recs):
         "tool_stats": tool_stats,
         "has_event_tools": bool(ev_tool_calls or pruned_count or real_comp_events or llm_retries),
     }
+
+
+EVENT_DIAG_KEYS = ("ev_tool_calls", "ev_tool_dur_s", "ev_tool_errors", "pruned_count", "pruned_chars", "pruned_tokens",
+                   "reread_after_prune", "reread_rate", "real_comp_events", "real_comp_runs", "real_comp_acc",
+                   "real_comp_dur_s", "llm_retries")
+
+
+def mark_events_unavailable(dg):
+    """快照没存 events 时，把事件级字段置空并打标，报告显示「快照未保存」而不是 0（审计 S-02）。"""
+    out = dict(dg)
+    for k in EVENT_DIAG_KEYS:
+        out[k] = None
+    out["tool_stats"] = {}
+    out["events_unavailable"] = True
+    out["has_event_tools"] = False
+    return out
 
 
 def build_disagreement_rows(res, base_name):
@@ -729,6 +831,105 @@ def _jnum(v):
     return v
 
 
+# 审计 S-08：非劣效判定的最小样本门槛。百分位 bootstrap 在 n≈24、两三个簇时区间偏窄，
+# 名义 2.5% 的误判率实测可到 4%+；题数或独立簇数不够时只报方向，不下非劣效结论。
+MIN_NI_ITEMS = 30
+MIN_NI_CLUSTERS = 10
+
+# 下游 #12：运行条件。运行链路会把这些字段写进每条成绩（顶层或 experiment 里，字段名以这里为准读取）。
+RUN_CONDITION_KEYS = ("max_parallel", "slots_per_arm", "slot_shards", "reasoning_effort")
+REASONING_MISSING = "provider 默认档/未记录"
+
+
+def _condition_value(row, key):
+    for src in (row, row.get("experiment"), row.get("run_conditions"), row.get("concurrency")):
+        if isinstance(src, dict) and src.get(key) not in (None, ""):
+            return src[key]
+    if key == "reasoning_effort":
+        # 运行链路（审计 R-19）落盘为 experiment.reasoning_effort（固定档位时才有值）、
+        # experiment.reasoning_effort_mode（pinned / provider-default）、experiment.reasoning_effort_label（显示用）。
+        # 没固定档位时 reasoning_effort 是 null，但 mode/label 明确记了“provider 默认档”，不能当成未记录。
+        exp = row.get("experiment") if isinstance(row.get("experiment"), dict) else {}
+        if exp.get("reasoning_effort_label"):
+            return exp["reasoning_effort_label"]
+        if exp.get("reasoning_effort_mode") == "provider-default":
+            return "provider 默认档"
+    return None
+
+
+def run_conditions(res, config=None):
+    """汇总各臂运行条件（并发、reasoning 档位）。返回 (按臂的值, 告警列表)。
+    运行记录没写时：并发取当前 config 并注明来源；reasoning 显示「provider 默认档/未记录」。"""
+    config = config or {}
+    stages = config.get("stages") or {}
+    cfg_slots = sorted({st.get("slots_per_arm") for st in stages.values()
+                        if isinstance(st, dict) and st.get("slots_per_arm") is not None})
+    cfg_vals = {"max_parallel": config.get("max_parallel"), "slot_shards": config.get("slot_shards"),
+                "slots_per_arm": cfg_slots[0] if len(cfg_slots) == 1 else ("/".join(map(str, cfg_slots)) or None)}
+    out, warnings = {}, []
+    for arm, rows in sorted(res.items()):
+        cond = {}
+        for key in RUN_CONDITION_KEYS:
+            vals = {str(v) for v in (_condition_value(r, key) for r in rows.values()) if v is not None}
+            missing = sum(_condition_value(r, key) is None for r in rows.values())
+            if len(vals) > 1:
+                warnings.append(f"臂 {arm} 的 {key} 在不同运行记录里不一致（{'、'.join(sorted(vals))}），"
+                                "墙钟与工具耗时跨并发量级不可比")
+            if vals:
+                cond[key] = {"value": "/".join(sorted(vals)),
+                             "source": "运行记录" + (f"（{missing} 条未写）" if missing else "")}
+            elif key == "reasoning_effort":
+                cond[key] = {"value": REASONING_MISSING, "source": "未记录"}
+            elif cfg_vals.get(key) is not None:
+                cond[key] = {"value": str(cfg_vals[key]), "source": "当前 config（运行记录未写入）"}
+            else:
+                cond[key] = {"value": "未记录", "source": "未记录"}
+        out[arm] = cond
+    arms = list(out)
+    for key in RUN_CONDITION_KEYS:
+        if len({out[a][key]["value"] for a in arms}) > 1:
+            warnings.append(f"各臂的 {key} 不同（" + "；".join(f"{a}={out[a][key]['value']}" for a in arms)
+                            + "），对比墙钟/本地工具耗时时要考虑这一点")
+    return out, warnings
+
+
+def sign_test_by_item(items):
+    """按题聚合的配对符号检验（审计 S-09）：每道题先把各遍取平均，A 高记 b、B 高记 c、相等不计，
+    再做精确二项检验（与 McNemar 精确检验同一公式）。同一道题的多遍重复不再当成独立配对。"""
+    b = sum(1 for x, y in items if x > y + 1e-12)
+    c = sum(1 for x, y in items if y > x + 1e-12)
+    return b, c, mcnemar_exact(b, c)
+
+
+def chance_corrected_accuracy(records, floor):
+    """逐条记录做机会校正后再平均（审计 S-10）：(pass_i − f_i)/(1 − f_i)，非选择题 f_i=0 即原样计分。"""
+    rows = list(records)
+    if not rows:
+        return 0.0
+    tot = 0.0
+    for r in rows:
+        f = floor.get(r.get("task_id"), 0.0)
+        tot += (float(bool(r["pass"])) - f) / max(1 - f, 1e-9)
+    return tot / len(rows)
+
+
+def json_safe(obj):
+    """把 NaN / ±Inf 递归换成 None（审计 S-15）：JSON.parse 不认 NaN，一个 NaN 就让整页 HTML 空白。"""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [json_safe(v) for v in obj]
+    return obj
+
+
+def dump_json(obj, fp, **kw):
+    """写 JSON：先清掉 NaN/Inf，再用 allow_nan=False 兜底。"""
+    kw.setdefault("ensure_ascii", False)
+    return json.dump(json_safe(obj), fp, allow_nan=False, **kw)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", default="runs"); ap.add_argument("--base", default="std")
@@ -744,6 +945,10 @@ def main():
     ap.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂（见 bench/snapshot.py）")
     ap.add_argument("--disagreements", default=None, help="导出分歧题诊断 Markdown 文件路径")
     ap.add_argument("--json-out", default=None, help="导出结构化汇总 JSON（供 bench/html_report.py 渲染交互式报告）")
+    ap.add_argument("--min-items", type=int, default=MIN_NI_ITEMS,
+                    help=f"下非劣效结论所需的最少配对题数（默认 {MIN_NI_ITEMS}，不足时只报方向）")
+    ap.add_argument("--min-clusters", type=int, default=MIN_NI_CLUSTERS,
+                    help=f"下非劣效结论所需的最少独立题簇数（默认 {MIN_NI_CLUSTERS}）")
     a = ap.parse_args()
     global CONF
     if not 0 < a.conf < 1:
@@ -755,6 +960,7 @@ def main():
     L = []
     res = {arm: dict(vmap) for arm, vmap in VERSIONED.items()}
     baseline_notes = []
+    events_unavailable = set()
     baseline_recorded_info = None
     try:
         _bench_ver = open(os.path.join(os.path.dirname(HERE), "VERSION"), encoding="utf-8").read().strip()
@@ -767,6 +973,11 @@ def main():
             "margin": a.margin,
             "base": a.base,
             "currency": CUR,
+            "price_note": PRICE_NOTE,
+            "primary_endpoint": "paired_delta_accuracy",
+            "min_items": a.min_items,
+            "min_clusters": a.min_clusters,
+            "run_conditions": {},
             "platform_filter": a.platform,
             "batch_filter": a.batch,
             "suite_filter": a.suite,
@@ -812,6 +1023,11 @@ def main():
             }
             report_data["meta"]["baseline_recorded_cost"] = baseline_recorded_info
         res[b_arm] = snap_v
+        # 审计 S-02：旧快照不带 events，基线的工具/裁切/压缩诊断不能显示成 0
+        if snap_v and not snap_meta.get("events_saved") and not any(isinstance(r.get("events"), dict) for r in snap_v.values()):
+            events_unavailable.add(b_arm)
+            baseline_notes.append(f"基线快照未保存事件级数据（旧版快照），`{b_arm}` 的工具耗时、裁切返工与真实压缩列显示为「快照未保存」，不是 0；"
+                                  "用新版 snapshot.py 重新冻结即可补上")
         if os.path.exists(a.config):
             _c0 = json.load(open(a.config, encoding="utf-8"))
             if snap_meta.get("model") and _c0.get("model") and snap_meta["model"] != _c0["model"]:
@@ -860,6 +1076,50 @@ def main():
              + ("" if not a.platform else f"（已过滤：只看 {a.platform}）")
              + ("" if not a.batch else f"；题批：{a.batch}")
              + ("" if not a.suite else f"；套件：{a.suite}") + "\n")
+    conds, cond_warn = run_conditions(res, config)
+    report_data["meta"]["run_conditions"] = conds
+    for arm, cond in conds.items():
+        L.append(f"运行条件（{arm}）：全局并发 max_parallel={cond['max_parallel']['value']}；"
+                 f"每臂槽数 slots_per_arm={cond['slots_per_arm']['value']}；slot_shards={cond['slot_shards']['value']}；"
+                 f"reasoning 档位 {cond['reasoning_effort']['value']}"
+                 + ("" if all(c["source"] in ("运行记录", "未记录") for c in cond.values())
+                    else "（" + "；".join(f"{k} 取自{c['source']}" for k, c in cond.items()
+                                         if c["source"] not in ("运行记录", "未记录")) + "）")
+                 + "\n")
+    for w in cond_warn:
+        report_data["meta"]["warnings"].append(w)
+        L.append(f"> ⚠ {w}\n")
+    # 运行链路新字段（审计 R-05 / R-07）：unverified = 没有 setup 全绿通行证、显式 --unverified 开跑；
+    # resampled = 这一格 (题, 遍) 之前的记录被 retry/forget 清掉过几次后重抽
+    report_data["meta"]["unverified"] = {}
+    report_data["meta"]["resampled"] = {}
+    for arm in sorted(res):
+        if a.baseline and arm == a.base:
+            continue
+        rows = list(res[arm].values())
+        n_unv = sum(bool(r.get("unverified")) for r in rows)
+        res_rows = [int(r.get("resampled") or 0) for r in rows if int(r.get("resampled") or 0) > 0]
+        report_data["meta"]["unverified"][arm] = n_unv
+        report_data["meta"]["resampled"][arm] = {"rows": len(res_rows), "cleared": sum(res_rows)}
+        if n_unv:
+            w = (f"臂 {arm} 有 {n_unv}/{len(rows)} 条计分记录是 --unverified 跑的（该实验没有 setup 全绿通行证："
+                 "金丝雀 / 预设保真 / 启动探针没过或没跑），运行环境未核实，结论只能作参考")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
+        if res_rows:
+            w = (f"臂 {arm} 有 {len(res_rows)} 格（题, 遍）是清掉旧记录后重抽的（共清掉 {sum(res_rows)} 次，记录字段 resampled）；"
+                 "清掉的若是 timeout/exitN 这类有效失败样本，会系统性抬高正确率")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
+    if PRICE_NOTE:
+        L.append(f"{PRICE_NOTE}；币种 {CUR}\n")
+    for arm, n_sup in sorted(SUPERSEDED.items()):
+        if a.baseline and arm == a.base:
+            continue
+        w = (f"臂 {arm} 有 {n_sup} 条旧的有效成绩被同一 (题, 指纹, 第几遍) 的更新记录（自检拦下/判分器报错/未判分）覆盖，"
+             "按最新一条处理，已不再计分")
+        report_data["meta"]["warnings"].append(w)
+        L.append(f"> ⚠ {w}\n")
     if len({tuple(h) for h in hosts.values()}) > 1 or any(len(h) > 1 for h in hosts.values()):
         _pw = ("各臂的运行平台不一致或混了多个平台。DSH 桌面端（Windows）与 WSL 在编程题上的得分本身就有差距，"
                "混在一起比会把平台差异算成插件差异。请用 --platform 分开出报告。")
@@ -881,10 +1141,19 @@ def main():
             "usage_missing": sum(bool(r.get("usage_missing", not r["usage"].get("requests"))) for r in rs),
             "blocked": sum(not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {}) for r in omitted),
         }
+        # 上游错误率（审计 R-01）：用量日志里非 2xx 与中途断开（incomplete）的请求
+        hrow["upstream_requests"] = int(sum(float((r.get("usage") or {}).get("requests") or 0) for r in rs))
+        hrow["upstream_errors"] = int(sum(float((r.get("usage") or {}).get("upstream_errors") or 0) for r in rs))
+        hrow["upstream_incomplete"] = int(sum(float((r.get("usage") or {}).get("incomplete_requests") or 0) for r in rs))
         report_data["health"].append(hrow)
         L.append(f"| {arm} | {hrow['ok']} | {hrow['timeout']} | "
                  f"{hrow['exit_nonzero']} | {hrow['grader_error']} | "
                  f"{hrow['leak_suspect']} | {hrow['usage_missing']} | {hrow['blocked']} |")
+    for hrow in report_data["health"]:
+        if hrow.get("upstream_errors"):
+            L.append(f"\n> 上游（{hrow['arm']}）：{hrow['upstream_requests']} 次请求，非 2xx 或中途断开 {hrow['upstream_errors']} 次"
+                     f"（{hrow['upstream_errors'] / max(hrow['upstream_requests'], 1) * 100:.1f}%；其中中途断开 {hrow['upstream_incomplete']} 次，"
+                     "断开的请求按缺账处理）")
     L.append("\n## 各臂总览\n")
     L.append("| 臂 | 次数 | 正确率 | 记账覆盖 | 缓存命中 tok | 普通输入 tok | 5 分钟写入 tok | 1 小时写入 tok | 输出 tok | 估算费用 " + CUR + " | 总耗时 h | 工具调用 | API 请求 | 每答对一题费用 " + CUR + " | 输出占费用 |")
     L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -957,14 +1226,15 @@ def main():
     if overview_usage_notes:
         L.append("\n> 记账覆盖说明：" + "；".join(overview_usage_notes) + "。\n")
     if FLOOR:
-        L.append("\n> **扣猜测地板后的净正确率**（只对选择题按选项数扣：4 选项扣 25%，10 选项扣 10%；其它题型不变）\n")
+        L.append("\n> **扣猜测地板后的净正确率**（逐条记录做机会校正 (对错−地板)/(1−地板) 后再平均："
+                 "选择题按选项数取地板，4 选项 25%、10 选项 10%；其它题型地板为 0、原样计分）\n")
         L.append("| 臂 | 原始正确率 | 平均地板 | 净正确率 |")
         L.append("|---|---|---|---|")
         for _arm in sorted(res):
             _rs = res[_arm]
             _n, _acc, _t = summarize(_rs)
             _f = sum(FLOOR.get(_r.get("task_id"), 0.0) for _r in _rs.values()) / max(len(_rs), 1)
-            _net = (_acc - _f) / max(1 - _f, 1e-9)
+            _net = chance_corrected_accuracy(_rs.values(), FLOOR)
             report_data["net_accuracy"].append({
                 "arm": _arm, "raw_pct": round(_acc * 100, 2),
                 "floor_pct": round(_f * 100, 2), "net_pct": round(_net * 100, 2),
@@ -973,12 +1243,13 @@ def main():
     base = res.get(a.base)
     if base:
         L.append(f"\n## 与「{a.base}」的配对比较（非劣效界限 −{a.margin:g} 分）\n")
-        L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {CONF:.0%} CI | 簇级 {CONF:.0%} CI | 非劣效? | McNemar b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
+        L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {CONF:.0%} CI | 簇级 {CONF:.0%} CI | 非劣效? | 按题符号检验 b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
         L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         power_notes = []
         base_counts = Counter((tid, sha) for tid, sha, _ in base)
         miss_usage_notes = []
         cluster_warn = []
+        sample_warn = []
         sha_warn = []
         rubric_warn = []
         for arm in sorted(res):
@@ -1029,7 +1300,9 @@ def main():
                 L.append(f"| {arm} | 0 (0) | - | - | - | 无配对题 | - | - | - | - | - |")
                 continue
             arm_counts = Counter((tid, sha) for tid, sha, _ in A)
-            design = [(pb[t], arm_counts[t], base_counts[t]) for t in common]
+            # S-01：pb 是观测通过率，r=1 时只能是 0/1；按 Jeffreys 平滑后再当模拟用的真值
+            design = [(sample_size.jeffreys(round(pb[t] * base_counts[t]), base_counts[t]), arm_counts[t], base_counts[t])
+                      for t in common]
             arm_range = [min(arm_counts[t] for t in common), max(arm_counts[t] for t in common)]
             base_range = [min(base_counts[t] for t in common), max(base_counts[t] for t in common)]
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
@@ -1044,14 +1317,26 @@ def main():
                 ni = "独立簇不足"
                 cluster_warn.append(f"{arm} 只有 {n_clusters} 个独立题簇，至少需要 {MIN_CLUSTERS} 个才能估计簇级区间。")
             else:
-                estimate = sample_size.design_power(design, a.margin / 100, sims=300, conf=CONF)
                 power = {"arm": arm, "base": a.base, "n_items": len(common), "conf": CONF, "margin": a.margin,
                          "reps": arm_range[0] if arm_range == base_range and arm_range[0] == arm_range[1] else None,
-                         "arm_reps_range": arm_range, "base_reps_range": base_range, "power": round(estimate, 3)}
-                power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：假设 {len(common)} 道配对题相互独立，"
-                                   f"{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍，"
-                                   f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效为 **{estimate:.2f}**。\n")
-                if lo > -a.margin and clo_c > -a.margin:
+                         "arm_reps_range": arm_range, "base_reps_range": base_range, "power": None,
+                         "method": "jeffreys", "approximate": True}
+                skip = sample_size.power_skip_reason(len(common), min(arm_range[0], base_range[0]))
+                if skip:
+                    power["skipped"] = skip
+                    power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：不估计——{skip}。\n")
+                else:
+                    estimate = sample_size.design_power(design, a.margin / 100, sims=300, conf=CONF)
+                    power["power"] = round(estimate, 3)
+                    power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：假设 {len(common)} 道配对题相互独立，"
+                                       f"{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍，"
+                                       f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效约为 **{estimate:.2f}**"
+                                       f"（{sample_size.APPROX_NOTE}）。\n")
+                if len(common) < a.min_items or n_clusters < a.min_clusters:
+                    ni = "样本不足，不下结论"
+                    sample_warn.append(f"{arm} 只有 {len(common)} 道配对题、{n_clusters} 个独立簇（门槛 {a.min_items} 题 / "
+                                        f"{a.min_clusters} 簇），小样本下 bootstrap 区间偏窄、误判率偏高，只看方向，不判非劣效。")
+                elif lo > -a.margin and clo_c > -a.margin:
                     ni = "是"
                 elif lo > -a.margin:
                     ni = "仅题级(簇未过)"
@@ -1069,8 +1354,7 @@ def main():
                 _d2 = sum(q[0] - q[1] for q in _it) / len(_it) * 100
                 _l2, _h2 = bootstrap(_it, lambda s: sum(q[0] - q[1] for q in s) / len(s) * 100)
                 SENS.append((arm, len(_t2), len(_okk), _d2, _l2, _h2, len(common) - len(_t2)))
-            b = sum(1 for k in A if k in B and (k[0], k[1]) in common_set and A[k]["pass"] and not B[k]["pass"])
-            c = sum(1 for k in A if k in B and (k[0], k[1]) in common_set and not A[k]["pass"] and B[k]["pass"])
+            b, c, mp = sign_test_by_item(acc_items)
             if cost_items:
                 tr = ratio(sum(x[2] for x in cost_items), sum(x[3] for x in cost_items))
                 tlo, thi = bootstrap(cost_items, lambda s: sum(x[2] for x in s) / sum(x[3] for x in s))
@@ -1078,16 +1362,15 @@ def main():
                 clo, chi = bootstrap(cost_items, lambda s: sum(x[0] for x in s) / sum(x[1] for x in s))
                 na = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
                 nb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
-                nr = ratio(sum(na.values()), sum(nb.values()))  # v1.5 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
+                nr = ratio(sum(na.values()), sum(nb.values()))  # 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
             else:
                 tr = tlo = thi = cr = clo = chi = nr = float("nan")
             wr = ratio(sum(wa.values()), sum(wb.values()))
-            mp = mcnemar_exact(b, c)
             report_data["paired"].append({
                 "arm": arm, "power": power, "n_items": len(acc_items), "n_clusters": n_clusters,
                 "delta_pp": round(d, 2), "item_ci": [_jnum(round(lo, 2)), _jnum(round(hi, 2))],
                 "cluster_ci": [_jnum(round(clo_c, 2)), _jnum(round(chi_c, 2))],
-                "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": round(mp, 4),
+                "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": round(mp, 4), "mcnemar_unit": "item",
                 "tok_ratio": _jnum(round(tr, 4)), "tok_ci": [_jnum(round(tlo, 4)), _jnum(round(thi, 4))],
                 "cost_ratio": _jnum(round(cr, 4)), "cost_ci": [_jnum(round(clo, 4)), _jnum(round(chi, 4))],
                 "cost_nocache_ratio": _jnum(round(nr, 4)), "wall_ratio": _jnum(round(wr, 4)),
@@ -1108,10 +1391,16 @@ def main():
         for w in cluster_warn:
             report_data["meta"]["warnings"].append(w)
             L.append(f"\n> ⚠ 簇级警示：{w}\n")
+        for w in sample_warn:
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"\n> ⚠ 样本量不足：{w}\n")
         if miss_usage_notes:
             L.append("\n> 记账剔除提示：" + "；".join(miss_usage_notes) + "。\n")
         # 读法提示（P3-4）与功效（P2-5）：区间没做多重比较校正；功效按实际题数与遍数现算。
-        L.append(f"\n> **读法提示**：每条轴各自一个 {CONF:.0%} 区间，未做多重比较校正（多条轴同看时族错误率明显高于 5%）；判据以「综合分」为主，其余轴当描述。\n")
+        L.append(f"\n> **读法提示**：唯一的主终点是**配对 Δ正确率**（按题等权）：题级与簇级 {CONF:.0%} bootstrap 区间下限都 > −{a.margin:g} 分、"
+                 f"且配对题 ≥ {a.min_items}、独立簇 ≥ {a.min_clusters} 时才判「非劣效：是」。只有这一个检验，不需要多重比较校正。"
+                 "token/费用/耗时比、按题符号检验（同一道题的多遍先取平均）、分维度表和评分卡的综合分与各能力轴都是**描述性**的，"
+                 "各自一个区间、未做多重比较校正，不要从中挑一条「显著」的轴下结论（评分卡可用 --adjust holm 做族错误率控制）。\n")
         L.extend(power_notes)
         if len(report_data["paired"]) == 1:
             report_data["power"] = report_data["paired"][0]["power"]
@@ -1138,6 +1427,8 @@ def main():
         diag_by_arm = {}
         for arm in sorted(res):
             dg = diagnostics(res[arm])
+            if arm in events_unavailable:
+                dg = mark_events_unavailable(dg)
             diag_by_arm[arm] = dg
             report_data["diagnostics"][arm] = dg
             comp_cell = f"{dg['comp_n']} ({dg['comp_acc']*100:.0f}%)" if dg["comp_acc"] is not None else "0"
@@ -1148,12 +1439,19 @@ def main():
                 f"{dg['tools_per_turn']:.2f} | {dg['first_p50']/1e3:.1f}k | {dg['peak_p50']/1e3:.1f}k/{dg['peak_p90']/1e3:.1f}k | "
                 f"{comp_cell} | {api_cell} | {loc_cell} |"
             )
+        if any(dg.get("queue_h") or dg.get("backoff_h") for dg in diag_by_arm.values()):
+            L.append("\n> 不计入本地工具耗时的等待：" + "；".join(
+                f"{arm} 熔断排队 {dg.get('queue_h', 0.0):.2f} h、供应商退避 {dg.get('backoff_h', 0.0):.2f} h"
+                for arm, dg in sorted(diag_by_arm.items())) + "（wall_s 只含最后一次尝试；本地工具耗时按各次尝试的运行时间之和减 API 耗时）")
         if any(dg["has_event_tools"] for dg in diag_by_arm.values()):
             L.append("\n## 工具级耗时、裁切返工与真实压缩归因\n")
             L.append("| 臂 | 事件工具调用 | 事件工具总耗时 s | 工具错误 | 裁切次数 (字数/tok) | 裁切后返工 (返工率) | 真实压缩 (耗时 s / 正确率) | LLM 重试 |")
             L.append("|---|---:|---:|---:|---|---|---|---|")
             for arm in sorted(diag_by_arm):
                 dg = diag_by_arm[arm]
+                if dg.get("events_unavailable"):
+                    L.append(f"| {arm} | 快照未保存 | 快照未保存 | 快照未保存 | 快照未保存 | 快照未保存 | 快照未保存 | 快照未保存 |")
+                    continue
                 prune_cell = (f"{dg['pruned_count']} ({dg['pruned_chars']/1e3:.1f}k字"
                               + (f"/{dg['pruned_tokens']/1e3:.1f}ktok" if dg["pruned_tokens"] else "") + ")") if dg["pruned_count"] else "0"
                 reread_cell = f"{dg['reread_after_prune']} ({dg['reread_rate']*100:.0f}%)" if dg["pruned_count"] else "0"
@@ -1206,7 +1504,8 @@ def main():
             open(a.disagreements, "w", encoding="utf-8").write(build_disagreements_md(res, a.base))
     else:
         for arm in sorted(res):
-            report_data["diagnostics"][arm] = diagnostics(res[arm])
+            dg = diagnostics(res[arm])
+            report_data["diagnostics"][arm] = mark_events_unavailable(dg) if arm in events_unavailable else dg
     for arm, dg in report_data["diagnostics"].items():
         if dg["event_read_errors"]:
             counts = "、".join(f"{reason} {count} 份" for reason, count in sorted(dg["event_read_errors"].items()))
@@ -1218,7 +1517,8 @@ def main():
     if a.out:
         open(a.out, "w", encoding="utf-8").write(txt)
     if a.json_out:
-        open(a.json_out, "w", encoding="utf-8").write(json.dumps(report_data, ensure_ascii=False, indent=1))
+        with open(a.json_out, "w", encoding="utf-8") as f:
+            dump_json(report_data, f, indent=1)
 
 
 if __name__ == "__main__":

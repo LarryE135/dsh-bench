@@ -25,7 +25,7 @@
 ## 3. 提交前必须通过的离线检查
 
 ```bash
-python -m py_compile bench/*.py bench/mock/*.py tools/*.py tests/*.py
+python -m compileall -q bench tools tests
 python bench/check_tasks.py
 python tools/check_package.py
 python bench/leakcheck.py
@@ -34,8 +34,10 @@ python tools/audit_chain_exec.py
 python tools/audit_office_exec.py
 python tools/audit_plugin_exec.py
 pytest -q tests/
-SKIP_JS=1 python bench/selftest.py tasks
+SKIP_JS=1 python bench/selftest.py tasks   # PowerShell：$env:SKIP_JS=1; python bench/selftest.py tasks
 python bench/mock/rehearse.py --tasks 10
 ```
 
-所有检查均在 GitHub Actions CI（`.github/workflows/ci.yml`）中自动运行。
+以上命令在 Linux / macOS / Windows（PowerShell、cmd）下写法相同：语法检查用 `compileall` 递归目录，不依赖 shell 展开 `*.py`（PowerShell 不展开通配符）。
+
+所有检查均在 GitHub Actions CI（`.github/workflows/ci.yml`）中自动运行；`release.yml` 只给 CI 已全绿的提交发版，并核对 README 版本与 `VERSION` 一致。

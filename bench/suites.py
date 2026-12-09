@@ -2,11 +2,11 @@
 """套件与题目簇工具：统一管理分级测试套件（suites/*.json）与簇级 bootstrap 分组。
 
 为什么要拆套件：
-  - v1-core（104 题）：与 DSH-Bench v1.1 历史数据严格可比；
+  - v1-core（103 题）：DSH-Bench v1.1 主测（know-mmlupro-1706 因标准答案过时移到候补，审计 G-10）；
   - quick（24 题）：覆盖全部能力轴，15–25 分钟快速回归（适合插件 PR 迭代）；
   - plugin-stress（10 题）：零污染自建多文件工程与高频管线压测；
-  - permissive（91 题）：排除 LCB 仅限研究题，100% 商业友好；
-  - full（114 题）：v1-core + plugin-stress 全量主测。
+  - permissive（90 题）：排除 LCB 仅限研究题，100% 商业友好；
+  - full（113 题）：v1-core + plugin-stress 全量主测。
 """
 import collections
 import hashlib

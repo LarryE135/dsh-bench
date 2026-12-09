@@ -33,7 +33,7 @@ def _cut(s, marker):
 
 
 def ssb_range_text(task):
-    """把判分区域写成人能读懂的样子（v1.5：原始数据里的区域串有的丢了开头引号，如 worksheet2'!C3:C6）。"""
+    """把判分区域写成人能读懂的样子（原始数据里的区域串有的丢了开头引号，如 worksheet2'!C3:C6）。"""
     import grade
     rs = grade._ranges(task.get("answer_position") or "", task.get("answer_sheet"))
     by = {}

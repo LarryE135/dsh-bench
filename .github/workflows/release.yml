@@ -7,11 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.2.0)'
+        description: 'Release tag name, must equal v + VERSION (e.g. v1.3.1)'
         required: true
 
 permissions:
   contents: write
+  actions: read   # 读该提交的 ci.yml 运行结果（发版门禁）
+
+env:
+  SELFTEST_MAX_NO_ORACLE_SKIP_JS: '0'   # 与 ci.yml 保持一致
 
 jobs:
   build-and-publish:
@@ -48,11 +52,20 @@ jobs:
           python-version: '3.12'
       - name: 安装依赖
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: 版本一致性门禁（VERSION / README / CHANGELOG）
+        run: python tools/check_package.py --versions-only --release
+      - name: 该提交的 CI 必须已全绿（门禁不弱于 ci.yml）
+        # 要求 tag 指向的提交上已有一次 ci.yml 运行：conclusion=success，且 ci.yml 里的每个 job
+        # （含 Windows 兼容、离线演练、JS 判分、Docker）都成功。还没跑或没跑完就拒绝发版。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python tools/check_package.py --require-ci-green "$(git rev-parse HEAD)" --repo "$GITHUB_REPOSITORY"
       - name: 发布前全量离线检查
+        shell: bash
         env:
           SKIP_JS: '1'
         run: |
-          python -m py_compile bench/*.py bench/mock/*.py tools/*.py tests/*.py
+          python -m compileall -q bench tools tests
           python bench/check_tasks.py
           python tools/check_package.py
           python bench/leakcheck.py
@@ -61,7 +74,14 @@ jobs:
           python tools/audit_office_exec.py
           python tools/audit_plugin_exec.py
           pytest -q tests/
-          python bench/selftest.py tasks
+          python bench/selftest.py tasks | tee selftest.out
+          python - "$SELFTEST_MAX_NO_ORACLE_SKIP_JS" <<'PY'
+          import re, sys
+          m = re.search(r"no oracle=(\d+)", open("selftest.out", encoding="utf-8").read())
+          if not m or int(m.group(1)) > int(sys.argv[1]):
+              sys.exit(f"无参考解的题数超过上限 {sys.argv[1]}：{m.group(0) if m else '找不到计数'}")
+          PY
+          python bench/mock/rehearse.py --tasks 10
       - name: 打包解压即用压缩包并复验
         id: pack
         env:

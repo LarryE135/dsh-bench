@@ -166,7 +166,7 @@ def view(tdir):
     if is_standard and os.path.isdir(os.path.join(tdir, "hidden")):
         yield tdir; return
     # 权限收到 0700：判分用的明文 hidden/ 不能给同机其他用户看（同用户的被测代码仍能读，
-    # 这一条只有容器/沙箱才挡得住，见 docs/审计-v1.0.0.md 的 known issue）
+    # 这一条只有容器/沙箱才挡得住，见 docs/audit-v1.0.0.md 的 known issue）
     _base = os.path.join(tempfile.gettempdir(), "dshb_grade")
     os.makedirs(_base, exist_ok=True)
     try:

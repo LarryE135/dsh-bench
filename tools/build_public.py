@@ -71,6 +71,15 @@ def mcq_prompt(q, opts):
     return q.strip() + "\n\n" + "\n".join(f"{letters[i]}. {o}" for i, o in enumerate(opts)) + MCQ_TAIL
 
 
+# 审计 G-10：上游标准答案在现行法下已过时的题，不改答案，移到候补并在题目元数据写明原因
+ROLE_OVERRIDE = {
+    "know-mmlupro-1706": ("reserve",
+                          "审计 G-10：标准答案 C（ex post facto）在现行美国法下已过时——Collins v. Youngblood (1990) 认定程序性变更不触发 "
+                          "ex post facto，Ramos v. Louisiana (2020) 认定州法院非一致裁决违反第六修正案（经第十四修正案适用），"
+                          "最接近的应是 G 或 D。不改上游答案，题目从主测移到候补（不进 v1-core / full / permissive）。"),
+}
+
+
 def build_mmlu_pro(raw, out, pool, rng):
     import pandas as pd
     df = pd.read_parquet(os.path.join(raw, "mmlu_pro_test.parquet"))
@@ -81,9 +90,13 @@ def build_mmlu_pro(raw, out, pool, rng):
     for s in pick(rng, by, QUOTA["mmlu_pro"], pool):
         q, opts, ans, src = s["payload"]
         tid = f"know-mmlupro-{s['source_id']}"
+        role, note = ROLE_OVERRIDE.get(tid, (s["role"], None))
+        meta = {"dimension": "知识", "source": "MMLU-Pro (TIGER-Lab/MMLU-Pro, test)", "source_id": str(s["source_id"]),
+                "license": "MIT", "stratum": s["stratum"], "role": role}
+        if note:
+            meta["role_note"] = note
         rows.append(write_task(out, tid, {
-            "dimension": "知识", "source": "MMLU-Pro (TIGER-Lab/MMLU-Pro, test)", "source_id": str(s["source_id"]),
-            "license": "MIT", "stratum": s["stratum"], "role": s["role"], "grader": "mcq",
+            **meta, "grader": "mcq",
             "prompt": mcq_prompt(q, opts), "timeout_s": 600},
             hidden_files={"answer.json": json.dumps({"answer": ans})}))
     return rows
@@ -186,6 +199,15 @@ def build_polyglot(raw, out, pool, rng):
     return rows
 
 
+# 上游 answer_position 漏掉了题目真正要改的单元格时，在这里修正（审计 G-03）。
+# 414-20：「删掉 Invoice No. 以上的行」，金标准里 Invoice No. 在 A1，上游判分区 A4:A18 全空，
+# 少删一行、或清空后在 A1 随便写字都能通过；判分区必须含 A1:A3。
+# 105-24：题面要求把 Open 表 C、K 两列的 ID 都换成姓名，金标准 K4:K23 也已全部替换，
+# 上游判分区只有 C2:C23，只换 C 列也能通过；判分区补上 K2:K23（与 C 列同行范围）。
+SSB_POSITION_FIX = {"414-20": "'Sheet1'!A1:A18",
+                    "105-24": "'Open'!C2:C23,'Open'!K2:K23"}
+
+
 def build_ssb(raw, out, pool, rng):
     base = os.path.join(raw, "ssb", "spreadsheetbench_verified_400")
     data = json.load(open(os.path.join(base, "dataset.json")))
@@ -194,7 +216,8 @@ def build_ssb(raw, out, pool, rng):
         by[x["instruction_type"]].append((str(x["id"]), x))
     rows = []
     for s in pick(rng, by, QUOTA["ssb_v400"], pool):
-        x = s["payload"]; d = os.path.join(base, x["spreadsheet_path"])
+        x = dict(s["payload"]); d = os.path.join(base, x["spreadsheet_path"])
+        x["answer_position"] = SSB_POSITION_FIX.get(str(x["id"]), x["answer_position"])
         files = sorted(os.listdir(d))
         init = [f for f in files if "_init." in f or f.startswith("initial.")][0]
         gold = [f for f in files if "golden." in f][0]
@@ -229,7 +252,7 @@ def build_longbench(raw, out, pool, rng):
             if not s:
                 continue
             opts = [x["choice_A"], x["choice_B"], x["choice_C"], x["choice_D"]]
-            # v1.8.1：LongBench v2 抽到的正式题答案全是 B/C，只在两项里猜就有 50%。按固定种子洗牌选项，答案字母跟着换。
+            # LongBench v2 抽到的正式题答案全是 B/C，只在两项里猜就有 50%。按固定种子洗牌选项，答案字母跟着换。
             order = list(range(4)); random.Random(f"{SEED}-lb2-opts-{x['_id']}").shuffle(order)
             ans = "ABCD"[order.index("ABCD".index(x["answer"]))]
             opts = [opts[i] for i in order]

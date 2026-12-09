@@ -53,7 +53,11 @@ def pick_tasks(pkg, limit):
     return out[:limit]
 
 
-def build(pkg, root, tids):
+def build(pkg, root, tids, side):
+    """root = 演练用的测试包副本；side = 包外的运行目录（模拟 dsh、DSH_HOME、工作目录、状态目录）。
+
+    运行路径放在包外，与真实部署的要求一致（审计 R-17：放在包目录下面会被事后筛查当成碰到 runner 侧，
+    doctor 会标 ✘）；这样演练也能断言 doctor 全绿，而不是对一屏预期中的 ✘ 视而不见。"""
     for d in ("bench", "prompts", "overlays", "manifest", "docker", "suites"):
         src = os.path.join(pkg, d)
         if os.path.isdir(src):
@@ -65,16 +69,18 @@ def build(pkg, root, tids):
     for tid in tids:
         shutil.copytree(os.path.join(pkg, "tasks", tid), os.path.join(root, "tasks", tid))
     shutil.copy2(os.path.join(pkg, "tasks", "_answers.bin"), os.path.join(root, "tasks", "_answers.bin"))
-    mk = os.path.join(root, "mk"); os.makedirs(mk)
+    mk = os.path.join(side, "mk"); os.makedirs(mk)
     for f in ("fake_dsh.py", "fake_api.py"):
         shutil.copy2(os.path.join(pkg, "bench", "mock", f), os.path.join(mk, f))
+    with open(os.path.join(mk, "repo.txt"), "w", encoding="utf-8") as f:
+        f.write(root)  # 模拟 dsh 从这里找题目包（不进启动命令行）
     cfg = json.load(open(os.path.join(pkg, "config.example.json"), encoding="utf-8"))
-    cfg["dsh_command"] = [PY, os.path.join(mk, "fake_dsh.py"), "--repo", root, "--mode", "mixed"]
+    cfg["dsh_command"] = [PY, os.path.join(mk, "fake_dsh.py"), "--mode", "mixed"]
     cfg["upstream"] = f"http://127.0.0.1:{API_PORT}"
     cfg["dsh_version_pin"] = ""
-    cfg["dsh_home"] = os.path.join(root, "home")
-    cfg["work_root"] = os.path.join(root, "w")
-    cfg["state_root"] = os.path.join(root, "st")
+    cfg["dsh_home"] = os.path.join(side, "home")
+    cfg["work_root"] = os.path.join(side, "w")
+    cfg["state_root"] = os.path.join(side, "st")
     cfg["smoke_tasks"] = [t for t in tids if "mmlu" in t][:1] + [t for t in tids if "needle" in t][:1]
     cfg["stages"]["stage1"]["rep_to"] = 2
     cfg["stages"]["stage2"]["rep_from"] = 2
@@ -148,16 +154,45 @@ def main():
     a = ap.parse_args()
     root, owned_root = prepare_root(a.root)
     tids = pick_tasks(PKG, a.tasks)
-    build(PKG, root, tids)
-    print(f"演练根目录 {root}\n题目 {len(tids)} 道：" + ", ".join(tids))
+    side = tempfile.mkdtemp(prefix="rhenv_")  # 包外运行目录，演练结束一并删除（--keep 时保留）
+    cfg0 = build(PKG, root, tids, side)
+    print(f"演练根目录 {root}（运行目录 {side}）\n题目 {len(tids)} 道：" + ", ".join(tids))
 
     os.environ["DSHB_MIN_PAIRS"] = "3"  # 演练只有十道题，放宽 interim 的配对题数门槛
-    api = subprocess.Popen([PY, os.path.join(root, "mk", "fake_api.py"), "--port", str(API_PORT)],
+    api = subprocess.Popen([PY, os.path.join(side, "mk", "fake_api.py"), "--port", str(API_PORT)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.6)
     results = []
     try:
-        run(root, "doctor")
+        p = run(root, "doctor")
+        _doc = p.stdout or ""
+        # 运行路径都在包外：doctor 不该有任何 ✘（唯一预期的提示是 GPQA 未下载，那是 !）
+        results.append(check("doctor: 运行路径在包外，体检无 ✘、返回码 0",
+                             p.returncode == 0 and "✘" not in _doc and "体检通过" in _doc,
+                             f"rc={p.returncode} ✘×{_doc.count('✘')}"))
+        # 保真放行表按 DSH 版本选节、对不上就 fail-closed（审计 R-20）。模拟 dsh 报 0.2.1-rc.5：
+        # 真实放行表里没有这个版本的节 → 必须拒绝判定；只有在演练自己的副本里注入 mock 专用节才放行。
+        # 仓库里的 bench/fidelity_allow.yml 不为 mock 开口子。
+        sys.path.insert(0, os.path.join(root, "bench"))
+        import preset_fidelity as _pf
+        _mock_ver = subprocess.run(cfg0["dsh_command"] + ["--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+        try:
+            _pf.load_policy(os.path.join(root, "bench", "fidelity_allow.yml"), _mock_ver)
+            _closed = False
+        except _pf.PolicyError:
+            _closed = True
+        results.append(check(f"setup: 真实放行表对未登记的 DSH 版本 fail-closed（{_mock_ver}）", _closed))
+        _mock_allow = os.path.join(side, "fidelity_allow.mock.yml")
+        _doc_allow = __import__("yaml").safe_load(open(os.path.join(root, "bench", "fidelity_allow.yml"), encoding="utf-8"))
+        _doc_allow["sections"].append({"id": "mock-dsh", "versions": [_pf.version_of(_mock_ver)], "web_only": ["time-context"],
+                                       "allow": {}, "absent_allow": {}})
+        with open(_mock_allow, "w", encoding="utf-8") as f:
+            __import__("yaml").safe_dump(_doc_allow, f, allow_unicode=True)
+        try:
+            _sel = _pf.load_policy(_mock_allow, _mock_ver)["id"]
+        except _pf.PolicyError as ex:
+            _sel = f"PolicyError: {ex}"
+        results.append(check("setup: 注入 mock 专用节后按版本选中该节（只在演练副本里）", _sel == "mock-dsh", str(_sel)))
         p = run(root, "setup")
         info = json.load(open(os.path.join(root, "runs", "_setup", "setup.json"), encoding="utf-8"))
         cfg = json.load(open(os.path.join(root, "config.json"), encoding="utf-8"))
@@ -179,8 +214,6 @@ def main():
         results.append(check("setup: 每个臂都生成了合成配置 dump", all(dumps.values()), ",".join(sorted(k for k, v in dumps.items() if not v)) or "全部有"))
         # 保真门禁的语义单测（P0-1 回归）：预设要求的行在合成配置里缺失必须判 mismatch，
         # 只有 WEB_ONLY 里的行才允许算「headless 口径缺失」。
-        sys.path.insert(0, os.path.join(root, "bench"))
-        import preset_fidelity as _pf
         _pro = {"tool-workflow": {"id": "tool-workflow", "disabled": True}, "time-context": {"id": "time-context"}}
         _bk = _pf.compare(_pro, "tool-presentation" + chr(10) + "  ptc: true" + chr(10), {})
         _mis = [x[0] for x in _bk["mismatch"]]
@@ -249,13 +282,13 @@ def main():
         results.append(check("stage1: 每个臂都有结果", len(arms) == len(arm_names), ",".join(arms)))
         results.append(check("stage1: 每次运行都有 graded 字段且 ok 的确实判过分", all("graded" in r for r in res)))
         results.append(check("stage1: 至少一次判对", any(r["pass"] for r in res)))
-        # v1.9：按预跑+正式合并算。只看正式题会偶发失败：calibrate 已剔除全错题，模拟器对“中等题”按 50% 随机，
+        # 按预跑+正式合并算。只看正式题会偶发失败：calibrate 已剔除全错题，模拟器对“中等题”按 50% 随机，
         # 留下的题少时有可能碰巧全对（演练 1/3 次遇到过），这不是流程问题
         both = res + pre
         pooled = sum(r["pass"] for r in both) / max(len(both), 1)
         results.append(check("pre+stage1: 正确率不是退化的 0 或 1（判分器既会给对也会给错）",
                              0 < pooled < 1, "合并正确率 %.2f（%d 次运行）" % (pooled, len(both))))
-        # v1.9 测试与评分隔离
+        # 测试与评分隔离
         att = [r for f in glob.glob(os.path.join(root, "runs", "attempts_*.jsonl")) for r in jl(f)]
         results.append(check("隔离: 作答记录里没有分数（作答阶段没判分）", att and all(r.get("pass") is None for r in att), f"{len(att)} 条作答"))
         results.append(check("隔离: 每条结果都对得上一条作答记录", {r["rid"] for r in res} <= {r["rid"] for r in att}))
@@ -287,12 +320,12 @@ def main():
         results.append(check("report: 费用比接近 1（模拟接口对四臂一视同仁）",
                              any(abs(float(x) - 1) < 0.05 for x in __import__("re").findall(r"\| ([0-9.]+) \[[0-9.]+, [0-9.]+\] \|", rep))))
 
-        # v1.9：重新评分（不重跑模型）结果应完全一致
+        # 重新评分（不重跑模型）结果应完全一致
         before = {r["rid"]: r["pass"] for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)}
         run(root, "grade", ["--runs", "runs", "--regrade"])
         after = {r["rid"]: r["pass"] for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)}
         results.append(check("重评: 不重跑模型，结果逐条一致", before == after and len(after) > 0, f"{len(after)} 条"))
-        # v1.9：manual 模式——只作答不评分，之后单独 grade
+        # manual 模式——只作答不评分，之后单独 grade
         cfgp = os.path.join(root, "config.json"); cj = json.load(open(cfgp, encoding="utf-8"))
         cj["grading"] = "manual"; json.dump(cj, open(cfgp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         tid0 = sorted(before and {r["task_id"] for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)})[0]
@@ -325,7 +358,11 @@ def main():
     print("\n======= 演练结论 =======")
     print(f"通过 {sum(results)}/{len(results)} 项")
     if a.keep:
-        print(f"（--keep：演练目录保留在 {root}）")
+        print(f"（--keep：演练目录保留在 {root}，运行目录 {side}）")
+    else:
+        shutil.rmtree(side, ignore_errors=True)
+    if a.keep:
+        pass
     elif owned_root:
         shutil.rmtree(root, ignore_errors=True)
     else:

@@ -4,10 +4,11 @@
 为什么单独写一个：
   1. 通用 zip 工具常丢掉空目录或漏置非 ASCII 文件名的 UTF-8 标志位（0x800），导致跨平台解压后乱码或运行崩；
   2. 在 Windows 上打包时，普通 zip 不会给 run.sh 写 Unix 可执行位（0755），macOS/Linux 解压后 `./run.sh` 会报 Permission denied；
-  3. 自动剔除本机配置、运行产物与受限第三方题（know-ceval-* / know-gpqa-*），并调用 check_package.py 复验。
+  3. 自动剔除本机配置、运行产物与受限第三方题（know-ceval-* / know-gpqa-*），并调用 check_package.py 复验
+     （含版本一致性与 LICENSES/ 第三方许可证全文是否随包）。
 
 用法（在包根目录下）：
-  python tools/pack_package.py --out dist/dsh-bench-v1.2.0.zip --sha256
+  python tools/pack_package.py --out dist/dsh-bench-v<VERSION>.zip --sha256   # 不给 --out 时按 VERSION 命名
   默认读取 HEAD，可通过 --ref 选择标签或提交；无 Git 时使用 --release-manifest。
 """
 import argparse

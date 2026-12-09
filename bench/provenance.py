@@ -42,6 +42,12 @@ def experiment(cfg, dsh_version, launcher_id):
         "stagger_arms": bool(cfg.get("stagger_arms", True)),
         "patches": patch_digests(cfg.get("common_patches") or []),
     }
+    # 审计 R-19：reasoning effort 是实验条件。只在固定了档位时才进 common，
+    # 这样没设这个键的老配置实验 id 不变（续跑不受影响）；没设时记录里明确写 provider 默认档。
+    effort, efforts = isolation.reasoning_spec(cfg)
+    if effort:
+        common["reasoning_effort"] = effort
+        common["reasoning_efforts"] = efforts
     arms = {}
     for name, arm in cfg.get("arms", {}).items():
         profile = arm.get("profile")
@@ -66,6 +72,9 @@ def experiment(cfg, dsh_version, launcher_id):
         "model": common["model"],
         "model_version_expected": common["model_version_expected"],
         "dsh_version": dsh_version,
+        "reasoning_effort": effort,
+        "reasoning_effort_mode": "pinned" if effort else "provider-default",
+        "reasoning_effort_label": effort or "provider 默认档",
     }
 
 

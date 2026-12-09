@@ -1,6 +1,6 @@
 {
  "name": "full",
- "description": "完整主测套（114 题 = v1-core 104 + plugin-stress 10），适合发版前全量非劣效检验。",
+ "description": "完整主测套（113 题 = v1-core 103 + plugin-stress 10），适合发版前全量非劣效检验。",
  "task_ids": [
   "code-lcb-3708",
   "code-lcb-3733",
@@ -42,7 +42,6 @@
   "code-poly-python-variable-length-quantity",
   "know-mmlupro-10359",
   "know-mmlupro-11576",
-  "know-mmlupro-1706",
   "know-mmlupro-4128",
   "know-mmlupro-4936",
   "know-mmlupro-7630",
