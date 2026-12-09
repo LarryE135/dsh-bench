@@ -513,7 +513,9 @@ class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
             v5_cmd = [sys.executable, "-c",
                       'import json; print(json.dumps({"task_id":"O99","Q":92.5,"valid":True,"issues":[]}))']
             g_v5 = grade.grade(tdir, wdir, grader_cmd=v5_cmd)
-            self.assertTrue(g_v5["pass"])
+            # 审计 G-08：清单没写 pass_q_min 时阈值按 100，Q=92.5 不再判通过（以前默认 0）
+            self.assertFalse(g_v5["pass"])
+            self.assertEqual(g_v5["detail"]["pass_q_min"], 100)
             self.assertAlmostEqual(g_v5["frac"], 0.925, places=4)
 
             v55_cmd = [sys.executable, "-c",
@@ -1543,7 +1545,10 @@ class TestExternalAuditRound2Fixes(unittest.TestCase):
                 r = grade_runs.grade_one(att, suite_dir, runs_dir, use_docker=True)
 
             self.assertEqual(len(docker_calls), 1)
-            self.assertTrue(r["pass"])
+            # 审计 G-09：结构兜底不判数值真值，结构通过记在 structural_pass，本条记为未评分、不进正确率
+            self.assertTrue(r["structural_pass"])
+            self.assertIs(r["graded"], False)
+            self.assertFalse(r["pass"])
             self.assertTrue(r["graded_on"].endswith("+docker"))
             self.assertEqual(r["detail"].get("mode"), "structural_only")
 

@@ -63,7 +63,8 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None):
         prompt = open(pf, encoding="utf-8").read().strip() if pf else ""
         tid = str(mf.get("task_id") or os.path.basename(tdir))
         ver = str(mf.get("version") or "")
-        threshold = mf.get("pass_q_min", 0)
+        # 审计 G-08：清单没写 pass_q_min 时按 100（满分才算通过）。以前默认 0，valid=true 且 Q=0 也判通过。
+        threshold = mf.get("pass_q_min", 100)
         if isinstance(threshold, bool) or not 0 <= float(threshold) <= 100:
             raise ValueError(f"{tid}: pass_q_min must be between 0 and 100")
         effective_cmd = mf.get("grader_cmd") or grader_cmd or os.environ.get("DSHB_EXTERNAL_GRADER")
