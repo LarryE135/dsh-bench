@@ -16,7 +16,7 @@
 | 编号 | 问题 | 修法 |
 |---|---|---|
 | P0-1 | `config.example.json:8-12` 把 `dsh_command` 钉死成作者本机 Windows 桌面路径 → 任何别的机器 `doctor` 第一条就失败 | 改 `null`，桌面端写法挪进 `_dsh_command说明` |
-| P0-2 | `bench/integrity.py:3` `os.chdir(r"D:/EVAL/p191")`，且它根本不是文档说的「题目/清单/答案三者一致」 | 重写成 `--runs` 调试工具（默认 dry-run），`docs/技术.md` 同步 |
+| P0-2 | `bench/integrity.py:3` `os.chdir(r"D:/EVAL/p191")`，且它根本不是文档说的「题目/清单/答案三者一致」 | 重写成 `--runs` 调试工具（默认 dry-run），`docs/technical.md` 同步 |
 | P0-3 | 熔断器并发许可在供应商重试时泄漏（`run_bench.py:283` `while True: gate_wait()`，只在任务级 `finally` 还一次）→ 503 风暴后所有槽永久卡死 | 重试前 `gate_done()` |
 | P0-4 | `preset_fidelity` 的门禁是空的：行缺失一律归「absent-in-headless」，空 dump 也 rc=0 → 工具面等价性没有证据 | 行缺失（不在 `WEB_ONLY`）判 mismatch；dump <5 行直接拒绝判定 |
 | P0-5 | 判分器异常被记成 `pass=False`，而 `selftest` 的 empty 模式期望就是 False → 缺 openpyxl 时 20 道表格题静默清零也发现不了 | `selftest` 见到 `grader_error` 直接判失败并打印 |
@@ -91,7 +91,7 @@ xlsx 可读性                     40 → 20 个工作簿全部可读（改元�
 | P2-11 | `office-self-organize` 的 33 个「照片/扫描件」实为 11 字节文本（`id=fzclun0`） | 待修：写合法最小实体，或题面直说占位 |
 | P2-12 | needle 题的诱饵值是「真值 − 1000」固定偏移（6/6 成立），可绕过扫仓库 | 待修：诱饵改随机偏移 |
 | P2-13 | 24 道知识题的 `workspace/` 是空目录，zip/git 都不保留空目录（v1.5 已因此丢过 24 题） | 待修：各放一个中性占位文件 |
-| P3-5 | `docs/设计.md` 说 ssb 判「值与格式」，判分器只比值 | 待修：文档去掉「与格式」 |
+| P3-5 | `docs/design.md` 说 ssb 判「值与格式」，判分器只比值 | 待修：文档去掉「与格式」 |
 
 补充结论：**数据层比外围干净**——168 题答案全覆盖、18 道 needle 金标准独立复现一致全对、workspace 与 `workspace_files.json` 逐文件 sha256 全对、把输入当输出提交 20/20 判错（没有白送分的题）。
 真正会作废整场的三条是：隔壁目录抄答案（已修）、长任务簇不独立导致区间偏窄、办公维度题干与交付意图错位。

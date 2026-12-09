@@ -47,11 +47,24 @@ KNOWN_FILE_EXTS = {
     "rb", "php", "xlsx", "xls", "docx", "pptx", "pdf", "out", "err", "diff", "patch", "lock",
 }
 
-READ_LIKE_TOOLS = {
-    "read", "read_file", "view", "view_file", "grep", "ripgrep", "rg", "search",
-    "bash", "fl_bash", "pwsh", "powershell", "shell", "exec", "run_code",
-    "ops_read", "ops_grep", "ops_bash", "ops_shell",
+# 审计 S-03：只有「读取型」调用才算裁切后返工。
+# 读取类工具：调用本身就是读；shell 类工具：只有命令（按 && ; | 拆段）首词是读取命令时才算；
+# run_code：代码里出现读文件的写法才算。运行 / 测试同一个文件（python x.py、pytest）不是返工。
+READ_TOOLS = {
+    "read", "read_file", "view", "view_file", "grep", "ripgrep", "rg", "search", "cat",
+    "ops_read", "ops_grep",
 }
+SHELL_TOOLS = {"bash", "fl_bash", "pwsh", "powershell", "shell", "exec", "ops_bash", "ops_shell", "sh", "cmd"}
+CODE_TOOLS = {"run_code", "python", "ops_run_code"}
+READ_COMMANDS = {
+    "cat", "head", "tail", "less", "more", "grep", "rg", "egrep", "fgrep", "awk", "nl", "type",
+    "get-content", "gc", "select-string", "sls", "findstr", "bat", "xxd", "od",
+}
+SHELL_SEG_RX = re.compile(r"&&|\|\||[;|\n]")
+CODE_READ_RX = re.compile(r"\bopen\s*\(|read_text\s*\(|read_bytes\s*\(|readFileSync|readFile\s*\(|\bread_csv\s*\(|"
+                          r"load_workbook\s*\(|json\.load\s*\(|\bcat\b|Get-Content", re.I)
+# 兼容旧名（外部脚本可能引用）
+READ_LIKE_TOOLS = READ_TOOLS | SHELL_TOOLS | CODE_TOOLS
 
 
 def _parse_ts(val):
@@ -120,9 +133,6 @@ def _extract_targets(args):
             n = _norm_target(m.group(1), require_known_ext=True)
             if n:
                 out.add(n)
-                base = os.path.basename(n)
-                if base and "." in base:
-                    out.add(base)
         for m in SPILL_PATH_RX.finditer(args):
             n = _norm_target(m.group(0))
             if n:
@@ -136,9 +146,8 @@ def _extract_targets(args):
                 n = _norm_target(v)
                 if n:
                     out.add(n)
-                    base = os.path.basename(n)
-                    if base:
-                        out.add(base)
+                    if SPILL_PATH_RX.search(n):
+                        out.add(os.path.basename(n))
         for k in ("command", "cmd", "code", "script", "query", "pattern", "args"):
             v = args.get(k)
             if isinstance(v, str):
@@ -150,6 +159,72 @@ def _extract_targets(args):
         for item in args:
             out |= _extract_targets(item)
     return out
+
+
+def _is_spill(t):
+    return bool(SPILL_PATH_RX.search(t))
+
+
+def _same_target(a, b):
+    """普通文件要求规范路径相同（允许一边是另一边以 / 分隔的后缀，兼容绝对路径与相对路径）；
+    只有落盘 spill 文件才按基名匹配。a/config.json 与 b/config.json 不是同一个文件。"""
+    if a == b:
+        return True
+    if _is_spill(a) or _is_spill(b):
+        return os.path.basename(a) == os.path.basename(b)
+    return a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def _shell_read_targets(command):
+    """shell 命令里，只取首词是读取命令的那几段的路径目标。"""
+    out = set()
+    for seg in SHELL_SEG_RX.split(command or ""):
+        words = seg.strip().split()
+        while words and (words[0] in ("sudo", "env", "command", "time")
+                         or ("=" in words[0] and not words[0].startswith(("-", "/")))):
+            words = words[1:]
+        if not words:
+            continue
+        head = os.path.basename(words[0].strip("'\"")).lower()
+        if head.endswith(".exe"):
+            head = head[:-4]
+        if head == "sed" and any(w == "-n" or w.startswith("-n") for w in words[1:3]):
+            head = "cat"
+        if head in READ_COMMANDS:
+            out |= _extract_targets(seg)
+        else:
+            # 不是读取命令，但直接读落盘 spill 文件的仍算返工（例如 python 打开 spill 路径）
+            out |= {t for t in _extract_targets(seg) if _is_spill(t)}
+    return out
+
+
+def read_targets(tool_name, args):
+    """返回这次调用「读取」了哪些目标（用于判定裁切后返工）；不是读取型调用返回空集。"""
+    low = str(tool_name or "").lower()
+    targets = _extract_targets(args)
+    if low in READ_TOOLS or (low not in SHELL_TOOLS and low not in CODE_TOOLS
+                             and any(k in low for k in ("read", "grep", "view", "cat"))):
+        return targets
+    spill = {t for t in targets if _is_spill(t)}
+    if low in SHELL_TOOLS or any(k in low for k in ("bash", "shell", "pwsh")):
+        cmds = []
+        if isinstance(args, str):
+            cmds = [args]
+        elif isinstance(args, dict):
+            for k in ("command", "cmd", "script", "args"):
+                v = args.get(k)
+                if isinstance(v, str):
+                    cmds.append(v)
+                elif isinstance(v, list):
+                    cmds.append(" ".join(str(x) for x in v))
+        out = set(spill)
+        for c in cmds:
+            out |= _shell_read_targets(c)
+        return out
+    if low in CODE_TOOLS or "code" in low:
+        code = args if isinstance(args, str) else (args.get("code") or args.get("script") or "") if isinstance(args, dict) else ""
+        return targets if (isinstance(code, str) and CODE_READ_RX.search(code)) else spill
+    return spill
 
 
 def _flatten_text(val, limit=65536):
@@ -270,8 +345,10 @@ def _is_error(e, d):
     return False
 
 
-def _detect_prune_marker(text):
-    """检测工具结果中的裁切 marker，返回 (pruned_chars, spill_paths_set) 或 None。"""
+def _detect_prune_marker(text, allow_fallback=False):
+    """检测裁切 marker，返回 (pruned_chars, spill_paths_set) 或 None。
+    工具结果正文只认带方括号的标准 marker；宽松的兜底正则只用于 compaction 事件的 replacement 正文，
+    否则 `cat log.txt` 里恰好有「pruned 1200 chars」也会被当成一次裁切（审计 S-14）。"""
     if not text:
         return None
     m = PRUNE_MARKER_RX.search(text)
@@ -284,7 +361,7 @@ def _detect_prune_marker(text):
                 spills.add(n)
                 spills.add(os.path.basename(n))
         return chars, spills
-    m2 = PRUNE_FALLBACK_RX.search(text)
+    m2 = PRUNE_FALLBACK_RX.search(text) if allow_fallback else None
     if m2:
         return int(m2.group(1).replace(",", "")), set()
     return None
@@ -329,16 +406,13 @@ def analyze_events(events):
     def ensure_tool(name):
         return tool_stats.setdefault(name, {"calls": 0, "dur_ms": 0.0, "errors": 0, "pruned": 0})
 
-    def register_rework(cur_idx, tool_name, targets):
+    def register_rework(cur_idx, targets):
         if not targets:
-            return
-        low = tool_name.lower()
-        if low not in READ_LIKE_TOOLS and not any(k in low for k in ("read", "grep", "bash", "shell", "code", "view", "cat")):
             return
         for pe in pruned_events:
             if pe["reworked"]:
                 continue
-            if 0 < cur_idx - pe["idx"] <= 4 and (targets & pe["targets"]):
+            if 0 < cur_idx - pe["idx"] <= 4 and any(_same_target(x, y) for x in targets for y in pe["targets"]):
                 pe["reworked"] = True
                 s["reread_after_prune"] += 1
 
@@ -396,7 +470,7 @@ def analyze_events(events):
                         p_targets |= info["targets"]
                 # 同时扫事件自带的替换正文里的落盘路径
                 rep_txt = _flatten_text(d.get("replacement") or d.get("content") or e.get("content"))
-                mk = _detect_prune_marker(rep_txt)
+                mk = _detect_prune_marker(rep_txt, allow_fallback=True)
                 if mk:
                     s["pruned_chars"] += mk[0]
                     p_targets |= mk[1]
@@ -456,7 +530,7 @@ def analyze_events(events):
                 )
             )
             targets = _extract_targets(args)
-            register_rework(call_idx, name, targets)
+            register_rework(call_idx, read_targets(name, args))
 
             st = ensure_tool(name)
             st["calls"] += 1
@@ -590,11 +664,10 @@ def summarize_run(ev_path, session_dir=None):
         return ev_s
 
     session_errors = {}
-    def _all_sess():
-        for fp in sfiles:
-            yield from iter_jsonl(fp, read_errors=session_errors)
-
-    sess_s = analyze_events(_all_sess())
+    # 审计 S-13：逐个会话文件单独解析再相加。拼成一条流时，主会话与子 agent 会话的 seq 会互相冲突，
+    # 第二个文件里同 seq 的 prune 被当成「已计过」，裁切次数少算而 token 照加。
+    per_file = [analyze_events(iter_jsonl(fp, read_errors=session_errors)) for fp in sfiles]
+    sess_s = merge_summaries(per_file)
     ev_s["event_read_errors"].update({
         "session/" + os.path.relpath(p, session_dir).replace(os.sep, "/"): reason
         for p, reason in session_errors.items()
@@ -607,12 +680,41 @@ def summarize_run(ev_path, session_dir=None):
         for k in ("ev_input", "ev_cache_read", "ev_output", "ev_total"):
             out[k] = sess_s[k]
 
-    # 若 session 里观测到更丰富的工具/裁切/压缩/重试事件，采用 session 口径，避免两边重复相加
-    if sess_s["tool_calls_ev"] > 0 or sess_s["pruned_count"] > 0 or sess_s["compaction_events"] > 0 or sess_s["llm_retries"] > 0:
-        for k in ("tool_stats", "tool_calls_ev", "tool_dur_ms_total", "tool_errors",
-                  "pruned_count", "pruned_chars", "pruned_tokens", "reread_after_prune",
-                  "compaction_events", "compaction_dur_s", "llm_retries"):
-            out[k] = sess_s[k]
+    # 按字段组分别决定口径：session 里有哪一组事件，就只用 session 的那一组覆盖，避免两边重复相加；
+    # session 只有 prune 时，events.jsonl 里的工具统计照常保留（审计 S-13）。
+    for present, keys in ((sess_s["tool_calls_ev"] > 0, TOOL_KEYS), (sess_s["pruned_count"] > 0, PRUNE_KEYS),
+                          (sess_s["compaction_events"] > 0, COMPACTION_KEYS), (sess_s["llm_retries"] > 0, RETRY_KEYS)):
+        if present:
+            for k in keys:
+                out[k] = sess_s[k]
+    return out
+
+
+TOOL_KEYS = ("tool_stats", "tool_calls_ev", "tool_dur_ms_total", "tool_errors")
+PRUNE_KEYS = ("pruned_count", "pruned_chars", "pruned_tokens", "reread_after_prune")
+COMPACTION_KEYS = ("compaction_events", "compaction_dur_s")
+RETRY_KEYS = ("llm_retries",)
+
+
+def merge_summaries(parts):
+    """把多份 analyze_events 结果按字段相加（tool_stats 按工具合并）。"""
+    out = analyze_events(())
+    tools = {}
+    for part in parts:
+        out["final"] = out["final"] or part["final"]
+        for k, v in part.items():
+            if k in ("final", "tool_stats") or isinstance(v, bool) or not isinstance(v, (int, float)):
+                continue
+            out[k] = out.get(k, 0) + v
+        for name, st in part["tool_stats"].items():
+            cur = tools.setdefault(name, {"calls": 0, "dur_ms": 0.0, "errors": 0, "pruned": 0})
+            for k in cur:
+                cur[k] += st.get(k, 0)
+    out["tool_dur_ms_total"] = round(out["tool_dur_ms_total"], 2)
+    out["compaction_dur_s"] = round(out["compaction_dur_s"], 3)
+    out["tool_stats"] = {k: {"calls": int(v["calls"]), "dur_ms": round(float(v["dur_ms"]), 2),
+                             "errors": int(v["errors"]), "pruned": int(v["pruned"])}
+                         for k, v in sorted(tools.items(), key=lambda kv: (-kv[1]["dur_ms"], -kv[1]["calls"], kv[0]))}
     return out
 
 

@@ -1,0 +1,12 @@
+# docs 目录
+
+文件名统一用 ASCII（避免 GBK 控制台与 `git ls-files` 显示乱码），中文写在各文件的标题里。
+
+| 文件 | 内容 | 旧文件名（1.3.1 之前） |
+|---|---|---|
+| [design.md](design.md) | 设计说明：题目构成、判分规则、配对与统计、公平性、许可 | `docs/设计.md` |
+| [technical.md](technical.md) | 技术说明：每一步做什么、为什么 | `docs/技术.md` |
+| [calibration-workflow.md](calibration-workflow.md) | 流程与校准：开跑前必须钉死的条件 | `docs/流程-校准.md` |
+| [audit-v1.0.0.md](audit-v1.0.0.md) | v1.0.0 审计报告（历史记录，题量等数字是当时的版本） | `docs/审计-v1.0.0.md` |
+
+CHANGELOG 和部分源码注释里还可能出现旧文件名，按上表对应即可。

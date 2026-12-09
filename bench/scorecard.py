@@ -1,23 +1,35 @@
 #!/usr/bin/env python3
-"""多维能力评分卡：把各臂的逐题结果算成 8 个能力轴的分数，画成雷达图 + “相对标准”的分差图，并输出表格。
+"""多维能力评分卡：把各臂的逐题结果算成 10 个能力轴的分数，画成雷达图 + “相对标准”的分差图，并输出表格。
 
 用法：
     python scorecard.py --runs runs --base std --out scorecard            # 生成 scorecard.png / .md / .json
-    python scorecard.py --runs runs --weighting difficulty --pre runs_pre # 难度加权版（需要预跑结果）
+    python scorecard.py --runs runs --weighting difficulty --pre runs_pre # 难度加权版（必须给预跑结果）
+    python scorecard.py --runs runs --adjust holm                         # 各轴 Δ 做 Holm 多重比较校正
     python scorecard.py --demo --out demo                                  # 用模拟数据看图长什么样
 依赖：matplotlib（画图）；其余只用标准库。中文字体自动找 微软雅黑/黑体/苹方/Noto CJK，也可 --font 指定字体文件。
 
-算法（通俗版见 docs/设计.md 与 docs/流程-校准.md）：
+定位：报告的唯一主终点是 analyze.py 的配对 Δ正确率（题级 + 簇级）。评分卡的综合分与各轴都是描述性的。
+
+算法（通俗版见 docs/design.md 与 docs/calibration-workflow.md）：
   1. 题目得分 s(i,臂) = 该题 r 次重复里答对的比例（0~1）。
   2. 轴分 A(k,臂) = 轴 k 内各题得分的加权平均 ×100。权重默认都为 1；
-     难度加权时 w_i = 0.5 + (1 − p_i)，p_i 是标准臂预跑时该题答对率——简单题权重 0.5（仍计分，作防退化底座），最难题 1.5。
-  3. 轴分区间：在轴内对“题”做 bootstrap（2000 次），取 2.5%/97.5% 分位。
-  4. 维度分 = 该维度下各轴分的等权平均；综合分 = 4 个维度分的等权平均（各 25%，不按题数加权，避免题多的维度说了算）。
-  5. 相对标准：Δ轴分 = A(k,臂) − A(k,标准)，用“配对” bootstrap（同一批题同时重抽），画出 95% 区间和 −5 分非劣效线。
+     难度加权时 w_i = 0.5 + (1 − p_i)，p_i 是标准臂预跑时该题答对率（与报告同一口径过滤，且题目指纹要对得上）——
+     简单题权重 0.5（仍计分，作防退化底座），最难题 1.5。
+  3. 轴分区间：在轴内对“题”做 bootstrap（2000 次），取 --conf 水平的分位。
+  4. 维度分 = 该维度下各轴分的等权平均；综合分 = 4 个内置维度分的等权平均（各 25%，不按题数加权）。
+     --suite-dir 挂载的外部套件单列一行，不并入综合分（只有外部套件、没有内置维度时，综合分就是外部套件分）。
+  5. 相对标准：Δ轴分 = A(k,臂) − A(k,标准)，用“配对” bootstrap（同一批题同时重抽）给题级区间，另给按独立题簇重抽的簇级区间；
+     --adjust holm/bonferroni 时给出校正后的 p 值（H0：Δ=0），区间放宽到 Bonferroni 水平；默认不校正并在报告中标明。
+     非劣效参考线取 --margin（默认读 config 的 margin）。
   6. 性价比指数 = (综合分_臂 / 综合分_标准) ÷ (平均每题费用_臂 / 平均每题费用_标准)；>1 表示同样的钱买到更多正确率。
 """
 import argparse, json, os, random, sys
 from collections import defaultdict
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import suites  # noqa: E402
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -38,6 +50,7 @@ AXES = [  # (轴名, 所属维度, 判定函数：根据 task_id 前缀)
     ("长链路执行", "长任务注意力", "long-chain-"),
 ]
 DIMS = ["编程", "日常办公", "知识", "长任务注意力"]
+EXTERNAL = "外部套件"
 SEED = 20261103
 
 
@@ -60,27 +73,57 @@ def item_scores(recs, versioned=False):
     return {t: sum(v) / len(v) for t, v in d.items()}
 
 
+def _w(w, i):
+    # 版本化评分时权重按 (task_id, task_sha) 取，预跑的指纹对不上就按 1（审计 S-16）
+    return w[i] if i in w else w.get(_key_tid(i), 1.0) if not isinstance(i, tuple) else 1.0
+
+
 def wmean(items, s, w):
-    den = sum(w.get(_key_tid(i), 1.0) for i in items)
-    return 100 * sum(s[i] * w.get(_key_tid(i), 1.0) for i in items) / den if den else float("nan")
+    den = sum(_w(w, i) for i in items)
+    return 100 * sum(s[i] * _w(w, i) for i in items) / den if den else float("nan")
 
 
-def compute(scores, weights, base, n_boot=2000):
-    """scores: arm -> {task_or_(task,sha): s}；返回轴分/区间/Δ/维度分/综合分。"""
+def _quantiles(v, conf):
+    v = sorted(v)
+    lo = (1 - conf) / 2
+    return v[int(lo * len(v))], v[int((1 - lo) * len(v)) - 1]
+
+
+def adjust_pvalues(pvals, method):
+    """多重比较校正（下游 #11 / 审计 S-05）。pvals: {轴: p}；method: none / holm / bonferroni。"""
+    m = len(pvals)
+    if method == "none" or m == 0:
+        return dict(pvals)
+    if method == "bonferroni":
+        return {k: min(1.0, p * m) for k, p in pvals.items()}
+    out, run = {}, 0.0
+    for i, (k, p) in enumerate(sorted(pvals.items(), key=lambda kv: (kv[1], kv[0]))):
+        run = max(run, min(1.0, (m - i) * p))
+        out[k] = run
+    return out
+
+
+def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin=5.0):
+    """scores: arm -> {task_or_(task,sha): s}；返回轴分/区间/Δ/维度分/综合分。
+    综合分只由 4 个内置维度等权平均；外部套件单列在 external，不并入综合分（审计 S-16）。
+    Δ 区间默认 conf 水平、不校正；adjust=holm/bonferroni 时区间放宽到 Bonferroni 水平 1−(1−conf)/轴数，
+    并给出校正后的 p 值（H0：Δ=0，配对 bootstrap 双侧）。"""
     rng = random.Random(SEED)
+    empty = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {}, "external": {}}
     if not scores:
         print("  评分卡跳过：还没有任何判分结果")
-        return {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {}}
-    common = set.intersection(*(set(v) for v in scores.values())) if len(scores) > 0 else set()  # v1.7.2：空输入不再 TypeError
+        return empty
+    common = set.intersection(*(set(v) for v in scores.values())) if len(scores) > 0 else set()  # 空输入不再 TypeError
     if not common:
         print("  评分卡跳过：没有任何一道同版本题（task_id + task_sha 一致）是各臂都跑过的")
-        return {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {}}
+        return empty
     by_axis = defaultdict(list)
     sort_key = lambda x: (_key_tid(x), (x[1] or "") if isinstance(x, tuple) else "")
     for t in sorted(common, key=sort_key):
-        axis = axis_of(_key_tid(t)) or "外部套件"
+        axis = axis_of(_key_tid(t)) or EXTERNAL
         by_axis[axis].append(t)
-    out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()}}
+    out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()},
+           "external": {}, "delta_info": {}}
     boots = {arm: defaultdict(list) for arm in scores}
     for a, items in by_axis.items():
         for arm in scores:
@@ -89,22 +132,57 @@ def compute(scores, weights, base, n_boot=2000):
             samp = [items[rng.randrange(len(items))] for _ in items]
             for arm in scores:
                 boots[arm][a].append(wmean(samp, scores[arm], weights))
-    q = lambda v: (sorted(v)[int(.025 * len(v))], sorted(v)[int(.975 * len(v)) - 1])
-    out["ci"] = {arm: {a: q(v) for a, v in boots[arm].items()} for arm in scores}
+    out["ci"] = {arm: {a: _quantiles(v, conf) for a, v in boots[arm].items()} for arm in scores}
+    m_axes = len(by_axis)
+    delta_conf = conf if adjust == "none" else 1 - (1 - conf) / max(m_axes, 1)
+    out["adjust"] = {"method": adjust, "n_axes": m_axes, "conf": conf, "delta_conf": delta_conf, "margin": margin}
     for arm in scores:
         dims = {}
         for dname in DIMS:
             vals = [out["axes"][arm][a] for a, dd, _ in AXES if dd == dname and a in out["axes"][arm]]
             if vals:
                 dims[dname] = sum(vals) / len(vals)
-        if "外部套件" in by_axis:
-            dims["外部套件"] = out["axes"][arm]["外部套件"]
         out["dims"][arm] = dims
-        out["overall"][arm] = sum(dims.values()) / len(dims) if dims else float("nan")
+        if EXTERNAL in by_axis:
+            out["external"][arm] = out["axes"][arm][EXTERNAL]
+        # 内置维度与外部套件同时存在时，综合分只看内置 4 维度，外部套件单列；只有外部套件时综合分就是它本身
+        if dims:
+            out["overall"][arm] = sum(dims.values()) / len(dims)
+        else:
+            out["overall"][arm] = out["external"].get(arm, float("nan"))
+        out["overall_basis"] = "builtin_dims" if dims else ("external" if arm in out["external"] else "none")
         if base in scores and arm != base:
-            out["delta"][arm] = {a: (out["axes"][arm][a] - out["axes"][base][a],
-                                     q([x - y for x, y in zip(boots[arm][a], boots[base][a])])) for a in by_axis}
+            diffs = {a: [x - y for x, y in zip(boots[arm][a], boots[base][a])] for a in by_axis}
+            pvals = {}
+            for a, dv in diffs.items():
+                n = max(len(dv), 1)
+                pvals[a] = min(1.0, 2 * min(sum(x <= 0 for x in dv) / n, sum(x >= 0 for x in dv) / n))
+            adj = adjust_pvalues(pvals, adjust)
+            out["delta"][arm] = {a: (out["axes"][arm][a] - out["axes"][base][a], _quantiles(diffs[a], delta_conf))
+                                 for a in by_axis}
+            out["delta_info"][arm] = {
+                a: {"delta": out["axes"][arm][a] - out["axes"][base][a],
+                    "ci": _quantiles(diffs[a], delta_conf),
+                    "cluster_ci": _cluster_ci(by_axis[a], scores[arm], scores[base], weights, n_boot, delta_conf),
+                    "p": pvals[a], "p_adj": adj[a]}
+                for a in by_axis}
     return out
+
+
+def _cluster_ci(items, sa, sb, weights, n_boot, conf):
+    """轴内按独立题簇整簇重抽的 Δ 区间（与 analyze 的簇级口径一致，审计 S-16）；簇少于 2 个返回 None。"""
+    groups = defaultdict(list)
+    for it in items:
+        groups[suites.cluster_of(_key_tid(it))].append(it)
+    keys = sorted(groups)
+    if len(keys) < 2:
+        return None
+    rng = random.Random(SEED + 1)
+    vals = []
+    for _ in range(n_boot):
+        samp = [it for _ in keys for it in groups[keys[rng.randrange(len(keys))]]]
+        vals.append(wmean(samp, sa, weights) - wmean(samp, sb, weights))
+    return _quantiles(vals, conf)
 
 
 def find_font(path=None):
@@ -118,6 +196,9 @@ def find_font(path=None):
 
 
 def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡", cost=None):
+    adj = res.get("adjust") or {}
+    margin = float(adj.get("margin", 5.0))
+    dconf = float(adj.get("delta_conf", 0.95))
     import math
     import matplotlib
     matplotlib.use("Agg")
@@ -144,7 +225,7 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
     for arm in arms:
         v = [res["axes"][arm][a] for a in axes]; v += v[:1]
         c = colors.get(arm); ls = "--" if arm == base else "-"
-        ax.plot(ang, v, ls, color=c, lw=2, label=f"{arm}  综合 {res['overall'][arm]:.1f}")
+        ax.plot(ang, v, ls, color=c, lw=2, label=f"{arm}  综合 {res['overall'][arm]:.1f}（描述性）")
         ax.fill(ang, v, color=c, alpha=0.06 if arm == base else 0.10)
     ax.set_xticks(ang[:-1]); ax.set_xticklabels([f"{a}\n(n={res['n_items'][a]})" for a in axes], fontsize=10)
     ax.set_ylim(0, 100); ax.set_yticks([20, 40, 60, 80, 100]); ax.set_yticklabels(["20", "40", "60", "80", "100"], fontsize=7, color="#888")
@@ -152,7 +233,7 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
     ax.set_title("各能力轴得分（0–100）", pad=22, fontsize=12)
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2, fontsize=9, frameon=False)
     bx = fig.add_subplot(1, 2, 2)
-    # v1.7.6：只有单臂数据时 res["delta"] 里没有该臂，原来会 KeyError 把整张评分卡画崩
+    # 只有单臂数据时 res["delta"] 里没有该臂，原来会 KeyError 把整张评分卡画崩
     others = [a for a in arms if a != base and a in res["delta"]]; h = 0.8 / max(len(others), 1)
     for j, arm in enumerate(others):
         ys = [i + (j - (len(others) - 1) / 2) * h for i in range(len(axes))]
@@ -160,9 +241,9 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
         lo = [res["delta"][arm][a][0] - res["delta"][arm][a][1][0] for a in axes]
         hi = [res["delta"][arm][a][1][1] - res["delta"][arm][a][0] for a in axes]
         bx.errorbar(d, ys, xerr=[lo, hi], fmt="o", color=colors.get(arm), capsize=3, ms=5, lw=1.4, label=arm)
-    bx.axvline(0, color="#444", lw=1); bx.axvline(-5, color="#d62728", lw=1, ls=":", label="非劣效界限 −5")
+    bx.axvline(0, color="#444", lw=1); bx.axvline(-margin, color="#d62728", lw=1, ls=":", label=f"非劣效界限 −{margin:g}（仅参考，主终点见报告）")
     bx.set_yticks(range(len(axes))); bx.set_yticklabels(axes); bx.set_ylim(len(axes) - 0.5, -0.5)
-    bx.set_xlabel(f"相对「{base}」的分差（分，点 = 估计值，横线 = 95% 区间）")
+    bx.set_xlabel(f"相对「{base}」的分差（分，点 = 估计值，横线 = {dconf:.1%} 区间；{ADJUST_LABEL.get(adj.get('method', 'none'))}）")
     bx.set_title("各轴相对标准的变化", fontsize=12); bx.grid(axis="x", alpha=.3)
     bx.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=4, fontsize=9, frameon=False)
     if cost:
@@ -183,15 +264,46 @@ def table_md(res, base, cost=None):
     for a in ordered:
         L.append(f"| {a} | {res['n_items'][a]} | " + " | ".join(
             f"{res['axes'][arm][a]:.1f} [{res['ci'][arm][a][0]:.0f}, {res['ci'][arm][a][1]:.0f}]" for arm in arms) + " |")
-    for d in DIMS + [k for k in res["dims"][arms[0]] if k not in DIMS]:
+    for d in DIMS:
         if all(d not in res["dims"][arm] for arm in arms):  # 该维度这一批没有题：整行不写，避免满屏 nan
             continue
         L.append(f"| **维度：{d}** | | " + " | ".join(f"{res['dims'][arm].get(d, float('nan')):.1f}" for arm in arms) + " |")
-    L.append("| **综合分** | | " + " | ".join(f"**{res['overall'][arm]:.1f}**" for arm in arms) + " |")
+    L.append("| **综合分（4 维度等权，描述性）** | | " + " | ".join(f"**{res['overall'][arm]:.1f}**" for arm in arms) + " |")
+    if res.get("external"):
+        L.append("| 外部套件（单列，不计入综合分） | | " + " | ".join(
+            f"{res['external'][arm]:.1f}" if arm in res["external"] else "-" for arm in arms) + " |")
     if cost:
         L.append("| 费用比（÷标准） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
         L.append("| 性价比指数 | | " + " | ".join(f"{cost[a]['value_index']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
+    adj = res.get("adjust") or {}
+    if res.get("delta_info"):
+        method = adj.get("method", "none")
+        L.append("")
+        L.append(f"**各轴相对 `{base}` 的分差**（{ADJUST_LABEL.get(method)}；区间水平 {adj.get('delta_conf', 0.95):.1%}，"
+                 f"{adj.get('n_axes', 0)} 条轴）")
+        L.append("")
+        L.append("| 能力轴 | 臂 | Δ(分) | 题级区间 | 簇级区间 | p（Δ=0） | " + ("p 校正后 |" if method != "none" else "p 校正后（未校正）|"))
+        L.append("|---|---|---:|---|---|---:|---:|")
+        for arm, info in res["delta_info"].items():
+            for a in ordered:
+                it = info.get(a)
+                if not it:
+                    continue
+                cc = it["cluster_ci"]
+                L.append(f"| {a} | {arm} | {it['delta']:+.1f} | [{it['ci'][0]:+.1f}, {it['ci'][1]:+.1f}] | "
+                         + (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc else "簇不足") + f" | {it['p']:.3f} | {it['p_adj']:.3f} |")
+    L.append("")
+    L.append(f"> {READING_NOTE}")
     return "\n".join(L) + "\n"
+
+
+ADJUST_LABEL = {
+    "none": "未做多重比较校正，各轴仅作描述",
+    "holm": "Holm 校正控制族错误率（p 值为 Holm 校正后；区间取 Bonferroni 水平，偏保守）",
+    "bonferroni": "Bonferroni 校正控制族错误率",
+}
+READING_NOTE = ("主终点是报告里的配对 Δ正确率（题级 + 簇级 bootstrap，见 report.md）；评分卡的综合分与各轴都是描述性的，"
+                "不单独做非劣效判定。多条轴同看时请用 --adjust holm，未校正时不要挑一条「显著」的轴下结论。")
 
 
 def demo_data():
@@ -224,7 +336,20 @@ def main():
     ap.add_argument("--experiment", help="选择实验标识，旧记录可用 legacy")
     ap.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
+    ap.add_argument("--margin", type=float, default=None, help="非劣效参考线（分）；默认读 config 的 margin，没有则 5")
+    ap.add_argument("--conf", type=float, default=0.95, help="区间置信水平（与 analyze.py 的 --conf 对齐）")
+    ap.add_argument("--adjust", choices=["none", "holm", "bonferroni"], default="none",
+                    help="各轴 Δ 的多重比较校正（默认 none：报告里标明「未校正，仅描述」）")
     a = ap.parse_args()
+    if not 0 < a.conf < 1:
+        ap.error("--conf 必须在 0 和 1 之间")
+    if a.weighting == "difficulty" and not a.pre:
+        ap.error("--weighting difficulty 需要 --pre <预跑结果目录>（用标准臂预跑的每题答对率算难度权重）")
+    if a.margin is None:
+        try:
+            a.margin = float(json.load(open(a.config, encoding="utf-8")).get("margin", 5)) if os.path.isfile(a.config) else 5.0
+        except (OSError, ValueError, TypeError):
+            a.margin = 5.0
     cost_ratio = {}
     covered_items = {}
     notes = []
@@ -278,15 +403,21 @@ def main():
     weights = {}
     if a.weighting == "difficulty":
         import glob
-        pre = defaultdict(list)
-        for fp in glob.glob(os.path.join(a.pre, f"results_{a.base}_r*.jsonl")):
-            for l in open(fp, encoding="utf-8"):
-                r = json.loads(l); pre[r["task_id"]].append(r["pass"])
-        weights = {t: 0.5 + (1 - sum(v) / len(v)) for t, v in pre.items()}
+        import analyze
+        # 审计 S-16：预跑成绩按报告同一口径过滤，并核对题目指纹；指纹对不上的题按权重 1 计并在报告注明
+        pre = analyze.pre_pass_rates(sorted(glob.glob(os.path.join(a.pre, f"results_{a.base}_r*.jsonl"))), arm=a.base)
+        if use_versioned:
+            weights = {(t, sha): 0.5 + (1 - sum(v) / len(v)) for t, (sha, v) in pre.items() if v}
+            items = {k for v in recs.values() for k in ((r["task_id"], str(r["task_sha"]) if r.get("task_sha") else None) for r in v)}
+            stale = sorted({t for t, sha in items if (t, sha) not in weights and t in pre})
+            if stale:
+                notes.append(f"{len(stale)} 道题的预跑指纹与当前题目不一致，难度权重按 1 计：" + "、".join(stale[:5]))
+        else:
+            weights = {t: 0.5 + (1 - sum(v) / len(v)) for t, (sha, v) in pre.items() if v}
     rank = ["std", "ptc"]
     order = sorted(recs, key=lambda x: (x != a.base, rank.index(x) if x in rank else 9, x))
     scores = {arm: item_scores(recs[arm], versioned=use_versioned) for arm in order}  # 标准臂放第一列
-    res = compute(scores, weights, a.base)
+    res = compute(scores, weights, a.base, conf=a.conf, adjust=a.adjust, margin=a.margin)
     if not res["axes"]:
         for n in notes:
             print(f"  {n}")
@@ -299,7 +430,7 @@ def main():
         if arm in covered_items:
             items = covered_items[arm]
             subset = {name: {key: scores[name][key] for key in items} for name in (arm, a.base)}
-            paired_scores = compute(subset, weights, a.base, n_boot=1)["overall"]
+            paired_scores = compute(subset, weights, a.base, n_boot=1, conf=a.conf, margin=a.margin)["overall"]
         if paired_scores[a.base] > 0:
             cost[arm] = {"cost_ratio": cr, "value_index": paired_scores[arm] / paired_scores[a.base] / cr,
                          "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
@@ -311,8 +442,14 @@ def main():
         print(f"! 没装 matplotlib，跳过图片（表格照样输出）：{ex}")
     md = table_md(res, a.base, cost)
     note_md = "".join(f"> {n}\n\n" for n in notes)
-    open(a.out + ".md", "w", encoding="utf-8").write(f"# {title}\n\n权重：{a.weighting}\n\n{note_md}" + md)
-    json.dump({"result": res, "cost": cost, "weighting": a.weighting, "notes": notes}, open(a.out + ".json", "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=list)
+    open(a.out + ".md", "w", encoding="utf-8").write(
+        f"# {title}\n\n权重：{a.weighting}；多重比较：{ADJUST_LABEL[a.adjust]}；区间水平 {a.conf:.0%}；"
+        f"非劣效参考线 −{a.margin:g} 分\n\n{note_md}" + md)
+    import analyze as _an
+    with open(a.out + ".json", "w", encoding="utf-8") as f:
+        _an.dump_json({"result": res, "cost": cost, "weighting": a.weighting, "notes": notes,
+                       "adjust": a.adjust, "adjust_label": ADJUST_LABEL[a.adjust], "conf": a.conf, "margin": a.margin,
+                       "reading_note": READING_NOTE}, f, indent=1)
     print(md)
     return 0
 

@@ -3,7 +3,7 @@
 证明“非劣效（Δ 下限 > −margin）”的把握（统计功效）。
 
 两种用法：
-  python sample_size.py                       # 用设计阶段的假设分布（见 docs/设计.md 第 4 节）
+  python sample_size.py                       # 用设计阶段的假设分布（见 docs/design.md 第 4 节）
   python sample_size.py --pre "runs_pre/results_std_r*.jsonl"   # 预跑后用真实的每题答对率重算
 假设两臂真实正确率相同（Δ=0），这是“插件不掉分”时我们能否把它证明出来的概率。
 """
@@ -82,11 +82,11 @@ if __name__ == "__main__":
             with open(a.calibration, encoding="utf-8") as f:
                 d = json.load(f)["pilot_passes"]
         else:
-            d = defaultdict(list)
-            import glob
-            for fp in glob.glob(a.pre):
-                for l in open(fp, encoding="utf-8"):
-                    x = json.loads(l); d[x["task_id"]].append(x["pass"])
+            import glob, os
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import analyze
+            # 审计 S-16：与报告同一口径过滤（自检拦下 / 判分器报错 / 未判分不算），同一道题只用最新指纹
+            d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(sorted(glob.glob(a.pre))).items() if passes}
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
         base = [jeffreys(sum(map(bool, v)), len(v)) for v in d.values()]  # S-01：不把观测 p̂ 当真值

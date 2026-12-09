@@ -81,17 +81,17 @@ runs/
 
 ### 3.1 task.json 字段
 
-160 道题的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
+随包 170 道题（160 候选池 + 10 插件压测）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
 注意字段名是 `task_id` / `grader`，不是 `id` / `grade` —— 外部脚本按后者写会直接 KeyError。
 
 | 字段 | 出现范围 | 说明 |
 |---|---|---|
-| `task_id` | 全部 160 | 目录名，也是 `manifest.csv` 的行键 |
+| `task_id` | 全部 170 | 目录名，也是 `manifest.csv` 的行键 |
 | `dimension` | 全部 | 编程 / 长任务注意力 / 日常办公 / 知识 |
 | `source` / `source_id` | 全部 | 题源与题源内 ID（自建题为 `self`） |
 | `license` | 全部 | 见 `THIRD-PARTY-DATA.md`；非商用与仅研究题在 README 第 10 节单独标注 |
 | `stratum` / `role` | 全部 | 分层（选题用）与 `main` / `reserve` |
-| `grader` | 全部 | 18 个判分器之一，名单由 `bench/grade.py` 的 `GRADERS` 决定 |
+| `grader` | 全部 | 判分器之一，名单由 `bench/grade.py` 的 `GRADERS` 决定（`check_tasks.py` 会打印当前种数） |
 | `prompt` | 全部 | 题面本体（模板变量在 `bench/prompting.py` 里拼） |
 | `timeout_s` | 全部 | 单题墙钟上限（600–2400 秒，取值 600/1200/1500/1800/2400）；超时记 `status=timeout`，按答错进分母（审计 R4） |
 | `test_files` | 编程题（polyglot / lcb） | 隐藏测试文件名，判分时从 `_answers.bin` 解出 |
@@ -100,9 +100,9 @@ runs/
 | `context_chars` | 17 道 lb2 | 长文字符数 |
 | `batch` | 24 道 hard2 | 生成批次；csv 里有、部分 task.json 没有 |
 
-`manifest/manifest.csv`（160 行 + 表头）是唯一权威索引，`manifest.jsonl` 与 `tasks/` 由它派生。
+`manifest/manifest.csv`（170 行 + 表头）是唯一权威索引，`manifest.jsonl` 与 `tasks/` 由它派生。
 `manifest/workspace_files.json` 记录每题 `workspace/` 的文件清单；空目录里放了一个 `.gitkeep`，
-否则 zip 与 git 都不保留空目录 —— v1.5 曾因此丢掉 24 道知识题的工作目录。
+否则 zip 与 git 都不保留空目录 —— 早期打包曾因此丢掉 24 道知识题的工作目录。
 
 ## 4 覆盖层机制
 

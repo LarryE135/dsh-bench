@@ -1,26 +1,27 @@
 # 第三方数据：来源、许可与再分发条件
 
-DSH-Bench v1.2 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公/长任务 + 10 道插件压测）+ **114 道来自 6 个公开数据集**。
+DSH-Bench 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公/长任务 + 10 道插件压测）+ **114 道来自 6 个公开数据集**。
 其中 C-Eval 的 8 道因为 **CC BY-NC-SA 4.0**（非商用 + 相同方式共享）**不随仓库发布**，
 只披露题号（`manifest/upstream.json`）；要用 `python bench/fetch_data.py --provider ceval` 抓回本地。
-**所以本包直接可跑的是 170 道**（104 v1 主测 + 56 候补 + 10 插件压测；100% 商业友好套件见 `suites/permissive.json`，共 91 题）。
+**所以本包直接可跑的是 170 道**（候选池 160 = 104 v1 主测 + 56 候补，另 10 道插件压测；100% 商业友好套件见 `suites/permissive.json`，共 91 题）。
 逐题的对应关系见 `manifest/manifest.csv`（`source` / `source_id` / `license` 三列，170 行无空值）；
 不随包发布的 8 道见 `manifest/upstream.json`（`source_id` + 内容哈希）。
 
 | 来源 | 题数 | 维度 | 许可 | 再分发 / 使用条件 |
 |---|---|---|---|---|
 | LiveCodeBench `code_generation_lite` release_v6 | 33 | 编程 | 数据集卡 CC；题面版权归 LeetCode / AtCoder | **仅限评测研究**。题面经 LCB 重写，非原文照搬；商业用途请自行取得授权 |
-| Aider Polyglot（源自 Exercism） | 20 | 编程 | MIT（Exercism 各语言 track） | 保留版权与许可声明即可再分发 |
-| SpreadsheetBench Verified-400 | 20 | 日常办公 | CC BY-SA 4.0 | 需署名 + **相同方式共享**（衍生题单也要 CC BY-SA 4.0） |
-| MMLU-Pro（test） | 16 | 知识 | MIT | 保留声明即可 |
+| Aider Polyglot（源自 Exercism） | 20 | 编程 | MIT（Exercism 各语言 track） | 保留版权与许可声明原文（`LICENSES/MIT-Exercism.txt`） |
+| SpreadsheetBench Verified-400 | 20 | 日常办公 | CC BY-SA 4.0 | 需署名 + **相同方式共享**（衍生题单也要 CC BY-SA 4.0；法律文本 `LICENSES/CC-BY-SA-4.0.txt`） |
+| MMLU-Pro（test） | 16 | 知识 | MIT（HF 数据集卡；GitHub 代码仓库是 Apache-2.0） | 保留许可声明原文（`LICENSES/MIT-MMLU-Pro.txt`） |
 | C-Eval Hard 子集 | 8（**不随包发布**） | 知识 | **CC BY-NC-SA 4.0** | **非商用**；署名 + 相同方式共享。只披露题号，`bench/fetch_data.py` 本地抓回 |
-| LongBench v2（length=short） | 17 | 长任务注意力 | Apache-2.0 | 保留 NOTICE 与许可文本 |
+| LongBench v2（length=short） | 17 | 长任务注意力 | Apache-2.0 | 随分发物附许可证全文（`LICENSES/Apache-2.0.txt`），标明改动；上游未提供 NOTICE 文件 |
 | 自建（office / long-chain / long-needle / code-repo / pipe-batch） | 64 | 编程 / 办公 / 长任务 | CC0 | 无限制 |
 
 ## 本仓库怎么处理这些差异
 
 1. **`LICENSE` 的 MIT 只覆盖代码与 64 道自建题**，不覆盖第三方题面；文件末尾的「范围说明」写明了这点。
-2. **`NOTICE`** 逐个数据集给出出处、版本、许可与署名要求。
+2. **`NOTICE`** 逐个数据集给出出处、版本、许可与署名要求；**`LICENSES/`** 放 Apache-2.0、MIT（Exercism / MMLU-Pro）与 CC BY-SA 4.0 的许可证全文，
+   `tools/pack_package.py` 打的发布包里同样带上，`tools/check_package.py` 会检查它们没有缺。
 3. **`manifest.csv` 的 license 列**是逐题事实来源；`selftest`/CI 检查它不为空。
 4. **受限题目写成了机制而不是口头提示**：C-Eval 的 8 道题面不进仓库（只留题号 + 内容哈希，抓回脚本自带哈希校验），
    LCB 的「仅限研究」在 README 第 10 节显式提示，不让使用者误以为整包都是 MIT/CC0。
