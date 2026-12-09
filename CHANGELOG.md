@@ -1,8 +1,8 @@
 # 变更记录
 
-## Unreleased — 全部审计修复（判分与题库 G-01~G-24、运行与隔离 R-01~R-23、统计报告与发布 S-01~S-23）
+## 1.3.1 — 2026-12-09 · v1.3.0 全面审计修复：判分与题库 G-01~G-24、运行与隔离 R-01~R-23、统计报告与发布 S-01~S-23，以及此前两轮深度审计的 21 项 P1/P2
 
-本段合并了审计 P0 修复与三路后续修复（判分与题库、运行与隔离、统计报告与发布）以及它们的集成。版本号未变（VERSION 仍是 1.3.1），发版时再定。**升级前先读最后一节「行为变化与兼容性」**：套件成员、grading_id、默认值和若干落盘字段都有变化。
+本版合并了审计 P0 修复、三路后续修复（判分与题库、运行与隔离、统计报告与发布）及其集成，以及更早为 1.3.1 做的两轮深度审计修复（21 项 P1/P2，见本段末「v1.3.0 两轮深度审计修复」）。**从 1.3.0 升级前先读「行为变化与兼容性」**：套件成员、grading_id、默认值和若干落盘字段都有变化，旧成绩需 `grade --regrade` 后再与新成绩比较。
 
 ### 判分与题库
 
@@ -130,7 +130,7 @@
 
 - **套件成员变化**：know-mmlupro-1706 由 main 改为 reserve。v1-core 104→103（独立簇 87→86）、full 114→113、permissive 91→90，quick 24 与 plugin-stress 10 不变；候选池仍是 160（主测 103 + 候补 57），随包 170、完整题单 178 不变。用旧套件跑出的成绩与新套件对比时，1706 不再配对。
 - **task_sha（题目指纹）**：本轮除 office-ssb-414-20、office-ssb-105-24（判分区修正，P0）外没有变化；know-mmlupro-1706 改 role 与 G-06 改判分都不改指纹，历史作答可直接重评。
-- **grading_id 全部变化**：`bench/grade.py` 改动（grading_id 含判分器文件摘要），加上 `tasks/_answers.bin` 重打包（59 道编程题新增 `hidden/reference/` 参考解），所有题的 grading_id 都与 1.3.1 不同。报告只配对同一评分标准的成绩，旧成绩先 `grade --regrade` 再与新成绩比较；用旧快照（`--baseline`）对比前也应在新判分器下重新导出。`grade_time_scale` ≠ 1 时 grading_id 另含系数。
+- **grading_id 全部变化**：`bench/grade.py` 改动（grading_id 含判分器文件摘要），加上 `tasks/_answers.bin` 重打包（59 道编程题新增 `hidden/reference/` 参考解），所有题的 grading_id 都与 1.3.0 不同。报告只配对同一评分标准的成绩，旧成绩先 `grade --regrade` 再与新成绩比较；用旧快照（`--baseline`）对比前也应在新判分器下重新导出。`grade_time_scale` ≠ 1 时 grading_id 另含系数。
 - **新配置键**：`reasoning_effort`、`reasoning_efforts`（默认 null，不改变实验 id）、`docker_home_mount`（默认 `profile-ro`）、`failure_rate_warn_pp`（默认 10）、`grade_time_scale`（默认 null = 1）。新文件 `bench/fidelity_allow.yml`。
 - **新默认值与行为**：`retry --status` 默认从 `provider_error,exit1` 改为 `provider_error`，清 timeout/exitN 须加 `--i-know-this-biases`；smoke/pre/stage1/stage2 没有 setup 通行证时拒绝开跑（`--unverified` 跳过），docker 模式必须加 `--unverified`；DSH 版本不在 `fidelity_allow.yml` 里时 setup 保真检查失败；docker 模式默认只读挂载本臂 profile；env + `grading=inline` 只允许 `max_parallel=1`；Office-Bench v5 未写 `pass_q_min` 时阈值为 100；结构兜底不再计入正确率；表格题不再用 LibreOffice 重算；评分卡默认不校正（`--adjust none`）；配对题 < 30 或簇 < 10 时不下非劣效结论；`check_package.py --versions-only --release` 在 CHANGELOG 顶部仍是 Unreleased 时失败。
 - **新落盘字段**：用量日志 `incomplete`、`upstream_error`、`derived.prompt_cache_miss_tokens`；运行记录 `queue_s`、`backoff_s`、`attempts_wall_s`、`attempt_windows`、`interrupted` 状态、`unverified`、`resampled`、`nodekit_tampered`、`leak_evidence`、`experiment.reasoning_effort_label`；成绩 detail `timeout` / `case` / `elapsed_s` / `cpu_s` / `limit_s` / `timeout_rerun`、`tampered` / `canary_problems`、`uncomputed_formula`、`recall_current_name_lines`；成绩 `grade_status=structural_only` 与 `structural_pass`；快照 `events`、`events_saved` 与运行条件；报告 JSON `meta.primary_endpoint`、`mcnemar_unit`；`runs/_setup/verified_<实验id>.json`、`runs/_run.lock`；`task.json` 的 `role_note`。
@@ -141,9 +141,9 @@
 - **R-11（事后偷看筛查）与 R-14（docker 隔离粒度）只部分修复**：筛查仍是启发式；docker 隔离改动与 Windows 专用改动（R-02 / R-13 / R-16 的 Windows 分支）未在真机上验证。
 - **R-09 的 config 双向比较**可能在新 DSH 版本上报出此前不报的差异；**R-20 的放行表目前只有 DSH 0.2.2 一节**，换任何其它版本都会让 setup 保真检查失败，需要先登记。
 
-## 1.3.1 — v1.3.0 两轮深度审计修复（21 项 P1/P2）
+### v1.3.0 两轮深度审计修复（21 项 P1/P2）
 
-### 第二轮审计修复（6 项 P1 + 4 项 P2）
+#### 第二轮审计修复（6 项 P1 + 4 项 P2）
 
 - **跨题库重评范围与旧记录策略隔离（`bench/grade_runs.py`、`bench/bench.py`、`bench/external_suite.py`）**：评分与 `--regrade` 先按所选 `--tasks` 套件的 `task_sha` 指纹界定范围，再备份并仅替换范围内的成绩，避免另一套同题号题库改写历史结果；新增显式 `--legacy-unhashed {auto,include,skip}` 策略处理无指纹旧记录，并确保办公清单题在切换内置结构校验与 `--grader-cmd` 重评时指纹保持稳定。
 - **跨臂比较、快照与评分卡纳入题目版本指纹（`bench/analyze.py`、`bench/snapshot.py`、`bench/scorecard.py`、`bench/bench.py`）**：`analyze.load()` 按 `(arm, task_id, task_sha, rep)` 去重保留多版本，`snapshot.py` 持久化每题 `task_sha`；报告、分歧题、评分卡与期中配对计数均严格按 `(task_id, task_sha)` 配对，同题号不同指纹时配对数为 0 并在报告和 JSON 中显式说明排除原因。
@@ -156,7 +156,7 @@
 - **冻结基线跨价表统一重算与披露（`bench/analyze.py`、`bench/snapshot.py`、`bench/scorecard.py`）**：快照补充记录币种 `currency`，加载 `--baseline` 时在报告与评分卡中统一按当前价表重算费用，单列保留快照历史账面金额 `cost_recorded`，并在基线说明中显式披露价表/币种变化。
 - **Docker 判分支持外部办公清单套件（`bench/answers.py`、`bench/grade_runs.py`）**：`answers.view()` 按题目布局准备只读视图，为 `task_manifest.json + inputs/` 办公题生成不含宿主机其他路径的隔离视图，支持内置 `office_structural` 判分器通过 `--docker` 入口运行。
 
-### 第一轮审计修复（11 项 P1/P2）
+#### 第一轮审计修复（11 项 P1/P2）
 
 - **Docker 容器归属隔离（`bench/isolation.py`、`bench/run_bench.py`、`bench/bench.py`）**：维护本进程实际创建的评测容器注册表 `OWNED_CONTAINERS`，退出钩子仅清理本进程登记过的容器，绝不枚举 `docker ps` 或误杀其他评测进程与无关项目的 `wk-*` 容器。
 - **Docker 判分禁止静默回退宿主机（`bench/grade_runs.py`）**：同时指定 `--docker` 与外部判分器（`--grader-cmd` / `external_grader_cmd` / `external_cmd`）时明确拒绝执行并报错退出，按实际执行环境准确记录 `graded_on`。
@@ -167,7 +167,7 @@
 - **预跑空筛选快速报错（`bench/bench.py`、`bench/run_bench.py`）**：`pre` 在健康探针与启动代理前拦截空交集（如 `--suite plugin-stress --batch base`）并返回退出码 2；底层统一区分 `only is None` 与空集合 `set()`，杜绝静默扩成全库 170 题。
 - **自动判分失败向上传播（`bench/bench.py`）**：`grading="after"` 下校验 `grade_runs_dir` 返回码并逐条核实应评作答均已落盘有效评分且无 `grader_error`，任一异常即返回失败；`smoke` 同步检查评分退出码。
 
-### P2 修复（统计口径、对账与文档）
+#### P2 修复（统计口径、对账与文档）
 
 - **先按平台过滤再去重（`bench/analyze.py`、`bench/scorecard.py`、`bench/snapshot.py`）**：`analyze.load(..., platform=...)` 先按 `--platform` 过滤再按 `(arm, task_id, rep)` 取最新时间戳，避免后跑的其他平台记录覆盖目标平台样本，报告、快照与评分卡三处口径完全一致。
 - **阶段对账限定本轮计划集合（`bench/bench.py`）**：`stage_summary` 仅统计本轮期望的 `(arm, task_id, rep)` 集合（并核对 `task_sha`），历史无关题目的 `ok` 记录不再掩盖当前轮次的超时/缺失。

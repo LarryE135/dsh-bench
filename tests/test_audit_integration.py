@@ -278,10 +278,15 @@ def test_no_stale_retry_example_without_bias_flag():
                 assert "--i-know-this-biases" in line, (p.name, line)
 
 
-def test_changelog_has_single_unreleased_section_with_groups():
+def test_changelog_top_section_is_current_version_with_groups():
+    # 审计修复汇总原先放在 Unreleased 段；发 1.3.1 时并入唯一的「## <VERSION>」段（顶部条目，不能有两个同版本段）。
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert text.count("## Unreleased") == 1
-    unrel = text.split("## Unreleased", 1)[1].split("\n## ", 1)[0]
+    ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    heads = re.findall(r"^## +(\S+)", text, re.M)
+    assert heads and heads[0] in (ver, "Unreleased"), heads[:2]
+    assert heads.count(ver) == 1 and heads.count("Unreleased") <= 1, heads
+    top = text.split("\n## ", 1)[1].split("\n## ", 1)[0]
+    unrel = top
     for head in ("### 判分与题库", "### 运行与隔离", "### 统计报告与发布", "### 集成", "### 行为变化与兼容性"):
         assert head in unrel, head
     for fact in ("know-mmlupro-1706", "task_sha", "grading_id", "_answers.bin"):
