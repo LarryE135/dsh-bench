@@ -107,7 +107,7 @@
       "rep_from": 0,
       "rep_to": 5,
       "slots_per_arm": 2,
-      "_说明": "两臂各 5 遍（2 × 104 题 × 5 = 1040 次）。想更快可把 slots_per_arm 提到 3。",
+      "_说明": "两臂各 5 遍（2 × 103 题 × 5 = 1030 次）。想更快可把 slots_per_arm 提到 3。",
       "_rep_to说明": "5 遍不是拍脑袋：bench/sample_size.py --sims 400 实测 margin=5 时 r=3 的把握只有 0.38，r=5 才到 0.57；r=3 会让「未能证明非劣效」几乎不含信息（真实 Δ=0 也有 62% 概率报这句）。赶时间可以用 --only 只补某几题。"
     },
     "stage2": {
@@ -150,6 +150,8 @@
   "provider_fail_threshold": 3,
   "adaptive_slots": true,
   "max_parallel": 6,
+  "grade_time_scale": null,
+  "_grade_time_scale说明": "编程题判分时限的机器系数（下游#1 / 审计 G-07）。null = 1（各机器同一时限）；慢机或高负载机器先跑 python bench/grade.py --calibrate 测出建议值再填，例如 1.5。也可用环境变量 DSHB_GRADE_TIME_SCALE 或 grade_runs.py --time-scale 临时指定。≠1 时写进 grading_id，与默认系数的成绩不混评",
   "failure_rate_warn_pp": 10,
   "_failure_rate_warn_pp说明": "阶段对账时，各臂 timeout/exitN（有效失败样本）比例相差超过这么多个百分点就提示（审计 R-07）。只提示不判失败；不要用 retry 重抽这些样本",
   "_provider说明": "max_parallel=全局并发上限；provider_retry=遇到供应商 503/429 时的运行内重试次数（30/90/180 秒退避、每次换干净工作目录）；provider_probe_s=熔断探测间隔；provider_fail_threshold=连续几次探测失败就暂停所有槽；provider_health_probes=开跑前要连续几次探测通过；adaptive_slots=最近 10 分钟供应商错误率>20% 时自动把并发减半。",

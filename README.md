@@ -2,7 +2,7 @@
 
 **用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
-- **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 104 v1 主测 + 56 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 104 题 / `plugin-stress` 10 题 / `permissive` 91 题商业友好 / `full` 114 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
@@ -85,7 +85,7 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh setup                        # 建评测专用 DSH_HOME/profile，启动金丝雀与保真检查
 ./run.sh smoke                        # 2 道题的冒烟：确认整条链路与工具面实测通过
 ./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴；只看方向，题数不够不下非劣效结论）
-./run.sh stage1                       # 正式 v1-core：2 臂 × 104 题 × 5 遍（或 --suite full 跑 114 题）
+./run.sh stage1                       # 正式 v1-core：2 臂 × 103 题 × 5 遍（或 --suite full 跑 113 题）
 ./run.sh grade                        # 判分（Docker 作答默认容器判分，宿主机作答可加 --docker）
 ./run.sh report                       # 输出 report.md、交互式 report.html、disagreements.md 与 scorecard.png
 ./run.sh snapshot --arm std --out baselines/std.json  # 可选：冻结基准臂，后续迭代只跑新臂 + --baseline 对比
@@ -105,6 +105,22 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 完整命令：`doctor · setup · smoke · pre · stage1 · stage2 · grade · report · interim · status · suites · snapshot · manifest · leakcheck · retry · forget · calibrate · gpqa`（所有命令均支持全局 `--config <路径>`）。
 
+### 开跑门禁、重跑与运行目录
+
+- **setup 通行证**：`setup` 全绿（金丝雀断言 + 预设保真检查都过）时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希与保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、插件、DSH 版本或 `reasoning_effort`，实验 id 会变，要重新 `setup`。
+- **`--unverified`**：确实要在没有通行证时开跑（例如 `isolation: docker` 做不了保真检查、不发通行证），给 `smoke` / `pre` / `stage1` / `stage2` 加 `--unverified`；这时每条运行记录带 `unverified: true`，报告头会标出来。
+- **`retry` 默认只清 `provider_error`**：供应商故障（503/429、熔断）不是模型能力，清掉重跑即可：
+
+  ```bash
+  ./run.sh retry --dry-run                 # 先看会清多少条（默认 --status provider_error）
+  ./run.sh retry && ./run.sh stage1        # 清掉 provider_error 后续跑，已完成的不重跑
+  ```
+
+  `timeout` / `exitN` 是**有效失败样本**，阶段对账把它们算作完成；清掉重抽会抬高正确率，所以 `--status` 里带了它们（或 `--status all`）时必须再加 `--i-know-this-biases`，否则拒绝执行（退出码 2，文件不动）。重抽后的新记录带 `resampled`（这一格被重抽的次数）。各臂有效失败样本比例相差超过 `failure_rate_warn_pp`（默认 10 个百分点）时，阶段对账会提示（只提示，不判失败）。
+- **运行目录锁**：`runs/` 下有独占锁 `_run.lock`，同一个运行目录同时只能跑一个 bench，第二个直接退出（退出码 2）并提示占用者。
+- **中断**：Ctrl+C / 关窗口（Windows 还处理注销、关机）收尾时杀掉的运行记为 `interrupted`，不判分，续跑会补跑，不再被记成 `exit1` 答错。
+- **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次成功尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
+
 ## 4. 配置速查
 
 `config.json`（全部键都有中文注释，见 `config.example.json`）：
@@ -122,6 +138,19 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 | `max_parallel` / `slot_shards` | 全局并发上限；同一臂的槽是否分片排队（防止占满文件句柄） |
 | `pricing_cny_per_mtok` | 计价口径（元/百万 token），一律按高峰价从 token 重算 |
 | `provider_retry` / `adaptive_slots` | 供应商 503/429 时的重试、熔断探测、错误率高时自动降并发 |
+| `reasoning_effort` / `reasoning_efforts` | 固定推理档位。`null`（默认）= 不固定，跑在 provider/网关默认档，运行记录与报告头写「provider 默认档」；填了（如 `"high"`）同时写进 `agent-default-model.config.reasoningEffort` 和模型条目的 `reasoningEfforts` 声明（deepseek 路线只写前者），并进入实验 id。`reasoning_efforts` 是模型条目声明的可用档位列表，`null` 时只声明 `reasoning_effort` 本身 |
+| `docker_home_mount` | docker 模式下 DSH_HOME 怎么进容器：`profile-ro`（默认）只把这一臂的 profile 只读挂进去，`DSH_HOME` 本身是 tmpfs，别的臂的 profile 与凭据文件不进容器；`rw` 退回旧行为（整个 DSH_HOME 可写挂载） |
+| `failure_rate_warn_pp` | 阶段对账时各臂 timeout/exitN 比例相差超过多少个百分点就提示（默认 10，只提示不判失败） |
+| `grade_time_scale` | 编程题判分时限的机器系数（默认 `null` = 1）；先用 `python bench/grade.py --calibrate` 在本机测出建议值。≠1 时写进 grading_id |
+
+环境变量：
+
+| 变量 | 作用 |
+|---|---|
+| `DSHB_GRADE_TIME_SCALE` | 同 `grade_time_scale`（`grade_runs.py --time-scale` 也可以），范围 0.25–20 |
+| `DSHB_GRADE_UID` | 宿主机判分时让被测代码换成另一个系统用户运行（POSIX，判分进程须为 root，不能是 root 本身） |
+| `DSHB_NPM_TIMEOUT` | `setup` 预装 JS 测试依赖（npm install）的超时秒数，默认 900。安装分 [1/3]~[3/3] 打印进度、每 15 秒一行心跳，日志在 `npm-install.log`；超时或失败只提示并跳过预装，setup 不中断 |
+| `DSHB_ANSWERS` / `DSHB_KEY` | 答案包位置与混淆键（见 §6「答案放在哪里」） |
 
 ## 5. 目录结构
 
@@ -168,9 +197,17 @@ dsh-bench/
 - **配对设计**：同一道题、同一随机种子（`seed`）、同一提示词模板；各臂在同一随机题序上错开起点。
 - **唯一主终点**：配对 Δ正确率（按题等权）。题级配对 bootstrap 与簇级（按独立题簇整簇重抽）bootstrap 各给一个 95% 区间（默认 10000 次重采样）。
 - **非劣界**：默认 `margin: 5`，两个区间的下限都 > −5 个百分点才算不掉分；且配对题 ≥ 30、独立簇 ≥ 10（`analyze.py --min-items/--min-clusters`），不够时报告写「样本不足，不下结论」——`quick` 套件只看方向。
-- **描述性指标**：按题聚合的符号检验（同一道题的多遍先取平均，不当独立配对）、token/费用/耗时比、分维度表、评分卡综合分与各轴。评分卡各轴默认不做多重比较校正并在报告中标明，可用 `scorecard.py --adjust holm`。
+- **描述性指标**：按题聚合的符号检验（同一道题的多遍先取平均，不当独立配对）、token/费用/耗时比、分维度表、评分卡综合分与各轴。评分卡各轴默认不做多重比较校正并在 scorecard.md / scorecard.json / HTML 报告头标明；多条轴同看时用 `scorecard.py --adjust holm`（或 `bonferroni`），给出各轴配对 bootstrap 的 p 值与校正后 p 值，区间放宽到 Bonferroni 水平。非劣效的最小样本门槛可用 `analyze.py --min-items N --min-clusters M` 调整（默认 30 / 10）。
 - **报告头**：写明全局并发 `max_parallel`、每臂槽数 `slots_per_arm`、`slot_shards` 与 reasoning 档位（运行记录未写时注明来源或「provider 默认档/未记录」）；不同并发量级下的墙钟与本地工具耗时不可比。
 - **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
+
+### 判分隔离与防改测试（canary）
+
+- **被测代码读不到隐藏测试**：编程题（LCB / Polyglot / 工程题）先由判分进程把本题隐藏文件读进内存、算好 grading_id，答案视图随即删除，然后才起被测进程；期望输出与比对都只在判分进程里。被测进程只在一个只含答卷副本的临时目录里运行，LCB 每次只喂一组输入；`DSHB_KEY`、`DSHB_ANSWERS`、私有真值库路径、外部判分命令和各类密钥环境变量都不传给它。
+- **Docker 判分**：编程题的判分进程留在宿主机，被测代码在只挂判分临时目录（`/work`）的一次性断网容器里，由容器里的 `grade.py --exec-server` 逐个起进程、回传输出与用时；容器里没有 `/task` 和 `_answers.bin`。其它题型照旧整个判分器进容器。宿主机判分可另设 `DSHB_GRADE_UID` 把被测进程换成另一个用户。
+- **哨兵用例（canary）**：单元测试型题目的测试文件末尾插入随机命名、随机字面量的哨兵用例（4 条必败、2 条必过）。被测代码若在导入时把断言换成空函数、改写 pytest 报告或把 jest 的 `test()` 换掉，哨兵结果对不上，整题判错，detail 标 `tampered` 与 `canary_problems`。哨兵不计入 passed / failed。同进程单元测试的固有限制：只针对某个测试类打补丁、或返回“永远相等”的对象，哨兵拦不住。
+- **超时**：超时用例的 detail 带 `timeout=true`、`elapsed_s`、`cpu_s`、`limit_s`；墙钟超时的用例按 CPU 时间重跑一次，CPU 时间不超时限就不算超时（慢机不再把正确解判错），死循环仍判错。慢机可用 `grade_time_scale` / `DSHB_GRADE_TIME_SCALE` / `grade_runs.py --time-scale` 放宽时限，系数用 `python bench/grade.py --calibrate` 测。
+- **结构兜底不进正确率**：只查文件名 / 表头 / 主键的办公结构校验记为 `graded=false`、`grade_status=structural_only`，接上真值判分器后再跑 `grade` 会自动重评。
 
 ### 答案放在哪里
 
@@ -210,6 +247,11 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 工作目录默认在判分后移到 `runs/_logs/<ID>/work` 以便复查。
 
+- **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器；当前路由的密钥只以 `-e 名字` 传递，值不出现在命令行或 `docker inspect` 里。
+- **env 模式**：`clean_env` 按前缀剥离 `DSHB_*` / `DSHBENCH_*`；JS 题的 `node_modules` 链到一份只读副本，运行后核对指纹，被改动的运行记为 `nodekit_tampered`；`grading: inline` 会在公共临时目录解出明文答案，所以 env 模式下只允许 `max_parallel: 1`。
+- **预设保真放行表 `bench/fidelity_allow.yml`**：setup 的保真检查按实际 `dsh --version` 选一节（`versions` 通配），**一节都对不上就失败**（返回 2，不发通行证）——换 DSH 版本必须有人看过差异、在这个文件里加一节并逐条写理由（`reason`）和复核版本（`until`）。`allow` 放行“行在、取值不同”（可逐键 `keys`），`absent_allow` 单独放行“预设要求、合成配置里没有”的行。
+- **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 160 题（主测 103+候补 57）/ 题目目录共 170 题（另有 plugin_v1 套件 10 题）」。
+
 ## 8. 常见问题
 
 | 现象 | 处理 |
@@ -217,7 +259,10 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 | 起动即 `ValidationError` | 覆盖层里的行 id 与 DSH 版本不匹配；用 `doctor` 打印当前 base 组合包的行 id |
 | 一直卡住不结束 | `permission_mode` 不是 `danger-full-access`，headless 下没有审批通道 |
 | 某臂所有题都失败 | 先看 `runs/_logs` 里的启动日志；多数是 profile 没建好或代理端口冲突 |
-| 供应商 503/429 一片 | 保留默认 `provider_retry` / `adaptive_slots`；或把 `max_parallel` 降到 2~3 后 `retry` 续跑 |
+| 供应商 503/429 一片 | 保留默认 `provider_retry` / `adaptive_slots`；或把 `max_parallel` 降到 2~3 后 `./run.sh retry`（默认只清 `provider_error`）再续跑 |
+| 开跑提示没有 setup 通行证 | setup 之后改了覆盖层 / 插件 / DSH 版本 / reasoning 档位，实验 id 变了，重新 `setup`；docker 模式加 `--unverified` |
+| setup 报保真检查找不到对应 DSH 版本 | 新 DSH 版本还没在 `bench/fidelity_allow.yml` 里登记，核对差异后加一节再跑 |
+| 慢机上编程题大量超时 | `python bench/grade.py --calibrate` 测系数，填 `grade_time_scale` 后 `grade --regrade` |
 | 路径里带 bench/ops/presets 等词时行为异常 | 某些 DSH 构建会对路径关键词做泄漏拦截，把整包放到中性路径再跑（例如 `D:\E1\pkg`） |
 | 想省时间 | `stages.*.slots_per_arm` 提到 3、`pre_repeats` 降到 1；正式结论建议仍跑满 5 遍以上 |
 
@@ -225,8 +270,8 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 | 项 | 参考值（单机、32 核、本机记账代理） |
 |---|---|
-| 题量 | 随包 170 道 = 候选池 160（104 主测：编程 38 / 办公 25 / 知识 8 / 长任务注意力 33；+ 56 候补）+ 10 道插件压测；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 178 道 |
-| 一遍全跑 | 2 臂 × 104 题，2 槽/臂下约 1–2.5 小时 |
+| 题量 | 随包 170 道 = 候选池 160（103 主测：编程 38 / 办公 25 / 知识 7 / 长任务注意力 33；+ 57 候补）+ 10 道插件压测；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 178 道 |
+| 一遍全跑 | 2 臂 × 103 题，2 槽/臂下约 1–2.5 小时 |
 | 5 遍 | 约 7–12 小时（这是默认；r=3 时的检验把握只有 0.38，见 §9） |
 | 单题 token | 1 万–40 万；长任务题可达 60 万 |
 

@@ -1,14 +1,145 @@
 # 变更记录
 
-## Unreleased — 审计 P0 修复（G-01 / G-02 / G-03 / S-01）
+## Unreleased — 全部审计修复（判分与题库 G-01~G-24、运行与隔离 R-01~R-23、统计报告与发布 S-01~S-23）
 
-- **JS 题判分只用题目原始配置（G-01，`bench/grade.py`）**：答卷先拷进判分专用临时目录，任意层级的 `package.json`、`jest.config.*`、`babel.config.*`、`.babelrc*`、`.npmrc`、`jest.setup*`、`__mocks__`、`node_modules` 都不拷，题目自带的 `package.json` / `babel.config.js` / `.npmrc` 用原件补回；`node_modules` 一律挂判分器自己的 jest 工具包（不再沿用答卷自装的依赖）；jest 用 `--config` 显式传题目原始配置（原 `package.json` 的 jest 字段，本题库为空），加 `--no-watchman --runTestsByPath`，报告写在答卷目录之外。此前在 `package.json` 加 `jest.setupFilesAfterEnv`、或改 `babel.config.js` 挂插件删掉 `expect(...)`，原样起始代码就能判满分。
-- **Python 编程题与工程题在干净目录里跑隐藏测试（G-02，`bench/grade.py`）**：任意层级的 `conftest.py`、`pytest.ini` / `.pytest.ini` / `tox.ini` / `setup.cfg` / `pyproject.toml`、`pytest.py`、`sitecustomize.py` / `usercustomize.py`、`*.pth`、`*.pyc` 都不拷；测试文件所在目录链上答卷自加的 `__init__.py` 也去掉。pytest 用判分器生成的空 ini（`-c`，只设 `pythonpath`）、`--rootdir`、`--noconftest`、`-p no:cacheprovider`、`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` 运行，启动前从 `sys.path` 去掉当前目录（答卷里的 `pytest.py` / `pluggy.py` 不能再遮蔽真包），结果改读写在答卷目录外的 `--junitxml`，要求有用例、无失败/错误/跳过。判分不再改动答卷目录本身。此前 `tests/conftest.py` 改写报告、或 `tests/pytest.ini` 的 `addopts = -p <插件>` 都能让原样起始代码判满分。
-- **office-ssb-414-20 判分区改为 `'Sheet1'!A1:A18`（G-03，`tasks/office-ssb-414-20/task.json`、`manifest/manifest.jsonl`、`tools/build_public.py`）**：原因在题目配置（沿用上游 SpreadsheetBench 的 `A4:A18`），判分逻辑本身无误。金标准里 "Invoice No." 在 A1、A4:A18 全空，所以少删一行、或清空后在 A1 随便写字都能通过。`build_public.py` 增加 `SSB_POSITION_FIX`，重建题库时保留修正。该题题目指纹（`task_sha`）随之变化，旧成绩不再与新成绩配对。其余 19 道 SSB 题已逐格扫描（金标准与输入不同、却不在判分区的单元格）：没有同类「判分区漏表头」问题；105-24 判分区只含 C 列、没含题面同样要求的 K 列，属于另一类问题，见下一条。
-- **office-ssb-105-24 判分区补上 K 列，改为 `'Open'!C2:C23,'Open'!K2:K23`（`tasks/office-ssb-105-24/task.json`、`manifest/manifest.jsonl`、`tools/build_public.py` 的 `SSB_POSITION_FIX`）**：题面要求把 Open 表 C、K 两列的 ID 都换成 Productivity 表 A:B 里的姓名，金标准 C4:C23 与 K4:K23 也都已替换（逐格核对与按 A:B 查表结果一致），但上游判分区只有 C2:C23，只换 C 列、K 列原样也能通过。现在只换 C 或只换 K 都判错，金标准与独立正确解判对。该题题目指纹（`task_sha`）随之变化，旧成绩不再与新成绩配对。
-- **功效估计不再把观测通过率当真值（S-01，`bench/analyze.py`、`bench/sample_size.py`、`bench/html_report.py`）**：每题通过率改用 Jeffreys 平滑 `(k+0.5)/(n+1)` 代入模拟；配对题少于 20 道或任一臂每题少于 2 遍时不输出功效，写明原因（HTML 显示「样本太小」）；报告注明这是近似值、不作为样本量决策依据。`sample_size.py --pre/--calibration` 同样改用 Jeffreys 并在样本太小时不输出。此前 quick 套件每臂 1 遍时功效恒为 1.00。用审计仿真复核：修后估计与按实际判定规则仿真的真值相差 ≤0.08（原实现最多高估 0.86）。
-- **新增回归测试 `tests/test_audit_p0.py`（28 项）**：起始代码 + 各类恶意测试配置必须判错、正确解仍判对；414-20 的少删/多删/乱写判错、金标准与独立正确解判对；105-24 只换 C 列或只换 K 列判错、金标准与独立正确解判对；quick×1 不再报 1.00。CI 的 `selftest-js` 任务额外以 `DSHB_REQUIRE_JS=1` 跑 JS 部分（缺 jest 视为失败）。
-- **已知残留**：被测源码与 pytest 在同一进程里，源码在导入时主动猴补 `unittest` / `_pytest` 仍可影响结果；jest 每个测试文件独立沙箱，不受此影响。这属于「被测代码在判分期可执行任意代码」一类（同 G-04），需要进程级隔离才能根治。
+本段合并了审计 P0 修复与三路后续修复（判分与题库、运行与隔离、统计报告与发布）以及它们的集成。版本号未变（VERSION 仍是 1.3.1），发版时再定。**升级前先读最后一节「行为变化与兼容性」**：套件成员、grading_id、默认值和若干落盘字段都有变化。
+
+### 判分与题库
+
+#### 判分执行与隔离
+
+- **JS 题判分只用题目原始配置（G-01，`bench/grade.py`）**：答卷先拷进判分专用临时目录，任意层级的 `package.json`、`jest.config.*`、`babel.config.*`、`.babelrc*`、`.npmrc`、`jest.setup*`、`__mocks__`、`node_modules` 都不拷，题目自带的 `package.json` / `babel.config.js` / `.npmrc` 用原件补回；`node_modules` 一律挂判分器自己的 jest 工具包；jest 用 `--config` 显式传题目原始配置，加 `--no-watchman --runTestsByPath`，报告写在答卷目录之外。此前在 `package.json` 加 `jest.setupFilesAfterEnv`、或改 `babel.config.js` 挂插件删掉 `expect(...)`，原样起始代码就能判满分。
+- **Python 编程题与工程题在干净目录里跑隐藏测试（G-02，`bench/grade.py`）**：任意层级的 `conftest.py`、`pytest.ini` / `.pytest.ini` / `tox.ini` / `setup.cfg` / `pyproject.toml`、`pytest.py`、`sitecustomize.py` / `usercustomize.py`、`*.pth`、`*.pyc` 都不拷；测试文件所在目录链上答卷自加的 `__init__.py` 也去掉。pytest 用判分器生成的空 ini（`-c`，只设 `pythonpath`）、`--rootdir`、`--noconftest`、`-p no:cacheprovider`、`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` 运行，启动前从 `sys.path` 去掉当前目录，结果改读写在答卷目录外的 `--junitxml`，要求有用例、无失败/错误/跳过。判分不再改动答卷目录本身。
+- **被测代码判分时读不到本题隐藏测试（G-04，`bench/grade.py`、`bench/grade_runs.py`）**：编程题（LCB / Polyglot / 工程题）先在答案视图里把本题隐藏文件读进判分进程内存、算好 grading_id，视图随即删除，然后才起被测进程；期望输出与比对都只在判分进程里。被测进程只在一个只含答卷副本的临时目录里运行，LCB 每次只喂一组输入；`DSHB_KEY`、`DSHB_ANSWERS`、私有真值库路径、外部判分命令和各类密钥环境变量不传给被测进程。此前解法 glob 一下 `/tmp/dshb_grade/*/hidden/tests.json` 按输入查表就能 43/43 通过。
+- **Docker 判分不再把题目视图挂进运行被测代码的容器（G-04）**：编程题的判分进程留在宿主机，被测代码在只挂判分临时目录（`/work`）的一次性断网容器里运行，由容器里的 `grade.py --exec-server`（可信小执行器）逐个起被测进程、回传输出和用时；容器里没有 `/task`、没有 `_answers.bin`。其它题型（不运行被测代码）照旧整个判分器进容器。宿主机模式另可设 `DSHB_GRADE_UID` 让被测进程换成另一个系统用户（判分进程须为 root）。
+- **进程内改断言 / 改测试框架判错（G-23，`bench/grade.py`）**：单元测试型题目的测试文件末尾插入随机命名、随机字面量的哨兵用例（4 条必败、2 条必过；Python 用 `unittest` 断言和裸 `assert` 各一份，JS 插在同一个测试文件里）。被测代码若在导入时把 `TestCase.assert*` 换成空函数、改写 pytest 报告或把 `test()` 换成空函数，哨兵结果对不上，整题判错并在 detail 里标 `tampered` 与 `canary_problems`。哨兵不计入 passed / failed。
+- **判分超时可辨认，超时用例按 CPU 时间重跑一次（下游 #1 / G-07）**：没有改成 grader_error（那样死循环答卷会被移出分母反而占便宜）。超时用例的 detail 带 `timeout=true`、`case`、`elapsed_s`、`cpu_s`、`limit_s` 和 `timeout_rerun`；墙钟超时的用例单独重跑一次（墙钟上限放宽到 3 倍），重跑的 CPU 时间不超过时限就算没超时，死循环仍判错。时限可用 `DSHB_GRADE_TIME_SCALE`、`config.json` 的 `grade_time_scale` 或 `grade_runs.py --time-scale` 调；`python bench/grade.py --calibrate` 测本机系数；系数≠1 时写进 grading_id。判分进程自身的异常（如 jest 装不上）仍走 grader_error。
+- **LCB 函数题的结果走独立描述符（G-13）**：被测代码的 `print`（哪怕不换行）都进 /dev/null。此前 `print('dbg', end='')` 会让正确解判错。
+- **LCB 标准输入题只在期望输出是小数时才按误差比较（G-14）**：期望整数 `40` 时答 `40.0` 判错（与 AtCoder 一致）。被测 Python 进程的标准输入输出统一按 UTF-8。
+
+#### 判分口径
+
+- **选择题抽取（G-15）**：作答标志（答案 / answer / final / 最终答案 / 选项…）之后取第一个选项字母；全文兜底时英语单词 I / A 与小写字母只在带括号时才算。“I choose B”“答案是 B，不是 G”不再判成歧义；“B 和 C 都不对”“I think B or G”仍判歧义。
+- **整数抽取（G-16）**：只认独立的数（文件名、路径里的 `_33` 之类不算），整值小数 `1789.0` 算 1789；没有作答标志时依次看全文唯一、最后一行唯一。
+- **表格题单元格比较（G-11）**：数值改用 `isclose(rel 1e-6, abs 0.005)`，不再先四舍五入到两位；`'12%'` 与 0.12、日期与 Excel 序列号互认。
+- **表格题不再用 LibreOffice 重算（G-12）**：同一份答卷不再因机器装没装 soffice 判出不同结果；只写公式没缓存值的格按空值判，detail 标 `uncomputed_formula`。
+- **表格题 frac 只在“应该改动的格”上算（G-22）**：原样交回输入不再得 0.99（office-ssb-37462 现在约 0），pass 判定不变。
+- **会议纪要“简述”宽松匹配（G-05）**：责任人 + 截止日期严格匹配，事项简述与原文相似度 ≥ 0.6 即可；detail 列出没对上的条目和多交的条目。英文改写仍判错。
+- **长链路“第 k 步新建的那个文件的文件名”接受原名与当前名（G-06）**：按题面重放新建 / 重命名 / 删除，原名和回忆时的当前名都算对（detail 标 `recall_current_name_lines`）。改判分不改题面，题目指纹不变。受影响 5 题：12-1、32-100、40-102、44-103（main）与 38-105（reserve，两处）。
+- **INI 配置题支持行内注释（G-19）**：`debug = false ; prod` 按注释处理，关闭 `%` 插值。
+
+#### 外部判分契约
+
+- **Office-Bench v5 默认阈值改为 100（G-08，`bench/grade.py`、`bench/external_suite.py`）**：清单没写 `pass_q_min` 时满分才算通过；此前默认 0，`{"Q":0,"valid":true}` 也判通过。detail 记录实际阈值。
+- **外部判分输出解析（G-17）**：新增 `{result_file}` 占位符，命令模板里有它时只读这个文件里的成绩；否则从 stdout 取最后一个带已知契约键的 JSON 对象。`passed` 契约只给 `score` 时必须同时给 `score_max`。
+- **拒绝自相矛盾的成绩（G-18）**：`pass=true` 而 `frac=0`、`exact=false` 而 100 分、`exact=true` 而不到 100 分一律判无效（grader_error）。`pass=false` 而 `frac=1` 是正常情况，不拦。
+- **结构兜底不进正确率（G-09，`bench/grade_runs.py`）**：`office_structural` 的结果记为 `graded=false`、`grade_status=structural_only`，结构是否通过记在 `structural_pass`；接上真值判分器后再跑 `grade` 会自动重评。
+
+#### 泄漏自检
+
+- **leakcheck 拆成两级（下游 #13、#3 的正则部分、G-20，`bench/leakcheck.py`）**：硬拦截词（答案 / 判分产物 / 题号 / 隐藏测试 / 私有真值库，路径分隔符算进去）任何位置命中都拦，补上了此前漏检的 `/tmp/dshb_grade/.../hidden/tests.json`、`AppData\Local\Temp\dshb_grade`、`tests.json`、`grade.py`、`score_one.py`、`private_root`、`expected_output`、`solution_ref.py`、`the correct option is`。软词（bench、ops、arms、presets、needle、lcb、manifest、task_id…）在题面和工作目录内容里仍需逐条放行，在运行环境里只提示不拦；路径里只认完整组件。`leakcheck.RX` 只含硬拦截，包目录 `dsh-bench-v1.3.x`、包内 `.venv` 不再被 doctor / `clean_env` 当成泄漏。
+
+#### 题库、套件与参考解
+
+- **office-ssb-414-20 判分区改为 `'Sheet1'!A1:A18`（G-03）**：金标准里 "Invoice No." 在 A1、A4:A18 全空，此前少删一行、或清空后在 A1 随便写字都能通过。`build_public.py` 增加 `SSB_POSITION_FIX`，重建题库时保留修正。其余 19 道 SSB 题已逐格扫描，没有同类问题。
+- **office-ssb-105-24 判分区补上 K 列，改为 `'Open'!C2:C23,'Open'!K2:K23`**：题面要求 C、K 两列都替换，上游判分区只有 C 列。现在只换 C 或只换 K 都判错。
+- **know-mmlupro-1706 移出主测到候补（G-10）**：上游标准答案 C（ex post facto）在现行美国法下已过时（Collins v. Youngblood、Ramos v. Louisiana）。不改上游答案，`role` 改为 `reserve`，`task.json` 新增 `role_note`；`tools/build_public.py` 的 `ROLE_OVERRIDE` 保证重建题库时保留。
+- **全部 59 道编程题补参考解（下游 #10）**：答案包 `hidden/reference/` 放参考解（LCB 33、Polyglot Python 13、Polyglot JS 7、工程题 6；Exercism 题取自 Aider polyglot-benchmark 的官方 example，工程题取自 `audit_plugin_exec` 的独立修复，LCB 为独立实现并逐题过全部隐藏用例，含集成时补上的 code-lcb-abc398_g、code-lcb-arc191_d）。`selftest.py` 要求参考解必过，并新增“作弊答卷必须判错”：子目录 conftest 改报告、导入时改断言、package.json jest 钩子、导入时改 `test()`、LCB 解法读隐藏测试。
+- **自审脚本覆盖全部办公族（G-24）**：`audit_office_exec.py` 补 budget / config / minutes 三族的独立解，有题却没有解题函数的族直接判失败；`tools/build_suites.py --help` 不再重写套件文件，新增 `--check`。
+
+### 运行与隔离
+
+#### 记账与计时
+
+- **上游流式中途断开也记账（R-01）**：记账代理在上游已发出 `message_start` 后断开、超时，或 content-length 没收满就关连接时，照样写一行用量日志，带 `incomplete: true`、`upstream_error` 和截至断开时已解析到的 usage。阶段对账的上游错误率也把 `incomplete` 行算进去。
+- **`/__tag` 需要令牌（R-08）**：每个记账代理启动时生成随机令牌，只保存在 runner 进程里；被测进程不带令牌改标签得到 403，标签不变，收尾时提示拒绝次数。`/__health` 不再返回当前标签。docker 代理通过 `--tag-token-env` 从环境变量读令牌。
+- **补写推导出的缓存未命中 token（R-21，下游 #9）**：上游只返回 `prompt_tokens` 和缓存命中数时，用量日志另写 `derived.prompt_cache_miss_tokens`（= prompt_tokens − 命中数），标明是推导值，与上游原值分开放。
+- **`wall_s` 只算最后一次成功尝试（R-03）**：熔断排队、供应商退避和之前失败的尝试分开记录，字段为 `queue_s`、`backoff_s`、`attempts_wall_s`、`attempt_windows`。
+
+#### 中断、续跑与数据完整性
+
+- **Windows 下 Ctrl+C 不再被记成 `exit1` 答错（R-02）**：中断收尾杀掉的进程先登记；`stop` 置位或进程在登记表里时一律记为 `interrupted`，不判分，续跑补跑。不依赖退出码。
+- **中断竞态与关窗口（R-13）**：进程启动后立刻再查一次 `stop`；主线程等线程 join 完后再杀一轮；注册 `SIGBREAK`；Windows 上用 `SetConsoleCtrlHandler` 处理关窗口、注销和关机事件。
+- **jsonl 截断不再卡住续跑，也不再吞掉下一条记录（R-06）**：新增 `integrity.iter_jsonl`（二进制读取、逐行解码，坏行跳过）与 `integrity.append_jsonl`（末尾不是换行先补换行，一次 `os.write` 写整行，再 `fsync`）。续跑、对账、smoke、forget、retry、status、calibrate 都改用这两个函数。
+- **运行目录锁（R-16）**：`runs/` 下加独占锁 `_run.lock`（POSIX flock，Windows msvcrt）。同一目录同时跑第二个 bench 直接退出（退出码 2）并提示占用者。
+
+#### 阶段对账与重跑
+
+- **timeout / exitN 是有效样本（R-07）**：阶段对账把已判分的终态（ok / timeout / exitN）算作完成，按臂显示失败样本数；各臂失败样本比例相差超过 `failure_rate_warn_pp`（默认 10 个百分点）时提示，不判失败。
+- **`retry` 默认只清 `provider_error`（R-07）**：要清 timeout/exitN 必须显式加 `--i-know-this-biases`，否则拒绝执行（退出码 2），文件不动。重跑后的新记录带 `resampled`。
+
+#### 门禁与保真
+
+- **setup 通行证（R-05）**：setup 全绿时写 `runs/_setup/verified_<实验id>.json`（各臂 dump 哈希与保真结果）。smoke/pre/stage1/stage2 开跑前要求当前实验 id 有通行证；setup 之后改覆盖层、插件或 DSH 版本，实验 id 变化，须重新 setup；确实要跳过用 `--unverified`，每条记录带 `unverified: true`。docker 模式做不了保真，不发通行证，开跑需要 `--unverified`。
+- **保真比较补漏（R-09）**：config 双向比较（合成配置里多出来的键也会报）；工具面按预设自己声明的 mode 求期望值，PTC 执行器参数纳入比较；认不出的 `!!js` 条件两边是同一表达式才算一致；预设 dump 缓存按 DSH 版本和启动器指纹命名；`find_preset_file` 只在该臂自己的 profile 里查找，同名多份时拒绝判定；setup 调保真检查时透传 `--config` 和 `--dsh-version`。
+- **放行表外置并按 DSH 版本分节（R-20，下游 #8）**：新增 `bench/fidelity_allow.yml`，保真检查按实际 `dsh --version` 选节，选不到就 fail-closed（返回 2）。每条放行必须写理由（reason）和复核版本（until）。
+- **独立的“允许缺席”表（R-18，下游 #4）**：新增 `absent_allow`，与 `allow` 分开。`tool-office` 写入这张表；`skill-filesystem` 改为逐键放行，只放行 `customSkillDirs`。
+
+#### 隔离
+
+- **作答侧 JS 工具包与判分侧分开（R-04）**：env 模式下 JS 题工作目录里的 `node_modules` 链接到只读副本（`<state_root>/k<代号>/`），不再直接链接判分器使用的 `~/.cache/nodekit`；每次 JS 运行后核对指纹，有改动记为 `nodekit_tampered`（同时算 `leak_suspect`），副本作废、下一题重建。
+- **`clean_env` 按前缀剥离 `DSHB_*` / `DSHBENCH_*`（R-12）**：经 docker 转发时同样剥离。
+- **docker 隔离粒度（R-14）**：每个槽独立的 internal 网络 `wk-int-<端口>`，代理停止时一并删除；默认只把该臂 profile 只读挂进容器，`DSH_HOME` 本身是 tmpfs，其它臂 profile 与凭据文件不进容器（`docker_home_mount: rw` 可退回旧行为）；当前路由的密钥只写 `-e 名字`，值不出现在命令行或 `docker inspect` 里。
+- **env + inline + 并行开跑前拒绝（R-15）**：env 模式下 `grading=inline` 只允许 `max_parallel=1`。
+- **事后偷看筛查补盲区（R-11）**：别的运行的随机 ID 裸出现、越过两层 `..` 去找答卷文件、列出两层以上的父目录也算命中；文件按块全量扫描，不再只看最后 2 MB；命中证据写进 `leak_evidence`。
+- **校准不再改写插件压测题（R-10）**：`calibrate --apply` 只改 role 为 main、reserve 或 dropped 的题。
+
+#### 体检、配置与 setup
+
+- **doctor 提示改准确，运行路径明确拦截（R-17，下游 #3）**：包根目录名命中关键词只给提示、不拦运行；`work_root`、`state_root`、`dsh_home`、dsh 启动程序和命令参数命中关键词或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝；单独指出被剥出 PATH 的包内 venv 并给出改法。
+- **固定 reasoning effort（R-19，下游 #6）**：新增 `reasoning_effort` / `reasoning_efforts`，写入本次运行覆盖层的 `agent-default-model.config.reasoningEffort` 和模型条目的 `reasoningEfforts`（deepseek 路线只写前者）。固定后进入实验 id；没设置时实验 id 不变，运行记录写明“provider 默认档”。
+- **doctor 题量口径（R-22，下游 #18）**：显示为“候选池 160 题（主测 103+候补 57）/ 题目目录共 170 题（另有 plugin_v1 套件 10 题）”。
+- **setup 预装 JS 有进度、超时不崩（R-23，下游 #19）**：npm install 分 [1/3]~[3/3] 打印进度，每 15 秒一行心跳，日志写到 `npm-install.log`；超时默认 900 秒，可用 `DSHB_NPM_TIMEOUT` 调；超时或失败时提示并跳过预装，setup 不再带着 traceback 退出。
+
+### 统计报告与发布
+
+- **功效估计不再把观测通过率当真值（S-01，`bench/analyze.py`、`bench/sample_size.py`、`bench/html_report.py`）**：每题通过率改用 Jeffreys 平滑 `(k+0.5)/(n+1)` 代入模拟；配对题少于 20 道或任一臂每题少于 2 遍时不输出功效并写明原因；报告注明这是近似值。此前 quick 套件每臂 1 遍时功效恒为 1.00。
+- **基线快照冻结事件级数据（S-02）**：快照记录带上 `events`，并写 `events_saved: true`；用旧快照对比时基线的事件列显示「快照未保存」，不再显示 0。
+- **「裁切后返工率」只算读取（S-03，`bench/events.py`）**：只有读取类工具、首词是读取命令的 shell 段、代码里有读文件写法的 run_code 才算返工；普通文件按规范路径匹配，只有 spill 文件按基名匹配。
+- **唯一主终点（S-04）**：报告读法提示改为「唯一主终点是配对 Δ正确率（题级 + 簇级）」，其余指标标为描述性；JSON 增加 `meta.primary_endpoint`。
+- **评分卡多重比较校正（S-05 / 下游 #11，`bench/scorecard.py`、`bench/html_report.py`）**：新增 `--adjust none|holm|bonferroni`，给出各轴配对 bootstrap 的 p 值与校正后 p 值；校正时区间放宽到 Bonferroni 水平。默认 `none`，并在 scorecard.md、scorecard.json 和 HTML 报告头写明「未做多重比较校正，各轴仅作描述」。
+- **CI 给「无参考解」题数设上限（S-06，`.github/workflows/ci.yml`、`release.yml`）**：`selftest` / `selftest-js` 解析 `no oracle=N`，超过上限即失败。全部编程题都有参考解后，上限 `SELFTEST_MAX_NO_ORACLE` / `SELFTEST_MAX_NO_ORACLE_SKIP_JS` 均为 0。
+- **发版门禁（S-07 / S-17 / 下游 #7，`.github/workflows/release.yml`、`tools/check_package.py`）**：`check_package.py` 新增版本一致性检查（README「版本：」行、下载示例、标题、CHANGELOG 最新条目都要与 VERSION 一致），CI 的 package job 也跑；`--versions-only --release` 要求 CHANGELOG 顶部不能还是 Unreleased；`--require-ci-green <提交>` 要求该提交已有一次 ci.yml 运行全部 job 成功；工作流加 `actions: read`；发版前离线检查补上 rehearse 与无参考解上限。
+- **非劣效最小样本门槛（S-08，`bench/analyze.py`）**：配对题少于 30 道或独立簇少于 10 个时写「样本不足，不下结论」；门槛可用 `--min-items` / `--min-clusters` 调整。quick 套件在 README 标明「只看方向」。
+- **McNemar 改为按题聚合的符号检验（S-09）**：每题先把各遍取平均再做精确二项检验；表头改为「按题符号检验 b/c, p」，JSON 加 `mcnemar_unit: "item"`。
+- **净正确率逐条机会校正（S-10）**：逐条计算 (对错−地板)/(1−地板) 后再平均，非选择题地板为 0。
+- **先取最新记录再排除（S-11）**：同一 (臂, 题, 指纹, 第几遍) 先取 ts 最新的一条，再判断是否排除；被覆盖时报告告警。
+- **币种与价表必须一致（S-12）**：currency 只接受 CNY / USD；USD 无美元价表、CNY 配美元价表无 `fx_usd_cny`、价表缺 cache_hit / cache_miss / output 都直接报错；报告头写明价表与汇率来源。
+- **会话事件逐文件解析（S-13）**与**兜底裁切正则只用于压缩正文（S-14）**：主会话与子 agent 的 seq 不再互相吞掉 prune；日志里恰好有「pruned 1200 chars」不再记成裁切。
+- **NaN / Infinity 不再让 HTML 空白（S-15）**：载荷与 JSON 输出先把 NaN / ±Inf 换成 null 再以 `allow_nan=False` 序列化；修复 HTML 读不到 scorecard.json（包在 `result` 里）的问题。
+- **评分卡口径（S-16）**：非劣效参考线与区间水平取自 `--margin` / `--conf`；外部套件单列不并入综合分；`--weighting difficulty` 不给 `--pre` 直接报错；预跑成绩与报告同一口径过滤；各轴 Δ 增加簇级区间。
+- **题量口径统一（S-18 / 下游 #14）**：全仓统一为「随包 170 = 候选池 160 + 插件压测 10；加 8 道 C-Eval = 178」；`check_package.py` 从 manifest 计算这几个数，README / THIRD-PARTY-DATA 里出现其它「1xx 道」即报错。
+- **跨平台语法检查（S-19 / 下游 #17）**：改为 `python -m compileall -q bench tools tests`，CI 的 Windows job 也跑。
+- **报告头写运行条件（S-20 / 下游 #12）**：每个臂写明 `max_parallel`、`slots_per_arm`、`slot_shards` 与 reasoning 档位；记录里没写时注明来源或「provider 默认档/未记录」；同臂不一致或各臂不同时告警。快照也保存这些字段。
+- **注释版本号（S-21 / 下游 #15）**：统计 / 报告 / 打包代码注释里的内部版本号已去掉。
+- **docs 改 ASCII 文件名（S-22 / 下游 #16）**：`设计.md` → `design.md`，`技术.md` → `technical.md`，`流程-校准.md` → `calibration-workflow.md`，`审计-v1.0.0.md` → `audit-v1.0.0.md`；新增 `docs/README.md` 对照。
+- **第三方许可证全文（S-23）**：新增 `LICENSES/`（Apache-2.0、MIT-Exercism、MIT-MMLU-Pro、CC-BY-SA-4.0），发布包带上，`check_package.py` 检查仓库与 zip 都不缺；`LICENSE` 开头写明代码 MIT、tasks/ 第三方题按 NOTICE 各自许可。
+
+### 集成（三路合并后的衔接修复）
+
+- **`_verify_graded_results` 放行 `structural_only`**：G-09 的结构兜底记录（`graded=false`）不再被自动判分后的核对当成“没评完”。
+- **jsonl 读取统一走 `integrity.iter_jsonl`**：判分（`grade_runs.py`）、报告（`analyze.py`）、预跑读取也改用它，截断的多字节尾行不再让读取或原地替换失败。
+- **报告读运行链路的新字段**：`incomplete` 的请求按缺账处理并计入上游错误；`derived.*` 推导值不参与计价；`unverified`、`resampled` 与 `experiment.reasoning_effort_label` 进报告头；本地工具耗时用 `attempts_wall_s` 并扣除 `queue_s` / `backoff_s`。
+- **旧 docs 文件名引用与 bench / tools / config 里的内部版本号清理**；`overlays/standard.patch.yml`、`overlays/native-ptc.patch.yml` 首行改为对齐 DSH 0.2.2 出厂预设（注释在实验 id 里被剥掉，实验 id 不变）。
+- **CI**：无参考解上限降到 0；`selftest-js` 加跑 `pytest tests/test_audit_grade.py -k js`（`DSHB_REQUIRE_JS=1`）。
+- **离线演练（`bench/mock/rehearse.py`）**：假 dsh、DSH_HOME、工作目录、状态目录放到包外，与真实部署要求一致，并断言 doctor 没有 ✘；mock 的 DSH 版本不在放行表里，保真检查仍 fail-closed。
+- **文档**：README、THIRD-PARTY-DATA、docs/design.md、docs/calibration-workflow.md 的题量改为 v1-core 103 / full 113 / permissive 90、候补 57、知识 7，并写明新特性（通行证与 `--unverified`、retry 新默认、reasoning 档位、`docker_home_mount`、`failure_rate_warn_pp`、`DSHB_NPM_TIMEOUT`、`fidelity_allow.yml`、doctor 新文案、判分时限系数、判分隔离与哨兵、评分卡 `--adjust`、`--min-items/--min-clusters`）；`config.example.json` 增加 `grade_time_scale`。
+- **测试**：新增 `tests/test_audit_p0.py`（28 项）、`tests/test_audit_grade.py`（74 项）、`tests/test_audit_run.py`（53 项）、`tests/test_audit_report.py`（39 项）、`tests/test_audit_integration.py`（集成衔接与文档口径）。`tests/test_core.py` 有几处断言随行为变化更新（套件题数 / 簇数、Q=92.5 且未写阈值不再通过、Docker 结构兜底记为未评分）。CI 的 `selftest-js` 以 `DSHB_REQUIRE_JS=1` 跑 JS 部分（缺 jest 视为失败）。
+
+### 行为变化与兼容性
+
+- **套件成员变化**：know-mmlupro-1706 由 main 改为 reserve。v1-core 104→103（独立簇 87→86）、full 114→113、permissive 91→90，quick 24 与 plugin-stress 10 不变；候选池仍是 160（主测 103 + 候补 57），随包 170、完整题单 178 不变。用旧套件跑出的成绩与新套件对比时，1706 不再配对。
+- **task_sha（题目指纹）**：本轮除 office-ssb-414-20、office-ssb-105-24（判分区修正，P0）外没有变化；know-mmlupro-1706 改 role 与 G-06 改判分都不改指纹，历史作答可直接重评。
+- **grading_id 全部变化**：`bench/grade.py` 改动（grading_id 含判分器文件摘要），加上 `tasks/_answers.bin` 重打包（59 道编程题新增 `hidden/reference/` 参考解），所有题的 grading_id 都与 1.3.1 不同。报告只配对同一评分标准的成绩，旧成绩先 `grade --regrade` 再与新成绩比较；用旧快照（`--baseline`）对比前也应在新判分器下重新导出。`grade_time_scale` ≠ 1 时 grading_id 另含系数。
+- **新配置键**：`reasoning_effort`、`reasoning_efforts`（默认 null，不改变实验 id）、`docker_home_mount`（默认 `profile-ro`）、`failure_rate_warn_pp`（默认 10）、`grade_time_scale`（默认 null = 1）。新文件 `bench/fidelity_allow.yml`。
+- **新默认值与行为**：`retry --status` 默认从 `provider_error,exit1` 改为 `provider_error`，清 timeout/exitN 须加 `--i-know-this-biases`；smoke/pre/stage1/stage2 没有 setup 通行证时拒绝开跑（`--unverified` 跳过），docker 模式必须加 `--unverified`；DSH 版本不在 `fidelity_allow.yml` 里时 setup 保真检查失败；docker 模式默认只读挂载本臂 profile；env + `grading=inline` 只允许 `max_parallel=1`；Office-Bench v5 未写 `pass_q_min` 时阈值为 100；结构兜底不再计入正确率；表格题不再用 LibreOffice 重算；评分卡默认不校正（`--adjust none`）；配对题 < 30 或簇 < 10 时不下非劣效结论；`check_package.py --versions-only --release` 在 CHANGELOG 顶部仍是 Unreleased 时失败。
+- **新落盘字段**：用量日志 `incomplete`、`upstream_error`、`derived.prompt_cache_miss_tokens`；运行记录 `queue_s`、`backoff_s`、`attempts_wall_s`、`attempt_windows`、`interrupted` 状态、`unverified`、`resampled`、`nodekit_tampered`、`leak_evidence`、`experiment.reasoning_effort_label`；成绩 detail `timeout` / `case` / `elapsed_s` / `cpu_s` / `limit_s` / `timeout_rerun`、`tampered` / `canary_problems`、`uncomputed_formula`、`recall_current_name_lines`；成绩 `grade_status=structural_only` 与 `structural_pass`；快照 `events`、`events_saved` 与运行条件；报告 JSON `meta.primary_endpoint`、`mcnemar_unit`；`runs/_setup/verified_<实验id>.json`、`runs/_run.lock`；`task.json` 的 `role_note`。
+
+### 已知残留
+
+- **同进程单元测试的固有限制（G-04 / G-23）**：被测源码与测试在同一进程里，只针对某个测试类打补丁、或返回“永远相等”的对象，哨兵拦不住；宿主机判分不设 `DSHB_GRADE_UID` 时被测进程与判分进程同用户。相关回归测试是进程内单测，没有覆盖真正跨用户 / 跨容器的攻击。
+- **R-11（事后偷看筛查）与 R-14（docker 隔离粒度）只部分修复**：筛查仍是启发式；docker 隔离改动与 Windows 专用改动（R-02 / R-13 / R-16 的 Windows 分支）未在真机上验证。
+- **R-09 的 config 双向比较**可能在新 DSH 版本上报出此前不报的差异；**R-20 的放行表目前只有 DSH 0.2.2 一节**，换任何其它版本都会让 setup 保真检查失败，需要先登记。
 
 ## 1.3.1 — v1.3.0 两轮深度审计修复（21 项 P1/P2）
 

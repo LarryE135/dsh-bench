@@ -1,4 +1,4 @@
-# ptc 臂（原生 PTC）专用覆盖层（v1.9.1 校准：对齐出厂 `ptc` preset）
+# ptc 臂（原生 PTC）专用覆盖层（对齐 DSH 0.2.2 出厂 `ptc` preset；换 DSH 版本后用 setup 的保真检查复核，放行表见 bench/fidelity_allow.yml）
 # 来源：DSH 出厂 ptc preset（order 2）。与 headless 出厂组合包的三处真实差异：
 #   1) 工具面：预设里"只挂 tool-executor-ptc、不挂 tool-executor-native"；headless 无法卸载行，
 #      等价做法 = 关原生执行器、开 PTC 执行器（dsh 0.2.2-rc.1 没有 tool-presentation 行，

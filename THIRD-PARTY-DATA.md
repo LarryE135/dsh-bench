@@ -3,7 +3,7 @@
 DSH-Bench 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公/长任务 + 10 道插件压测）+ **114 道来自 6 个公开数据集**。
 其中 C-Eval 的 8 道因为 **CC BY-NC-SA 4.0**（非商用 + 相同方式共享）**不随仓库发布**，
 只披露题号（`manifest/upstream.json`）；要用 `python bench/fetch_data.py --provider ceval` 抓回本地。
-**所以本包直接可跑的是 170 道**（候选池 160 = 104 v1 主测 + 56 候补，另 10 道插件压测；100% 商业友好套件见 `suites/permissive.json`，共 91 题）。
+**所以本包直接可跑的是 170 道**（候选池 160 = 103 v1 主测 + 57 候补，另 10 道插件压测；100% 商业友好套件见 `suites/permissive.json`，共 90 题）。
 逐题的对应关系见 `manifest/manifest.csv`（`source` / `source_id` / `license` 三列，170 行无空值）；
 不随包发布的 8 道见 `manifest/upstream.json`（`source_id` + 内容哈希）。
 
@@ -33,7 +33,7 @@ DSH-Bench 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公
 ## 如果你要再分发
 
 - 只发**自建 64 题 + 代码**：可以，MIT/CC0。
-- 发**商业友好套 `suites/permissive.json`（91 题）**：不含 LCB 研究题与 C-Eval 非商用题。
+- 发**商业友好套 `suites/permissive.json`（90 题）**：不含 LCB 研究题与 C-Eval 非商用题。
 - 发**本包全部 170 题**：需要同时满足上表每一行的条件，尤其 LCB 的研究用途限制。
 - 发**含 C-Eval 的全量 178 题**：那 8 道是非商用 + 相同方式共享，抓回后由**你自己的使用范围**承担这两条义务，
   不要再放进公开仓库。

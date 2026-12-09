@@ -222,3 +222,72 @@ def test_fidelity_policy_stays_fail_closed_for_mock_version():
     with pytest.raises(preset_fidelity.PolicyError):
         preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "mock-dsh 0.2.1-rc.5")
     assert preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "0.2.2-rc.5")["id"] == "dsh-0.2.2-rc"
+
+
+# ---------------------------------------------------------------- 9. 文档口径与新特性说明（集成收尾）
+
+def _suite_size(name):
+    return len(json.loads((ROOT / "suites" / f"{name}.json").read_text(encoding="utf-8"))["task_ids"])
+
+
+def _role_counts():
+    import csv
+    with open(ROOT / "manifest" / "manifest.csv", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    return {r: sum(x["role"] == r for x in rows) for r in ("main", "reserve", "suite")}
+
+
+def test_docs_suite_counts_follow_suite_files():
+    core, full, perm, quick = (_suite_size(n) for n in ("v1-core", "full", "permissive", "quick"))
+    roles = _role_counts()
+    assert (core, roles["main"], roles["reserve"]) == (103, 103, 57)  # G-10：know-mmlupro-1706 移到候补
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for frag in (f"`v1-core` {core} 题", f"`permissive` {perm} 题", f"`full` {full} 题", f"`quick` {quick} 题",
+                 f"{roles['main']} v1 主测 + {roles['reserve']} 候补", "知识 7"):
+        assert frag in readme, frag
+    design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
+    assert f"{roles['main']} 道主测 + {roles['reserve']} 道候补" in design
+    assert "| 知识 | 7 |" in design and "| MMLU-Pro | 7 |" in design
+    tpd = (ROOT / "THIRD-PARTY-DATA.md").read_text(encoding="utf-8")
+    assert f"共 {perm} 题" in tpd and f"（{perm} 题）" in tpd
+    stale = re.compile(r"104 ?(?:道|题|v1|主测)|114 ?题|91 ?题|56 ?(?:道|候补)")
+    for name in ("README.md", "THIRD-PARTY-DATA.md", "docs/design.md", "config.example.json"):
+        assert not stale.search((ROOT / name).read_text(encoding="utf-8")), name
+
+
+def test_overlay_headers_have_no_internal_calibration_version():
+    for p in (ROOT / "overlays").glob("*.yml"):
+        assert not re.search(r"v1\.\d+\.\d+", p.read_text(encoding="utf-8").splitlines()[0]), p.name
+
+
+def test_readme_documents_new_switches():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for key in ("--unverified", "verified_<实验id>.json", "--i-know-this-biases", "reasoning_effort", "reasoning_efforts",
+                "docker_home_mount", "failure_rate_warn_pp", "DSHB_NPM_TIMEOUT", "bench/fidelity_allow.yml",
+                "DSHB_GRADE_TIME_SCALE", "grade_time_scale", "--time-scale", "grade.py --calibrate", "canary",
+                "--adjust holm", "bonferroni", "--min-items", "--min-clusters"):
+        assert key in readme, key
+
+
+def test_no_stale_retry_example_without_bias_flag():
+    for p in [ROOT / "README.md", ROOT / "CONTRIBUTING.md", *sorted((ROOT / "docs").glob("*.md"))]:
+        if p.name == "audit-v1.0.0.md":
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if "retry --status provider_error,exit1" in line:
+                assert "--i-know-this-biases" in line, (p.name, line)
+
+
+def test_changelog_has_single_unreleased_section_with_groups():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert text.count("## Unreleased") == 1
+    unrel = text.split("## Unreleased", 1)[1].split("\n## ", 1)[0]
+    for head in ("### 判分与题库", "### 运行与隔离", "### 统计报告与发布", "### 集成", "### 行为变化与兼容性"):
+        assert head in unrel, head
+    for fact in ("know-mmlupro-1706", "task_sha", "grading_id", "_answers.bin"):
+        assert fact in unrel, fact
+
+
+def test_config_example_documents_grade_time_scale():
+    cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
+    assert "grade_time_scale" in cfg and cfg["grade_time_scale"] is None
