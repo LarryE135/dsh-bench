@@ -48,7 +48,7 @@ def extract_usage(obj, acc):
             acc["web_search_requests"] = st["web_search_requests"]  # 服务端联网搜索次数（可能按次计费）
         pd = u.get("prompt_tokens_details") or {}
         if isinstance(pd.get("cached_tokens"), int):
-            acc["prompt_cache_hit_tokens"] = pd["cached_tokens"]  # v1.7.2：OpenAI 口径的缓存命中
+            acc["prompt_cache_hit_tokens"] = pd["cached_tokens"]  # OpenAI 口径的缓存命中
         d = u.get("completion_tokens_details") or {}
         if isinstance(d.get("reasoning_tokens"), int):
             acc["reasoning_tokens"] = d["reasoning_tokens"]
@@ -139,8 +139,8 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def handle_one_request(self):
-        # v1.7.3：DSH 有时会主动断开（重试/取消），这里安静收场并计数，不再往日志里刷 traceback
-        # v1.9.1：Windows 上客户端中途断开抛的是 ConnectionAbortedError(10053)，它和 ConnectionResetError 同属
+        # DSH 有时会主动断开（重试/取消），这里安静收场并计数，不再往日志里刷 traceback
+        # Windows 上客户端中途断开抛的是 ConnectionAbortedError(10053)，它和 ConnectionResetError 同属
         # ConnectionError 但互不继承；只写前者的结果是正式跑 1300+ 次时 stderr 被 traceback 刷屏（实测冒烟已复现）。
         try:
             super().handle_one_request()
@@ -188,7 +188,7 @@ class H(BaseHTTPRequestHandler):
             if hk.lower() not in existing_low:
                 hdrs[hk] = hv
         if getattr(self.server, "inject_usage", False) and body and "/chat/completions" in self.path:
-            try:  # v1.7.2：走 OpenAI 兼容网关时，流式默认不带 usage；不注入就无法记账
+            try:  # 走 OpenAI 兼容网关时，流式默认不带 usage；不注入就无法记账
                 o = json.loads(body)
                 if o.get("stream") and not o.get("stream_options"):
                     o["stream_options"] = {"include_usage": True}
@@ -266,11 +266,11 @@ class H(BaseHTTPRequestHandler):
                 self.server.dropped = getattr(self.server, "dropped", 0) + 1
 
 class Server(ThreadingHTTPServer):
-    allow_reuse_address = os.name != "nt"  # v1.5：Windows 上地址复用 = 允许两个进程抢同一端口，必须关掉
+    allow_reuse_address = os.name != "nt"  # Windows 上地址复用 = 允许两个进程抢同一端口，必须关掉
     daemon_threads = True
 
     def handle_error(self, request, client_address):
-        # v1.9.1：连接级异常（客户端断开/取消）由服务端兜底静默计数；真正的转发错误在 _forward 里已经记进日志
+        # 连接级异常（客户端断开/取消）由服务端兜底静默计数；真正的转发错误在 _forward 里已经记进日志
         self.dropped = getattr(self, "dropped", 0) + 1
 
 

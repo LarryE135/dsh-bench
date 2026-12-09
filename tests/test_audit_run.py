@@ -707,13 +707,20 @@ def test_r16_run_slots_exits_2_when_locked(tmp_path, monkeypatch):
 
 
 def test_r17_path_hazards(tmp_path):
+    # 判分线（下游 #3 / G-20）把关键词拆成硬拦截 / 软提示两级后，包目录名 dsh-bench-v1.3.0 只是软词：
+    # 放在包下面的路径记 suspect（事后筛查会疑似偷看），命中硬词（判分产物 / 答案）的路径才 block。
     pkg = tmp_path / "dsh-bench-v1.3.0"
     pkg.mkdir()
     cfg = {"work_root": str(tmp_path / "wk"), "state_root": str(tmp_path / "st"), "dsh_home": str(pkg / "home")}
     hz = isolation.path_hazards(cfg, leakcheck.RX, [sys.executable, str(pkg / "dsh.js")], root=str(pkg))
     names = {(lvl, n) for lvl, n, _, _ in hz}
-    assert ("block", "dsh_home") in names and ("block", "dsh 命令参数") in names
+    assert names == {("suspect", "dsh_home"), ("suspect", "dsh 命令参数")}
     assert not any(n in ("work_root", "state_root") for _, n in names)        # 包根目录名本身不拦中性运行目录
+    hard = tmp_path / "dshb_grade"; hard.mkdir()
+    hz_hard = isolation.path_hazards(dict(cfg, dsh_home=str(hard / "home")), leakcheck.RX,
+                                     [sys.executable, str(hard / "dsh.js")], root=str(pkg))
+    names_hard = {(lvl, n) for lvl, n, _, _ in hz_hard}
+    assert ("block", "dsh_home") in names_hard and ("block", "dsh 命令参数") in names_hard
     neutral = tmp_path / "e1pkg"; neutral.mkdir()
     hz2 = isolation.path_hazards(dict(cfg, dsh_home=str(neutral / "home")), leakcheck.RX, None, root=str(neutral))
     assert [(l, n) for l, n, _, _ in hz2] == [("suspect", "dsh_home")]
@@ -724,12 +731,18 @@ def test_r17_run_precheck_blocks_and_venv_detected(tmp_path, monkeypatch):
     venv = pkg / ".venv" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text("")
-    cfg = slot_cfg(tmp_path, dsh_home=str(pkg / "home"))
     monkeypatch.setattr(bench, "ROOT", str(pkg))
+    # 包目录名只是软词：dsh_home 放在包下不拦（只在 doctor 里提示疑似偷看风险）
+    assert bench.run_precheck(slot_cfg(tmp_path, dsh_home=str(pkg / "home")), [("std", [0])], False, "after") == []
+    # 命中硬词的路径开跑前就拦
+    cfg = slot_cfg(tmp_path, dsh_home=str(tmp_path / "hidden_tests" / "home"))
     errs = bench.run_precheck(cfg, [("std", [0])], False, "after")
     assert errs and "dsh_home" in errs[0]
-    monkeypatch.setenv("PATH", str(venv) + os.pathsep + os.environ.get("PATH", ""))
-    assert str(venv) in isolation.stripped_path_entries(leakcheck.RX)
+    # 包内 venv（软词路径）不再被剥出 agent 的 PATH（下游 #3）；硬词路径里的仍会被剥
+    hard_bin = tmp_path / "dshb_grade" / "bin"; hard_bin.mkdir(parents=True)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(venv), str(hard_bin), os.environ.get("PATH", "")]))
+    stripped = isolation.stripped_path_entries(leakcheck.RX)
+    assert str(venv) not in stripped and str(hard_bin) in stripped
 
 
 def test_r17_doctor_hint_is_accurate():

@@ -21,7 +21,7 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import events as _events, external_suite, provenance, sample_size, suites  # noqa: E402
+import events as _events, external_suite, integrity, provenance, sample_size, suites  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 MIN_CLUSTERS = 2
@@ -114,18 +114,13 @@ def pre_pass_rates(paths, arm=None):
     同一道题有多个指纹时只用最新的那个版本。返回 {task_id: (task_sha, [pass...])}。"""
     latest = {}
     for fp in paths:
-        with open(fp, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(r, dict) or "task_id" not in r or (arm and r.get("arm") not in (None, arm)):
-                    continue
-                key = (r["task_id"], task_version(r), r.get("rep"))
-                if key in latest and float(r.get("ts") or 0) < float(latest[key].get("ts") or 0):
-                    continue
-                latest[key] = r
+        for r in integrity.iter_jsonl(fp):  # 截断在多字节字符中间的末行 / 坏行跳过，不崩
+            if "task_id" not in r or (arm and r.get("arm") not in (None, arm)):
+                continue
+            key = (r["task_id"], task_version(r), r.get("rep"))
+            if key in latest and float(r.get("ts") or 0) < float(latest[key].get("ts") or 0):
+                continue
+            latest[key] = r
     by_task = defaultdict(lambda: defaultdict(list))
     newest = {}
     for (tid, sha, _), r in latest.items():
@@ -396,17 +391,12 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
     for p in sorted(glob.glob(os.path.join(runs, "results_*.jsonl"))):
-        with open(p, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if platform and (r.get("host") or "unknown") != platform:
-                    continue
-                r = scope(r) if scope is not None else r
-                if r is not None:
-                    candidates.append(r)
+        for r in integrity.iter_jsonl(p):  # 截断在多字节字符中间的末行 / 坏行跳过，不崩
+            if platform and (r.get("host") or "unknown") != platform:
+                continue
+            r = scope(r) if scope is not None else r
+            if r is not None:
+                candidates.append(r)
     live = [r for r in candidates if r.get("arm") != baseline_arm] if baseline_arm else candidates
     selected = provenance.select_experiment(live, experiment)
     if experiment and live and not any(provenance.experiment_id(r) == selected for r in live):
@@ -439,11 +429,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     use = defaultdict(lambda: defaultdict(float))  # tag -> metric
     req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok, dur_s)]
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
-        for l in open(p, encoding="utf-8"):
-            try:
-                u = json.loads(l)
-            except Exception:
-                continue
+        for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
             if not u.get("tag"):
                 continue
             m = use[u["tag"]]
@@ -452,9 +438,16 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             m["api_s"] += dur
             m["tool_calls"] += u.get("tool_calls", 0) or 0
             # 按协议核对计价所需的完整输入+输出 token 字段；缺任一侧（如只有输入缺输出）时保留请求/耗时，但记为缺账
+            # 只读上游原样回的顶层字段；代理推导的 derived.prompt_cache_miss_tokens（审计 R-21）只是给外部脚本的参考值，
+            # 不当上游值计价——这里的 usage_token_counts 已经能从 prompt_tokens − 命中 算出同一个数
             counts = usage_token_counts(u)
             st_code = u.get("status")
             is_ok_http = (st_code is None) or (isinstance(st_code, (int, float)) and not isinstance(st_code, bool) and 200 <= int(st_code) < 300)
+            incomplete = bool(u.get("incomplete"))  # 审计 R-01：上游中途断开，上游多半已计费、但 token 没收全
+            if incomplete or not is_ok_http:
+                m["upstream_errors"] += 1
+            if incomplete:
+                m["incomplete_requests"] += 1
             if counts is not None:
                 m["usage_ok_requests"] += 1
                 for k, v in counts.items():
@@ -462,7 +455,8 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                 m["reasoning"] += u.get("reasoning_tokens", 0) or 0
                 prompt = sum(counts.get(k, 0) for k in INPUT_TOKEN_FIELDS)
                 req_seq[u["tag"]].append((float(u.get("ts") or 0.0), prompt, dur))
-            elif is_ok_http:
+            if incomplete or (counts is None and is_ok_http):
+                # 中途断开的请求即使带了部分 usage 也算缺账：费用只是下限，整条运行从费用比与成本图剔除
                 m["usage_missing_requests"] += 1
     for tag, seq in req_seq.items():
         seq.sort(key=lambda x: x[0])
@@ -551,6 +545,14 @@ def pct(vals, p):
     return s[idx]
 
 
+def active_wall(r):
+    """一条记录里 DSH 真正在跑的总时间：各次尝试之和（含供应商重试前失败的那几次），不含排队与退避。"""
+    aw = r.get("attempts_wall_s")
+    if isinstance(aw, list) and aw and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in aw):
+        return float(sum(aw))
+    return float(r.get("wall_s") or 0.0)
+
+
 def diagnostics(recs):
     """从代理、运行日志与事件流计算插件级诊断指标（轮次、工具密度、首轮/峰值上下文、API vs 本地工具耗时、
     代理早压缩信号，以及 v1.3 事件级工具耗时、裁切返工率与真实压缩事件）。"""
@@ -562,9 +564,14 @@ def diagnostics(recs):
     first_p = [r["usage"].get("first_prompt", 0.0) for r in with_u if r["usage"].get("first_prompt", 0.0) > 0]
     peak_p = [r["usage"].get("peak_prompt", 0.0) for r in with_u if r["usage"].get("peak_prompt", 0.0) > 0]
     api_list = [r["usage"].get("api_s", 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0]
-    local_list = [max(0.0, float(r.get("wall_s") or 0.0) - r["usage"].get("api_s", 0.0))
+    # 审计 R-03：wall_s 现在只含最后一次真正跑 DSH 的时间；同一记账 tag 下 API 耗时却含了供应商重试前几次尝试的请求。
+    # 本地工具耗时 = 各次尝试的 DSH 运行时间之和（attempts_wall_s，旧记录退回 wall_s）− API 耗时；
+    # 熔断排队 queue_s 与供应商退避 backoff_s 不是 agent 在干活，单独列出、不算进本地工具耗时。
+    local_list = [max(0.0, active_wall(r) - r["usage"].get("api_s", 0.0))
                   for r in with_req if r["usage"].get("api_s", 0.0) > 0]
-    wall_with_api = sum(float(r.get("wall_s") or 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0)
+    wall_with_api = sum(active_wall(r) for r in with_req if r["usage"].get("api_s", 0.0) > 0)
+    queue_s = sum(float(r.get("queue_s") or 0.0) for r in rs)
+    backoff_s = sum(float(r.get("backoff_s") or 0.0) for r in rs)
     comp_runs = [r for r in with_u if r["usage"].get("compactions", 0) > 0]
     nocomp_runs = [r for r in with_u if r["usage"].get("compactions", 0) == 0]
     tot_turns = sum(turns); tot_tools = sum(tools)
@@ -636,6 +643,8 @@ def diagnostics(recs):
         "api_h": sum(api_list) / 3600.0,
         "local_h": sum(local_list) / 3600.0,
         "local_share": sum(local_list) / max(wall_with_api, 1e-9) if wall_with_api > 0 else 0.0,
+        "queue_h": queue_s / 3600.0,
+        "backoff_h": backoff_s / 3600.0,
         "local_p50": pct(local_list, 0.5),
         "has_api_timing": bool(api_list),
         # v1.3 事件级归因
@@ -836,6 +845,15 @@ def _condition_value(row, key):
     for src in (row, row.get("experiment"), row.get("run_conditions"), row.get("concurrency")):
         if isinstance(src, dict) and src.get(key) not in (None, ""):
             return src[key]
+    if key == "reasoning_effort":
+        # 运行链路（审计 R-19）落盘为 experiment.reasoning_effort（固定档位时才有值）、
+        # experiment.reasoning_effort_mode（pinned / provider-default）、experiment.reasoning_effort_label（显示用）。
+        # 没固定档位时 reasoning_effort 是 null，但 mode/label 明确记了“provider 默认档”，不能当成未记录。
+        exp = row.get("experiment") if isinstance(row.get("experiment"), dict) else {}
+        if exp.get("reasoning_effort_label"):
+            return exp["reasoning_effort_label"]
+        if exp.get("reasoning_effort_mode") == "provider-default":
+            return "provider 默认档"
     return None
 
 
@@ -1071,6 +1089,28 @@ def main():
     for w in cond_warn:
         report_data["meta"]["warnings"].append(w)
         L.append(f"> ⚠ {w}\n")
+    # 运行链路新字段（审计 R-05 / R-07）：unverified = 没有 setup 全绿通行证、显式 --unverified 开跑；
+    # resampled = 这一格 (题, 遍) 之前的记录被 retry/forget 清掉过几次后重抽
+    report_data["meta"]["unverified"] = {}
+    report_data["meta"]["resampled"] = {}
+    for arm in sorted(res):
+        if a.baseline and arm == a.base:
+            continue
+        rows = list(res[arm].values())
+        n_unv = sum(bool(r.get("unverified")) for r in rows)
+        res_rows = [int(r.get("resampled") or 0) for r in rows if int(r.get("resampled") or 0) > 0]
+        report_data["meta"]["unverified"][arm] = n_unv
+        report_data["meta"]["resampled"][arm] = {"rows": len(res_rows), "cleared": sum(res_rows)}
+        if n_unv:
+            w = (f"臂 {arm} 有 {n_unv}/{len(rows)} 条计分记录是 --unverified 跑的（该实验没有 setup 全绿通行证："
+                 "金丝雀 / 预设保真 / 启动探针没过或没跑），运行环境未核实，结论只能作参考")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
+        if res_rows:
+            w = (f"臂 {arm} 有 {len(res_rows)} 格（题, 遍）是清掉旧记录后重抽的（共清掉 {sum(res_rows)} 次，记录字段 resampled）；"
+                 "清掉的若是 timeout/exitN 这类有效失败样本，会系统性抬高正确率")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
     if PRICE_NOTE:
         L.append(f"{PRICE_NOTE}；币种 {CUR}\n")
     for arm, n_sup in sorted(SUPERSEDED.items()):
@@ -1101,10 +1141,19 @@ def main():
             "usage_missing": sum(bool(r.get("usage_missing", not r["usage"].get("requests"))) for r in rs),
             "blocked": sum(not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {}) for r in omitted),
         }
+        # 上游错误率（审计 R-01）：用量日志里非 2xx 与中途断开（incomplete）的请求
+        hrow["upstream_requests"] = int(sum(float((r.get("usage") or {}).get("requests") or 0) for r in rs))
+        hrow["upstream_errors"] = int(sum(float((r.get("usage") or {}).get("upstream_errors") or 0) for r in rs))
+        hrow["upstream_incomplete"] = int(sum(float((r.get("usage") or {}).get("incomplete_requests") or 0) for r in rs))
         report_data["health"].append(hrow)
         L.append(f"| {arm} | {hrow['ok']} | {hrow['timeout']} | "
                  f"{hrow['exit_nonzero']} | {hrow['grader_error']} | "
                  f"{hrow['leak_suspect']} | {hrow['usage_missing']} | {hrow['blocked']} |")
+    for hrow in report_data["health"]:
+        if hrow.get("upstream_errors"):
+            L.append(f"\n> 上游（{hrow['arm']}）：{hrow['upstream_requests']} 次请求，非 2xx 或中途断开 {hrow['upstream_errors']} 次"
+                     f"（{hrow['upstream_errors'] / max(hrow['upstream_requests'], 1) * 100:.1f}%；其中中途断开 {hrow['upstream_incomplete']} 次，"
+                     "断开的请求按缺账处理）")
     L.append("\n## 各臂总览\n")
     L.append("| 臂 | 次数 | 正确率 | 记账覆盖 | 缓存命中 tok | 普通输入 tok | 5 分钟写入 tok | 1 小时写入 tok | 输出 tok | 估算费用 " + CUR + " | 总耗时 h | 工具调用 | API 请求 | 每答对一题费用 " + CUR + " | 输出占费用 |")
     L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -1390,6 +1439,10 @@ def main():
                 f"{dg['tools_per_turn']:.2f} | {dg['first_p50']/1e3:.1f}k | {dg['peak_p50']/1e3:.1f}k/{dg['peak_p90']/1e3:.1f}k | "
                 f"{comp_cell} | {api_cell} | {loc_cell} |"
             )
+        if any(dg.get("queue_h") or dg.get("backoff_h") for dg in diag_by_arm.values()):
+            L.append("\n> 不计入本地工具耗时的等待：" + "；".join(
+                f"{arm} 熔断排队 {dg.get('queue_h', 0.0):.2f} h、供应商退避 {dg.get('backoff_h', 0.0):.2f} h"
+                for arm, dg in sorted(diag_by_arm.items())) + "（wall_s 只含最后一次尝试；本地工具耗时按各次尝试的运行时间之和减 API 耗时）")
         if any(dg["has_event_tools"] for dg in diag_by_arm.values()):
             L.append("\n## 工具级耗时、裁切返工与真实压缩归因\n")
             L.append("| 臂 | 事件工具调用 | 事件工具总耗时 s | 工具错误 | 裁切次数 (字数/tok) | 裁切后返工 (返工率) | 真实压缩 (耗时 s / 正确率) | LLM 重试 |")

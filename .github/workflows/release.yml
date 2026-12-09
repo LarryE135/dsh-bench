@@ -15,7 +15,7 @@ permissions:
   actions: read   # 读该提交的 ci.yml 运行结果（发版门禁）
 
 env:
-  SELFTEST_MAX_NO_ORACLE_SKIP_JS: '52'  # 与 ci.yml 保持一致
+  SELFTEST_MAX_NO_ORACLE_SKIP_JS: '0'   # 与 ci.yml 保持一致
 
 jobs:
   build-and-publish:

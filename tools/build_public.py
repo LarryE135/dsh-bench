@@ -252,7 +252,7 @@ def build_longbench(raw, out, pool, rng):
             if not s:
                 continue
             opts = [x["choice_A"], x["choice_B"], x["choice_C"], x["choice_D"]]
-            # v1.8.1：LongBench v2 抽到的正式题答案全是 B/C，只在两项里猜就有 50%。按固定种子洗牌选项，答案字母跟着换。
+            # LongBench v2 抽到的正式题答案全是 B/C，只在两项里猜就有 50%。按固定种子洗牌选项，答案字母跟着换。
             order = list(range(4)); random.Random(f"{SEED}-lb2-opts-{x['_id']}").shuffle(order)
             ans = "ABCD"[order.index("ABCD".index(x["answer"]))]
             opts = [opts[i] for i in order]

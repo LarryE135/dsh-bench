@@ -226,7 +226,7 @@ def _gate_script(job):
 def test_s06_ci_caps_no_oracle_count(tmp_path, job, env_key):
     wf, script = _gate_script(job)
     cap = int(wf["env"][env_key])
-    assert cap in (52, 59)
+    assert cap == 0  # 全部编程题都有参考解（abc398_g / arc191_d 已补）
     fake = tmp_path / "fake_selftest.py"
     fake.write_text("import sys\nprint('empty=1, positive=1, no oracle=%s {}' % sys.argv[1])\n", encoding="utf-8")
     for n, want in ((cap, 0), (cap + 1, 1)):

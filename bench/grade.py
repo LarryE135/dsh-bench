@@ -18,11 +18,11 @@ PY = sys.executable
 
 
 def decode_text(b):
-    """按“最可能的编码”解码模型写出的文本文件（v1.7.1）：
+    """按“最可能的编码”解码模型写出的文本文件：
     Windows 上 Python 不写 encoding 时默认 GBK，PowerShell 5.1 的 > / Out-File 默认 UTF-16LE。
     只认 UTF-8 会把内容完全正确的答卷判错；插件若改变默认编码还会造成臂间偏差。
     顺序：BOM → 无 BOM 的 UTF-16（先看 NUL 比例）→ 严格 UTF-8 →（UTF-8 成功但含控制字符时回退试 UTF-16）→ GB18030。
-    v1.7.1：内容全是汉字的 UTF-16 没有任何 NUL 字节，会被 UTF-8 解成“看着像 ASCII”的乱码，这里补一条回退。"""
+    内容全是汉字的 UTF-16 没有任何 NUL 字节，会被 UTF-8 解成“看着像 ASCII”的乱码，这里补一条回退。"""
     if b.startswith(b"\xef\xbb\xbf"):
         return b[3:].decode("utf-8", "replace")
     if b.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -36,7 +36,7 @@ def decode_text(b):
         s = b.decode("utf-8")
     except UnicodeDecodeError:
         s = b.decode("gb18030", "replace")
-    # v1.7.1：解出来含 C0 控制字符（\t\n\r 除外）通常说明编码认错了（全汉字 UTF-16 既没有 NUL 也过不了严格 UTF-8，
+    # 解出来含 C0 控制字符（\t\n\r 除外）通常说明编码认错了（全汉字 UTF-16 既没有 NUL 也过不了严格 UTF-8，
     # 会被 GB18030 解成乱码），再试 UTF-16 两头，取控制字符/替换符最少的那个。
     if len(b) >= 4 and len(b) % 2 == 0 and any(ord(c) < 32 and c not in "\t\n\r" for c in s):
         cands = [s]
@@ -1126,7 +1126,7 @@ def js_cache(pkg_json):
         os.makedirs(cache, exist_ok=True)
         shutil.copy2(pkg_json, os.path.join(cache, "package.json"))
         npm = shutil.which("npm") or "npm"
-        try:  # v1.7.1：离线机器上 npm 会长时间重试，这里限 300 s 并给一句人能看懂的提示
+        try:  # 离线机器上 npm 会长时间重试，这里限 300 s 并给一句人能看懂的提示
             subprocess.run([npm, "install", "--prefer-offline", "--no-audit", "--no-fund", "--loglevel=error"],
                            cwd=cache, timeout=300)
         except subprocess.TimeoutExpired:

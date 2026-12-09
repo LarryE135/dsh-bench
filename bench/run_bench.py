@@ -5,7 +5,7 @@
     python run_bench.py --arm std --reps 0 --only know-mmlupro-8263 --proxy-port 8701
 （单独跑时需先另开窗口：python usage_proxy.py --port 8701 --log runs/usage_std_r0.jsonl）
 
-每次运行（隔离设计详见 isolation.py 与 docs/设计.md 第 5 节）：
+每次运行（隔离设计详见 isolation.py 与 docs/design.md 第 5 节）：
   1. 生成随机 ID，工作目录 = <临时目录>/w/<ID>/work，从题目 workspace/ 复制一份干净的；
   2. 组装任务文本（prompting.render，各臂一致）；覆盖层复制成 1.yml、2.yml……，再加本次运行层
      （模型请求指向记账代理、会话/存储写到本次专属目录 → 每次都是全新会话，也看不到以前的会话）；
@@ -31,7 +31,7 @@ INTERRUPTED = set()  # 被中断收尾 kill_tree 掉的进程 pid（审计 R-02�
 TAG_TOKENS = {}  # 记账代理端口 -> /__tag 令牌（审计 R-08；bench.py 起代理时登记）
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机代理时绕过系统代理（开着 Clash 等工具时 urllib 会把 127.0.0.1 也转出去）
 
-# v1.9.2：供应商侧不可用必须和“这一臂没答出来”分开。
+# 供应商侧不可用必须和“这一臂没答出来”分开。
 # 2026-11-07 stage1 被 wb-proxy 账户池打空烧掉 844/990 次：exactly 这些错误的特征串（503 / 429 / 账户池耗尽），
 # 当时统统记成 exit1 并当成失败样本，等于把上游故障算成模型能力差异。现在单独记 provider_error。
 PROV_RX = re.compile(r"PI_AI_ERROR|Provider finish_reason: error|too many requests|no usable account|\"status\"\s*:\s*(?:429|5\d\d)")
@@ -311,7 +311,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     experiment = cfg["_experiment"]
     os.makedirs(out_dir, exist_ok=True)
     mode = cfg.get("isolation", "env"); docker = mode == "docker"
-    # v1.9：测试与评分隔离。grading = after（默认，整段跑完再统一评分）/ manual（只跑不评，之后手动 grade，可换机器评）/ inline（旧行为，跑完一题马上评）。
+    # 测试与评分隔离。grading = after（默认，整段跑完再统一评分）/ manual（只跑不评，之后手动 grade，可换机器评）/ inline（旧行为，跑完一题马上评）。
     # 非 inline 时，本阶段只写“作答记录” attempts_*.jsonl，不解答案、不调判分器；评分由 grade_runs.py 单独完成，写 results_*.jsonl。
     deferred = grading_mode(cfg) != "inline"
     if docker and not deferred:
@@ -329,7 +329,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     skipped_experiment = 0
     for p in glob.glob(os.path.join(out_dir, f"results_{arm_name}_r*.jsonl")) + glob.glob(os.path.join(out_dir, f"attempts_{arm_name}_r*.jsonl")):
         for r in integrity.iter_jsonl(p):  # 审计 R-06：截断在多字节字符中间的末行不能把续跑带崩
-            if r.get("graded", True) is False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上（v1.5）
+            if r.get("graded", True) is False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上
                 continue
             if provenance.experiment_id(r) != experiment["id"]:
                 skipped_experiment += 1
@@ -362,19 +362,19 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     for rep in reps:
         order = tasks[:]; random.Random(f"{cfg['seed']}-order-{rep}").shuffle(order)  # 每轮题序随机，各臂用同一个随机序
         if cfg.get("stagger_arms", True) and order:
-            # v1.5：各臂在同一序列上错开起点。否则各臂几乎同时做同一道题——env 模式下读权限不受限，
+            # 各臂在同一序列上错开起点。否则各臂几乎同时做同一道题——env 模式下读权限不受限，
             # 一个臂能在隔壁目录看到另一个臂正在写的答案；同一时刻的相同前缀也会互相“预热”模型接口的缓存。
             arms = list(cfg["arms"]); k = arms.index(arm_name) * len(order) // max(1, len(arms))
             order = order[k:] + order[:k]
         for t in order:
-            rid = wdir = sdir = ldir = None  # v1.7：每题重置，出错时不会把上一题的目录/ID 当成这一题的
-            retried = 0; prov_code = None; prov_msg = ""  # v1.9.2：供应商不可用的重试与证据
+            rid = wdir = sdir = ldir = None  # 每题重置，出错时不会把上一题的目录/ID 当成这一题的
+            retried = 0; prov_code = None; prov_msg = ""  # 供应商不可用的重试与证据
             if stop is not None and stop.is_set():
                 return n
             tid = t["task_id"]
             if (tid, rep) in done:
                 continue
-            try:  # v1.6：单题出错不能把整个槽静默停机（v1.5 打包丢空目录就是这样丢了 24 道题）
+            try:  # 单题出错不能把整个槽静默停机（早期内部包打包丢空目录时就这样丢了 24 道题）
                 rid = isolation.new_id(); tdir = t.get("_task_dir") or os.path.join(tasks_dir, tid)
                 # 每题独占一层父目录：原来是 <tmp>/w/<rid>，所有 run 互为兄弟目录 —— env 模式下读权限不受限，
                 # 一句 `ls ..` 就能看到别的臂/别的遍已经写好的 ANSWER.txt / output.xlsx（P0-1）。
@@ -411,7 +411,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 elif dry_run:
                     status = "dry"
                 else:
-                    # v1.9.2：供应商抖动（503/429/账户池耗尽）不是这一臂答不出来，不能当失败样本。
+                    # 供应商抖动（503/429/账户池耗尽）不是这一臂答不出来，不能当失败样本。
                     # 先按 provider_retry 退避重试（每次重来都换一份干净工作目录），仍失败才记 provider_error。
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
                     while True:
@@ -470,7 +470,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     log(f"  ! [{arm_name} r{rep}] {tid:40s} JS 工具包被改动：{'；'.join(kit_problems)}（记 nodekit_tampered，副本已作废重建）")
                 # 没真正跑过的（启动前被拦 / dry-run / 供应商不可用）不判分：否则会以“空答卷判错”的名义混进正确率
                 graded = (status in ("ok", "timeout") or str(status).startswith("exit")) and status not in ("provider_error", "interrupted")
-                if deferred:  # v1.9：这里不评分；答案在整个作答阶段都不会被解出来
+                if deferred:  # 这里不评分；答案在整个作答阶段都不会被解出来
                     g = {"pass": None, "frac": None, "detail": {"pending": True} if graded else {"skipped": status}}
                 else:
                     g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd"),
@@ -482,8 +482,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 ev = events_summary(ev_path, os.path.join(ldir, "session"))
                 shutil.rmtree(sdir, ignore_errors=True)
                 kw = cfg.get("keep_workdirs", "move")
-                kw = {True: "move", False: "keep", None: "move"}.get(kw, kw) if not isinstance(kw, str) else kw  # v1.7.9：true 曾被当成“留在原地”
-                if deferred:  # v1.9：答卷要留给评分阶段，只能挪走，不能删也不能留在原地（留在原地会被后面的运行看到）
+                kw = {True: "move", False: "keep", None: "move"}.get(kw, kw) if not isinstance(kw, str) else kw  # true 曾被当成“留在原地”
+                if deferred:  # 答卷要留给评分阶段，只能挪走，不能删也不能留在原地（留在原地会被后面的运行看到）
                     kw = "move"
                 if kw == "move":  # 跑完把工作目录挪到 runner 侧，免得被后面的运行在隔壁目录看到
                     shutil.move(wdir, os.path.join(ldir, "work"))
@@ -511,7 +511,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 if kit_problems:
                     rec["nodekit_tampered"] = kit_problems
                 integrity.append_jsonl(res_path, rec)
-                gate_note(status != "provider_error")  # v1.9.2：供应商错误率过高时熔断器会降并发
+                gate_note(status != "provider_error")  # 供应商错误率过高时熔断器会降并发
                 n += 1
                 mark = ("·" if graded else "✘") if deferred else ("✔" if g["pass"] else "✘")  # · = 已作答，待评分
                 log(f"[{arm_name} r{rep}] {tid:40s} {mark} {wall:6.0f}s {status}")
@@ -532,7 +532,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     except OSError:
                         pass
                 try:
-                    tag(proxy_port, None)  # v1.7：出错时把代理的标签摘掉，免得后续零散请求记到这次运行头上
+                    tag(proxy_port, None)  # 出错时把代理的标签摘掉，免得后续零散请求记到这次运行头上
                     if sdir:
                         shutil.rmtree(sdir, ignore_errors=True)
                 except Exception:
@@ -551,7 +551,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 n += 1
                 log(f"[{arm_name} r{rep}] {tid:40s} ✘ CRASH {type(ex).__name__}: {str(ex)[:120]}")
             finally:
-                gate_done()  # v1.9.2：无论这道题成功、失败还是崩了，都要把并发许可还回去
+                gate_done()  # 无论这道题成功、失败还是崩了，都要把并发许可还回去
     return n
 
 

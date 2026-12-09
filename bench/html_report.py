@@ -705,6 +705,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const c = k => (cond[k] && cond[k].value) || "未记录";
     metaItems.push([`${arm} 运行条件`, `max_parallel=${c("max_parallel")} · slots_per_arm=${c("slots_per_arm")} · slot_shards=${c("slot_shards")} · reasoning=${c("reasoning_effort")}`]);
   }
+  // 运行链路标注：--unverified 开跑、retry/forget 后重抽
+  for (const [arm, n] of Object.entries(META.unverified || {})) {
+    if (n) metaItems.push([`${arm} 未核实`, `${n} 条 --unverified`]);
+  }
+  for (const [arm, r] of Object.entries(META.resampled || {})) {
+    if (r && r.rows) metaItems.push([`${arm} 重抽`, `${r.rows} 格（清掉 ${r.cleared} 次）`]);
+  }
   if (META.price_note) metaItems.push(["计价", META.price_note]);
   if (SC) metaItems.push(["评分卡多重比较", SC.adjust_label || "未做多重比较校正，各轴仅作描述"]);
   for (const [k, v] of metaItems) {

@@ -73,7 +73,7 @@ def sh(cmd, timeout=600, env=None):
 
 def port_free(port):
     with socket.socket() as s:
-        if os.name == "nt":  # v1.5：Windows 的 SO_REUSEADDR 会允许“抢占”别人正在监听的端口，检测会误报空闲；改用独占绑定
+        if os.name == "nt":  # Windows 的 SO_REUSEADDR 会允许“抢占”别人正在监听的端口，检测会误报空闲；改用独占绑定
             s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
         else:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # 刚跑完留下的 TIME_WAIT 不该算占用
@@ -111,7 +111,7 @@ def cmd_doctor(a):
         _ver = "unknown"
     print(f" DSH-Bench 版本：{_ver}")
     row(sys.version_info >= (3, 9), f"Python {platform.python_version()}", "需要 Python 3.9 或更新")
-    # v1.8：平台是实验条件。桌面端（Windows）与 WSL 的编程题得分常有差距，主要来自 agent 手边的工具链
+    # 平台是实验条件。桌面端（Windows）与 WSL 的编程题得分常有差距，主要来自 agent 手边的工具链
     # （有没有 python/pytest/node/git、默认 shell、默认编码），所以这里用“清洗后的评测环境”实际探一遍。
     host = isolation.host_platform(cfg)
     row(True, f"运行平台：{host}（写进每条结果的 host 字段；不同平台的结果请分开出报告：report --platform {host}）")
@@ -168,7 +168,7 @@ def cmd_doctor(a):
     else:
         row(None, "隔离模式 env（软隔离 + 断网变量）。更严格：装 Docker 后把 config.json 的 isolation 改成 docker", "")
     # 审计 R-17（下游#3）：包根目录名（dsh-bench-v1.3.0 之类）命中测试关键词**不会**拦运行——覆盖层在启动前复制成
-    # <state_root>/<ID>/c/N.yml 中性副本，启动前自检扫的是副本和 argv，从不扫包根目录（v1.9.1 doctor 里“包目录名会让每次运行被拦”的提示是错的）。
+    # <state_root>/<ID>/c/N.yml 中性副本，启动前自检扫的是副本和 argv，从不扫包根目录（旧版 doctor 里“包目录名会让每次运行被拦”的提示是错的）。
     # 真正会拦的是下面逐项列出的运行路径；包内 venv 则会被剥出 agent 的 PATH。
     rootbad = []
     for p in (ROOT, os.path.join(ROOT, "overlays")):
@@ -212,7 +212,7 @@ def cmd_doctor(a):
         row(ext["n_tasks"] > 0, f"外部套件目录：{ext['name']}（{ext['n_tasks']} 题，layouts={ext['layouts']}，graders={ext['graders']}）",
             "检查 --suite-dir 路径下是否包含标准 task.json 或 task_manifest.json + inputs/")
     else:
-        plain = glob.glob(os.path.join(TASKS, "*", "hidden"))   # v1.7.6：明文答案不能随包发出去
+        plain = glob.glob(os.path.join(TASKS, "*", "hidden"))   # 明文答案不能随包发出去
         hint = "" if not plain else (
             f"发现 {len(plain)} 个明文 hidden/ 目录（例如 {os.path.relpath(plain[0], ROOT)}）："
             "说明跑过 answers.unpack 但没 pack 回去，答案会随包泄露。修：python bench/answers.py pack tasks")
@@ -277,7 +277,7 @@ def ptc_on(text):
     """合成配置里工具面到底是不是 PTC。
     dsh 0.2.2-rc.1：headless base 有 tool-executor-native（默认开）和 tool-executor-ptc（默认 disabled）两行，
     开 PTC = 关原生、开 PTC；Web 侧预设走的是 tool-presentation 行（headless 里没有这一行），两种都认。
-    v1.9.1：tools.config.mode: ptc 在 0.2.2-rc.1 已失效（启动即 ValidationError），不能再当判据。"""
+    tools.config.mode: ptc 在 0.2.2-rc.1 已失效（启动即 ValidationError），不能再当判据。"""
     tp = row_block(text, "tool-presentation")
     if tp and re.search(r"^\s+mode:\s*ptc\s*$", tp, re.M):
         return True
@@ -291,7 +291,7 @@ MARKERS = ("FLASH OPERATING RULES", "CORE RULES")
 def canary(cfg, arm, text, profile_pkg=""):
     """合成配置金丝雀：确认每个臂真的是我们以为的那个样子（插件仓库踩过“覆盖层被静默忽略、两臂一模一样”的坑）。
 
-    v1.9.1：除了“有没有规则 / 有没有 PTC / 有没有插件”，还要查**参数指纹**——预设之间的差别有一半在压缩阈值、
+    除了“有没有规则 / 有没有 PTC / 有没有插件”，还要查**参数指纹**——预设之间的差别有一半在压缩阈值、
     结果裁剪、搜索抽样这类参数上；只查规则文本会把“只对齐了规则”的臂当成对齐。
     expect.marker + expect.rules 定规则；expect.mustHave / expect.mustNot 逐行（row id → 必需/禁止出现的子串）。"""
     v = cfg["arms"][arm]; ex = v.get("expect", {}); checks = []
@@ -327,7 +327,7 @@ PROBE_BAD = ("invalid config", "startup failed", "did not activate", "patch: ent
 
 
 def boot_probe(cfg, arm, sdir):
-    """启动探针（v1.9.1）：真的把这一臂的覆盖层组合拉起一次，只让它走到“要连模型”那一步就失败。
+    """启动探针：真的把这一臂的覆盖层组合拉起一次，只让它走到“要连模型”那一步就失败。
 
     为什么需要它：--dump-config 只打印合成树，**不校验配置取值**。dsh 0.2.2-rc.1 对 tools.config.mode: ptc
     这种失效键是在启动时才抛 ValidationError（退出码 1），金丝雀照样全 ✔ —— 冒烟前发现不了，
@@ -484,7 +484,7 @@ def cmd_setup(a):
             env.pop(k, None)
             if k in os.environ:
                 env[k] = os.environ[k]
-        rc, ver, err = sh(dsh + ["--version"], env=env)   # v1.9.1：走同一份清洗后环境（含 config.env，例如 ELECTRON_RUN_AS_NODE）
+        rc, ver, err = sh(dsh + ["--version"], env=env)   # 走同一份清洗后环境（含 config.env，例如 ELECTRON_RUN_AS_NODE）
     info["dsh_version"] = (ver or err).strip(); print(f"DSH {info['dsh_version']}")
     for prof, plugins in profiles_of(cfg).items():
         print(f"== profile {prof}：从 headless 模板新建" + (f"，安装 {', '.join(plugins)}" if plugins else ""))
@@ -516,15 +516,15 @@ def cmd_setup(a):
         sdir = os.path.join(isolation.state_root(cfg), "setup-" + isolation.new_id())
         rc, o, e = dump_config(cfg, arm, sdir); shutil.rmtree(sdir, ignore_errors=True)
         open(os.path.join(out, f"{arm}.dump.txt"), "w", encoding="utf-8").write(o + "\n--- stderr ---\n" + e)
-        if "patch: entry" in e:   # v1.7.6：静默丢弃 = 该臂其实没被测到，必须当场失败
+        if "patch: entry" in e:   # 静默丢弃 = 该臂其实没被测到，必须当场失败
             miss = sorted(set(re.findall(r'patch: entry "([^"]+)" not found', e)))
             print(f" {BAD} {arm}: 覆盖层里有 dsh 不认识的插件 id：{', '.join(miss)}（这些条目被丢弃了）")
-            print("     → 覆盖层与当前 dsh 版本不匹配，详见 docs/流程-校准.md；改好再跑，否则该臂的数据无效")
+            print("     → 覆盖层与当前 dsh 版本不匹配，详见 docs/calibration-workflow.md；改好再跑，否则该臂的数据无效")
             allok = False
         if rc != 0:
             print(f" {BAD} {arm}: --dump-config 失败（覆盖层可能有当前 DSH 不认识的行）：{(e or o)[-600:]}"); allok = False; continue
         res = canary(cfg, arm, o, json.dumps(info["profiles"].get(isolation.profile_of(cfg, arm)) or {}))
-        # v1.9.1：预设保真检查——该臂自称对齐的 agent preset，与实际合成配置逐行比对（漏行=这一臂名不副实）
+        # 预设保真检查——该臂自称对齐的 agent preset，与实际合成配置逐行比对（漏行=这一臂名不副实）
         preset = cfg["arms"][arm].get("preset")
         if preset and not docker:
             fid_out = os.path.join(out, f"fidelity_{arm}.txt")
@@ -567,7 +567,7 @@ def cmd_setup(a):
     return 0 if allok else 1
 
 
-# ---------------------------------------------------------------- 上游健康度（v1.9.2 / v1.3 通用 provider）
+# ---------------------------------------------------------------- 上游健康度（含通用 provider）
 def upstream_key(cfg):
     docker = cfg.get("isolation", "env") == "docker"
     spec = isolation.provider_spec(cfg)
@@ -639,7 +639,7 @@ def health_gate(cfg):
 
 
 class Gate:
-    """上游熔断 + 全局并发上限（v1.9.2）。
+    """上游熔断 + 全局并发上限。
 
     2026-11-07 事故：wb-proxy 账户池被打空，9 槽满速连跑约 10 分钟，把 990 次里的 844 次烧成 exit1。
     这里做三件事：①运行中每 provider_probe_s 秒探测一次，连续失败就暂停所有槽（不烧数据）；
@@ -791,12 +791,15 @@ def _verify_graded_results(out_dir, want, last, use_docker=False):
         rid = att.get("rid")
         res = res_by_rid.get(rid) if rid else None
         detail = (res.get("detail") or {}) if isinstance(res, dict) else {}
+        # 结构兜底（grade_status=structural_only）按约定写 graded=False、pass=False：判分正常完成，只是没有数值真值、
+        # 不进正确率（审计 G-09），不算 grader_error；接上外部真值判分器后 --regrade 重评。
+        structural = res is not None and res.get("grade_status") == "structural_only" and res.get("graded") is False
         if res is None or res.get("pass") is None:
             missing_res.append(k)
         elif (
             "grader_error" in detail
             or (use_docker and not str(res.get("graded_on", "")).endswith("+docker"))
-            or res.get("graded") is False
+            or (res.get("graded") is False and not structural)
             or res.get("status") == "work_missing"
         ):
             err_res.append(k)
@@ -964,13 +967,13 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
                     expanded.append((arm, reps, g))
         plan = expanded
 
-    def worker(key, arm, reps, port, slot_only=None):  # v1.6：槽内异常也要能对账，不能安静地少跑
+    def worker(key, arm, reps, port, slot_only=None):  # 槽内异常也要能对账，不能安静地少跑
         try:
             counts[key] = run_bench.run_slot(cfg, arm, reps, split, tdir, out_dir, port,
                                              only=only if slot_only is None else slot_only, stop=stop)
         except KeyboardInterrupt:
             raise
-        except BaseException as ex:  # v1.7.2：连 SystemExit 也要接住——配置不全时 run_slot 会 raise SystemExit，
+        except BaseException as ex:  # 连 SystemExit 也要接住——配置不全时 run_slot 会 raise SystemExit，
             counts[key] = 0           # 原来它会把整个槽悄悄带走（无记录、无提示），正是最难查的那类“少跑”
             print(f" {BAD} 槽 {arm} r{reps} 异常退出：{type(ex).__name__}: {str(ex)[:200]}")
     spec = isolation.provider_spec(cfg)
@@ -1065,20 +1068,20 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
         return False
     if gate.paused_total > 1:
         print(f"   （本轮上游熔断累计暂停 {gate.paused_total/60:.1f} 分钟，明细见 {os.path.relpath(gate.path, ROOT)}）")
-    if dropped:  # v1.7.3：客户端中途断开很常见（重试/取消），别当错误刷屏
+    if dropped:  # 客户端中途断开很常见（重试/取消），别当错误刷屏
         print(f"   （记账代理有 {dropped} 次连接没有正常收尾：DSH 主动断开或上游中途断开；"
               "上游断开的那次请求在用量日志里记为 incomplete，按已收到的部分记账）")
     if rejected:
         print(f" {WARN} 记账代理拒绝了 {rejected} 次没带令牌的改标签请求（/__tag）：被测进程试图改记账标签，记账未受影响")
-    # v1.9.2：先对账，再决定是否评分。上一轮先花 25 分钟把 844 份空答卷评成“错”才报错，纯属浪费。
+    # 先对账，再决定是否评分。上一轮先花 25 分钟把 844 份空答卷评成“错”才报错，纯属浪费。
     is_ext = is_external_dir(tdir)
     want_sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tdir, t["task_id"])) for t in tasks}
     want_src = {t["task_id"]: t.get("source") for t in tasks}
-    # v1.7：按结果文件对账，而不是按“这一次调用跑了几道”。
-    # v1.6 用本次计数，续跑时（大部分题已完成被跳过）必然误报“少跑”；历史上的 crash 行修好重跑后也会永久报错；
+    # 按结果文件对账，而不是按“这一次调用跑了几道”。
+    # 旧做法用本次计数，续跑时（大部分题已完成被跳过）必然误报“少跑”；历史上的 crash 行修好重跑后也会永久报错；
     # 而 leak_blocked/dry 也被算成“完成”。这里以每个 (臂, 题, 重复) 的**最后一条**记录为准，只有真正判过分才算完成。
     last = {}
-    # v1.9.2：评分已挪到对账之后，所以“跑完了没有”必须看作答记录（attempts）；只有 inline 模式是跑完一题就写 results。
+    # 评分已挪到对账之后，所以“跑完了没有”必须看作答记录（attempts）；只有 inline 模式是跑完一题就写 results。
     pat = "results_*.jsonl" if mode == "inline" else "attempts_*.jsonl"
     for fp in sorted(set(glob.glob(os.path.join(out_dir, pat)) + glob.glob(os.path.join(out_dir, "results_*.jsonl")))):
         for r in integrity.iter_jsonl(fp):  # 审计 R-06
@@ -1090,7 +1093,7 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
             k = (r.get("arm"), r.get("task_id"), r.get("rep"))
             if k in last:
                 keep = last[k]
-                # v1.7.1：不靠文件/行顺序，按记录里的 ts 取最新（两次运行的槽分组不同时，同一键可能落在不同文件里）
+                # 不靠文件/行顺序，按记录里的 ts 取最新（两次运行的槽分组不同时，同一键可能落在不同文件里）
                 if keep.get("graded", True) is not False and r.get("graded", True) is False:
                     continue  # 已有判过分的结果，后来的未判分记录不覆盖它
                 if keep.get("graded", True) is not False and (r.get("ts") or 0) < (keep.get("ts") or 0):
@@ -1105,7 +1108,7 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
         if r is not None and r.get("graded", True) is False:
             bad[r.get("status")] = bad.get(r.get("status"), 0) + 1
     if not missing and not bad:
-        # v1.9：测试与评分隔离。整段作答全部结束、且对账通过后才进入评分（after）；manual 只作答。
+        # 测试与评分隔离。整段作答全部结束、且对账通过后才进入评分（after）；manual 只作答。
         if mode == "after":
             print("\n== 作答阶段结束，开始统一评分（答案此时才逐题临时解出）")
             grc = grade_runs_dir(out_dir, use_docker=docker, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"),
@@ -1148,7 +1151,7 @@ def grade_runs_dir(out_dir, regrade=False, prefix=None, use_docker=False, tasks_
 
 
 def cmd_grade(a):
-    """v1.9：评分阶段单独命令。默认把 runs_smoke / runs_pre / runs 里所有待评答卷都评掉。"""
+    """评分阶段单独命令。默认把 runs_smoke / runs_pre / runs 里所有待评答卷都评掉。"""
     cfg = cfg_load() if os.path.exists(CONFIG) else {}
     tdir = tasks_dir_of(cfg, a)
     gcmd = getattr(a, "grader_cmd", None) or cfg.get("external_grader_cmd")
@@ -1173,7 +1176,7 @@ TOOL_NAME_RX = re.compile(r'"(?:name|toolName|tool_name|tool)"\s*:\s*"([A-Za-z_]
 
 
 def tool_surface(out_dir, run_ids):
-    """v1.9.1：从会话记录里数每个臂**实际调到的工具名**。
+    """从会话记录里数每个臂**实际调到的工具名**。
     金丝雀只能证明配置树长得对；跑起来看到什么工具，才能证明这一臂真的是“原生 / ops_* / run_code”。
     （插件升级后最容易出的问题就是：配置检查全绿，实际工具面已经换了或没了。）"""
     surf = {}
@@ -1236,7 +1239,7 @@ def cmd_smoke(a):
         if grade_runs_dir(out, tasks_dir=tdir, grader_cmd=cfg.get("external_grader_cmd"), experiment=experiment_id) != 0:
             grade_bad += 1
     import analyze
-    price = analyze.load_price(CONFIG)  # v1.7.5：跟随 currency/价表，不再写死 usd 键
+    price = analyze.load_price(CONFIG)  # 跟随 currency/价表，不再写死 usd 键
     scope = analyze.report_scope(CONFIG, tasks_dir=tdir, only=ids)
     res = analyze.load(out, price, scope=scope, experiment=experiment_id); bad = grade_bad
     active = active_arms(cfg, a.arms)
@@ -1304,11 +1307,11 @@ def cmd_smoke(a):
 
 
 def cmd_forget(a):
-    """v1.8：把某些题的旧结果移出结果文件（存到 <runs>/_forgotten.jsonl），之后 pre/stage1/stage2 会把它们当没跑过重新跑。
-    用途：v1.7.8 包里长链路题缺 config.json，那批结果要作废：python bench/bench.py forget long-chain-"""
+    """把某些题的旧结果移出结果文件（存到 <runs>/_forgotten.jsonl），之后 pre/stage1/stage2 会把它们当没跑过重新跑。
+    用途：早期内部包里长链路题缺 config.json，那批结果要作废：python bench/bench.py forget long-chain-"""
     n = 0; out_dir = os.path.join(ROOT, a.runs)
-    b = batch_ids(getattr(a, "batch", None))  # v1.8.2：同前缀的题可能分属两批（long-lb2- 新旧都有），可用 --batch 限定
-    for fp in glob.glob(os.path.join(out_dir, "results_*.jsonl")) + glob.glob(os.path.join(out_dir, "attempts_*.jsonl")):  # v1.9：作答记录也要一起作废
+    b = batch_ids(getattr(a, "batch", None))  # 同前缀的题可能分属两批（long-lb2- 新旧都有），可用 --batch 限定
+    for fp in glob.glob(os.path.join(out_dir, "results_*.jsonl")) + glob.glob(os.path.join(out_dir, "attempts_*.jsonl")):  # 作答记录也要一起作废
         keep, drop = [], []
         for raw, r in integrity.iter_jsonl_raw(fp):  # 审计 R-06：坏行原样保留，不让整个命令崩
             if not isinstance(r, dict):
@@ -1327,7 +1330,7 @@ def cmd_forget(a):
 
 
 def batch_ids(batch):
-    """v1.8：题目的 batch 字段（原 144 题没有该字段，视为 base）。"""
+    """题目的 batch 字段（原 144 题没有该字段，视为 base）。"""
     if not batch:
         return None
     ids = set()
@@ -1425,7 +1428,7 @@ atexit.register(_kill_eval_containers)  # 非正常退出时只清理本进程�
 
 
 def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
-    """v1.9.2 收尾硬校验：这一轮到底跑成了没有。
+    """收尾硬校验：这一轮到底跑成了没有。
     只核对本轮计划内的 (臂, 题, 重复) 集合：每个臂计划项是否全部 ok、有无 provider_error/缺失、上游错误率是否达标。
     任一不达标 → 返回 False（不进入 interim，避免拿历史成功记录或残缺数据充数）。"""
     tdir = tasks_dir or TASKS
@@ -1469,7 +1472,7 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
             bad[arm] += 1
         else:
             other[st] += 1
-    print("\n== 本轮对账（v1.9.2：供应商错误不算答案；timeout/exitN 是有效失败样本，算完成）")
+    print("\n== 本轮对账（供应商错误不算答案；timeout/exitN 是有效失败样本，算完成）")
     ok = True
     for arm in sorted(exp):
         arm_ok = (have[arm] == exp[arm] and bad[arm] == 0 and miss[arm] == 0)
@@ -1560,7 +1563,7 @@ VALID_FAIL_RX = re.compile(r"^(?:timeout|exit-?\d+)$")
 
 
 def cmd_retry(a):
-    """v1.9.2：把指定状态的记录移出结果文件（存 <runs>/_forgotten.jsonl），之后重跑同一条命令会补这些。
+    """把指定状态的记录移出结果文件（存 <runs>/_forgotten.jsonl），之后重跑同一条命令会补这些。
 
     事故恢复入口（2026-11-07 上游 503 风暴烧掉 844 次运行）：
         python bench/bench.py retry --status provider_error --dry-run   # 先看有多少
@@ -1717,7 +1720,7 @@ def cmd_report(a):
     rc1 = subprocess.call([sys.executable, os.path.join(HERE, "analyze.py"), "--runs", runs_dir, "--base", base_arm,
                      "--margin", m, "--out", os.path.join(ROOT, "report.md"), "--disagreements", dis_path,
                      "--json-out", json_path] + filt)
-    if rc1 != 0:   # v1.7.6：子进程失败必须传出去，原来会“报错但退出码 0”
+    if rc1 != 0:   # 子进程失败必须传出去，原来会“报错但退出码 0”
         print(f" {BAD} 报告生成失败（analyze.py 退出码 {rc1}）")
         return 1
     rc2 = subprocess.call([sys.executable, os.path.join(HERE, "scorecard.py"), "--runs", runs_dir, "--base", base_arm,

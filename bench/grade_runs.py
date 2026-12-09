@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v1.9 评分阶段：读作答记录 attempts_*.jsonl，给每份存档的答卷判分，写 results_*.jsonl。
+"""评分阶段：读作答记录 attempts_*.jsonl，给每份存档的答卷判分，写 results_*.jsonl。
 
 为什么要和作答分开（通俗说法）：
 - 考试时不该有标准答案在考场里。作答阶段从头到尾不解答案、不跑判分器；评分阶段才把答案逐题临时解出来。
@@ -19,17 +19,15 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import answers, external_suite, grade, isolation, provenance  # noqa: E402
+import answers, external_suite, grade, integrity, isolation, provenance  # noqa: E402
 
 TASKS = os.path.join(os.path.dirname(HERE), "tasks")
 
 
 def _lines(fp):
-    for l in open(fp, encoding="utf-8"):
-        try:
-            yield json.loads(l)
-        except Exception:
-            continue
+    # 二进制逐行读、utf-8 replace 解码（integrity.iter_jsonl）：最后一行被截断在多字节字符中间时
+    # 文本模式 open() 迭代会抛 UnicodeDecodeError，把补评整个带崩；坏行 / 截断行 / 非对象行跳过
+    yield from integrity.iter_jsonl(fp)
 
 
 def _host():
@@ -186,16 +184,15 @@ def _as_attempt(row):
 def _replace_failed_results(path, rid, replacement=None, *, needs_grade=_needs_regrading):
     """Atomically replace failed grades, preserving other attempts and raw log lines."""
     tmp = path + ".retry.tmp"
-    with open(tmp, "w", encoding="utf-8") as dst, open(path, encoding="utf-8") as src:
-        for line in src:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                row = {}
+    # 原始行按字节原样保留（含解析不了的坏行 / 截断行），只替换同 rid 的失败评分；不用文本模式读，
+    # 避免末行截断在多字节字符中间时 UnicodeDecodeError（与 integrity.iter_jsonl 同口径）
+    with open(tmp, "wb") as dst:
+        for raw, row in integrity.iter_jsonl_raw(path):
+            row = row if isinstance(row, dict) else {}
             if row.get("rid") != rid or not needs_grade(row):
-                dst.write(line.rstrip("\n") + "\n")
+                dst.write(raw + b"\n")
         if replacement is not None:
-            dst.write(json.dumps(replacement, ensure_ascii=False) + "\n")
+            dst.write((json.dumps(replacement, ensure_ascii=False) + "\n").encode("utf-8"))
     os.replace(tmp, path)
 
 

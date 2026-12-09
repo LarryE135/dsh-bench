@@ -655,7 +655,8 @@ def test_g24_build_suites_help_does_not_write(tmp_path):
 # ------------------------------------------------------------------ 下游 #10：参考解
 
 
-KNOWN_NO_REFERENCE = {"code-lcb-abc398_g", "code-lcb-arc191_d"}
+# abc398_g / arc191_d 的参考解已补（各自对照全部 43 个隐藏用例通过，另与小规模暴力搜索对拍），现在没有缺参考解的编程题
+KNOWN_NO_REFERENCE = set()
 
 
 def test_downstream10_code_tasks_have_reference_solutions():
@@ -665,7 +666,7 @@ def test_downstream10_code_tasks_have_reference_solutions():
     code = {p.name for p in TASKS.iterdir() if (p / "task.json").is_file()
             and json.loads((p / "task.json").read_text(encoding="utf-8"))["grader"] in grade.CODE_GRADERS}
     assert code - have == KNOWN_NO_REFERENCE
-    assert len(code & have) == 57
+    assert len(code & have) == 59
 
 
 def test_downstream10_selftest_reference_and_cheats(tmp_path):

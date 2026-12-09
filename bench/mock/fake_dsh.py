@@ -70,6 +70,16 @@ def base_url(o):
     return None
 
 
+def _repo_from_sidecar():
+    """演练把模拟 dsh 放在测试包外面（运行路径不在包内，doctor 才不会报疑似偷看）；
+    包根目录不再出现在启动命令行里，而是写在脚本旁边的 repo.txt。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo.txt")
+    try:
+        return open(p, encoding="utf-8").read().strip() or None
+    except OSError:
+        return None
+
+
 def find_task(repo, prompt):
     sys.path.insert(0, os.path.join(repo, "bench"))
     import prompting
@@ -144,7 +154,7 @@ def main():
     prompt = a.get("json")
     if not prompt:
         print("mock-dsh: nothing to do", file=sys.stderr); return 2
-    repo = a.get("repo") or "."
+    repo = a.get("repo") or _repo_from_sidecar() or "."
     url = base_url(a)
     ev = [{"type": "status", "ts": 0}]
     if url:

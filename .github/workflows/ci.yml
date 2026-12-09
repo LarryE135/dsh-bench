@@ -6,11 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
-# 判分器自检里「没有参考解、只做空答卷判错」的题数上限（审计 S-06）。数值按现状设定：
-# 判分路补上 LCB / Polyglot 参考解后调低；超过上限说明有题丢了正向校验，CI 直接失败。
+# 判分器自检里「没有参考解、只做空答卷判错」的题数上限（审计 S-06）。
+# 全部 59 道编程题（LCB 33 / Polyglot 20 / 工程题 6）的参考解都已进答案包，上限为 0：
+# 任何一题丢了正向校验（参考解判不对或缺失），CI 直接失败。
 env:
-  SELFTEST_MAX_NO_ORACLE: '59'          # 含 7 道 JS 题的全量自检（lcb 33 + polyglot 20 + repo_python 6）
-  SELFTEST_MAX_NO_ORACLE_SKIP_JS: '52'  # SKIP_JS=1 时（不含 7 道 JS 题）
+  SELFTEST_MAX_NO_ORACLE: '0'           # 含 7 道 JS 题的全量自检
+  SELFTEST_MAX_NO_ORACLE_SKIP_JS: '0'   # SKIP_JS=1 时（不含 7 道 JS 题）
 
 jobs:
   package:
@@ -135,10 +136,12 @@ jobs:
           print(f"无参考解（仅负向校验）{n} 道，上限 {cap}")
           sys.exit(0 if n <= cap else f"无参考解的题 {n} 道超过上限 {cap}：有题丢了正向校验")
           PY
-      - name: JS 判分防配置作弊回归（审计 G-01，缺 jest 视为失败）
+      - name: JS 判分防配置作弊回归（审计 G-01 / G-23，缺 jest 视为失败）
         env:
           DSHB_REQUIRE_JS: '1'
-        run: pytest -q tests/test_audit_p0.py -k js
+        run: |
+          pytest -q tests/test_audit_p0.py -k js
+          pytest -q tests/test_audit_grade.py -k js
 
   docker-check:
     name: Docker 隔离镜像构建校验

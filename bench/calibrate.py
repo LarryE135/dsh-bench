@@ -103,7 +103,7 @@ def main():
         reserves = [t for t in ts if t.get("role") in CALIBRATED_ROLES and t.get("role") != "main"]
         reserves.sort(key=lambda t: t["task_id"])
         keep = [t for t in mains if verdict.get(t["task_id"]) in ("easy", "medium")]
-        for t in mains:  # v1.5：没有预跑记录的正式题（例如预跑后才加入的 GPQA）不再被悄悄剔除：保留并标“未预跑”
+        for t in mains:  # 没有预跑记录的正式题（例如预跑后才加入的 GPQA）不再被悄悄剔除：保留并标“未预跑”
             if t["task_id"] not in verdict:
                 verdict[t["task_id"]] = "unpiloted"; keep.append(t)
                 log.append(f"注意：{t['task_id']} 没有预跑记录，按原样保留（层=unpiloted）；建议补跑 pre 后再 calibrate")

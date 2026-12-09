@@ -144,7 +144,7 @@ def keep_env_keys(cfg=None):
 
 
 def host_platform(cfg=None):
-    """v1.8：记录这次运行在哪个平台上跑（windows / wsl / linux / darwin）。
+    """记录这次运行在哪个平台上跑（windows / wsl / linux / darwin）。
     同一个模型在 DSH 桌面端（Windows）和 WSL 上的编程题得分可能差很多（shell、编码、工具链都不同），
     所以平台是实验条件，不同平台的结果不能混在一起做配对比较。config 里 platform_label 可手动覆盖。"""
     if cfg and cfg.get("platform_label"):
@@ -671,7 +671,7 @@ def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt, javascript=Fals
             continue
         seen_k.add(k)
         if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
-            continue  # v1.7：容器网络本身是 --internal（真断网）；再塞死代理反而可能把发往 px<端口> 记账代理的请求也带进死代理
+            continue  # 容器网络本身是 --internal（真断网）；再塞死代理反而可能把发往 px<端口> 记账代理的请求也带进死代理
         if k == active_key:
             if k in env:
                 envs += ["-e", k]  # 值从 docker CLI 的环境里取（docker_cli_env），不把明文写进命令行
