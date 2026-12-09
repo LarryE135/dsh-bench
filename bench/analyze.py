@@ -1029,7 +1029,9 @@ def main():
                 L.append(f"| {arm} | 0 (0) | - | - | - | 无配对题 | - | - | - | - | - |")
                 continue
             arm_counts = Counter((tid, sha) for tid, sha, _ in A)
-            design = [(pb[t], arm_counts[t], base_counts[t]) for t in common]
+            # S-01：pb 是观测通过率，r=1 时只能是 0/1；按 Jeffreys 平滑后再当模拟用的真值
+            design = [(sample_size.jeffreys(round(pb[t] * base_counts[t]), base_counts[t]), arm_counts[t], base_counts[t])
+                      for t in common]
             arm_range = [min(arm_counts[t] for t in common), max(arm_counts[t] for t in common)]
             base_range = [min(base_counts[t] for t in common), max(base_counts[t] for t in common)]
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
@@ -1044,13 +1046,21 @@ def main():
                 ni = "独立簇不足"
                 cluster_warn.append(f"{arm} 只有 {n_clusters} 个独立题簇，至少需要 {MIN_CLUSTERS} 个才能估计簇级区间。")
             else:
-                estimate = sample_size.design_power(design, a.margin / 100, sims=300, conf=CONF)
                 power = {"arm": arm, "base": a.base, "n_items": len(common), "conf": CONF, "margin": a.margin,
                          "reps": arm_range[0] if arm_range == base_range and arm_range[0] == arm_range[1] else None,
-                         "arm_reps_range": arm_range, "base_reps_range": base_range, "power": round(estimate, 3)}
-                power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：假设 {len(common)} 道配对题相互独立，"
-                                   f"{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍，"
-                                   f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效为 **{estimate:.2f}**。\n")
+                         "arm_reps_range": arm_range, "base_reps_range": base_range, "power": None,
+                         "method": "jeffreys", "approximate": True}
+                skip = sample_size.power_skip_reason(len(common), min(arm_range[0], base_range[0]))
+                if skip:
+                    power["skipped"] = skip
+                    power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：不估计——{skip}。\n")
+                else:
+                    estimate = sample_size.design_power(design, a.margin / 100, sims=300, conf=CONF)
+                    power["power"] = round(estimate, 3)
+                    power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：假设 {len(common)} 道配对题相互独立，"
+                                       f"{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍，"
+                                       f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效约为 **{estimate:.2f}**"
+                                       f"（{sample_size.APPROX_NOTE}）。\n")
                 if lo > -a.margin and clo_c > -a.margin:
                     ni = "是"
                 elif lo > -a.margin:

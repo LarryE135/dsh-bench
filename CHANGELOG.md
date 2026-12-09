@@ -1,5 +1,14 @@
 # 变更记录
 
+## Unreleased — 审计 P0 修复（G-01 / G-02 / G-03 / S-01）
+
+- **JS 题判分只用题目原始配置（G-01，`bench/grade.py`）**：答卷先拷进判分专用临时目录，任意层级的 `package.json`、`jest.config.*`、`babel.config.*`、`.babelrc*`、`.npmrc`、`jest.setup*`、`__mocks__`、`node_modules` 都不拷，题目自带的 `package.json` / `babel.config.js` / `.npmrc` 用原件补回；`node_modules` 一律挂判分器自己的 jest 工具包（不再沿用答卷自装的依赖）；jest 用 `--config` 显式传题目原始配置（原 `package.json` 的 jest 字段，本题库为空），加 `--no-watchman --runTestsByPath`，报告写在答卷目录之外。此前在 `package.json` 加 `jest.setupFilesAfterEnv`、或改 `babel.config.js` 挂插件删掉 `expect(...)`，原样起始代码就能判满分。
+- **Python 编程题与工程题在干净目录里跑隐藏测试（G-02，`bench/grade.py`）**：任意层级的 `conftest.py`、`pytest.ini` / `.pytest.ini` / `tox.ini` / `setup.cfg` / `pyproject.toml`、`pytest.py`、`sitecustomize.py` / `usercustomize.py`、`*.pth`、`*.pyc` 都不拷；测试文件所在目录链上答卷自加的 `__init__.py` 也去掉。pytest 用判分器生成的空 ini（`-c`，只设 `pythonpath`）、`--rootdir`、`--noconftest`、`-p no:cacheprovider`、`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` 运行，启动前从 `sys.path` 去掉当前目录（答卷里的 `pytest.py` / `pluggy.py` 不能再遮蔽真包），结果改读写在答卷目录外的 `--junitxml`，要求有用例、无失败/错误/跳过。判分不再改动答卷目录本身。此前 `tests/conftest.py` 改写报告、或 `tests/pytest.ini` 的 `addopts = -p <插件>` 都能让原样起始代码判满分。
+- **office-ssb-414-20 判分区改为 `'Sheet1'!A1:A18`（G-03，`tasks/office-ssb-414-20/task.json`、`manifest/manifest.jsonl`、`tools/build_public.py`）**：原因在题目配置（沿用上游 SpreadsheetBench 的 `A4:A18`），判分逻辑本身无误。金标准里 "Invoice No." 在 A1、A4:A18 全空，所以少删一行、或清空后在 A1 随便写字都能通过。`build_public.py` 增加 `SSB_POSITION_FIX`，重建题库时保留修正。该题题目指纹（`task_sha`）随之变化，旧成绩不再与新成绩配对。其余 19 道 SSB 题已扫描：没有同类「判分区漏表头」问题。
+- **功效估计不再把观测通过率当真值（S-01，`bench/analyze.py`、`bench/sample_size.py`、`bench/html_report.py`）**：每题通过率改用 Jeffreys 平滑 `(k+0.5)/(n+1)` 代入模拟；配对题少于 20 道或任一臂每题少于 2 遍时不输出功效，写明原因（HTML 显示「样本太小」）；报告注明这是近似值、不作为样本量决策依据。`sample_size.py --pre/--calibration` 同样改用 Jeffreys 并在样本太小时不输出。此前 quick 套件每臂 1 遍时功效恒为 1.00。用审计仿真复核：修后估计与按实际判定规则仿真的真值相差 ≤0.08（原实现最多高估 0.86）。
+- **新增回归测试 `tests/test_audit_p0.py`（26 项）**：起始代码 + 各类恶意测试配置必须判错、正确解仍判对；414-20 的少删/多删/乱写判错、金标准与独立正确解判对；quick×1 不再报 1.00。CI 的 `selftest-js` 任务额外以 `DSHB_REQUIRE_JS=1` 跑 JS 部分（缺 jest 视为失败）。
+- **已知残留**：被测源码与 pytest 在同一进程里，源码在导入时主动猴补 `unittest` / `_pytest` 仍可影响结果；jest 每个测试文件独立沙箱，不受此影响。这属于「被测代码在判分期可执行任意代码」一类（同 G-04），需要进程级隔离才能根治。
+
 ## 1.3.1 — v1.3.0 两轮深度审计修复（21 项 P1/P2）
 
 ### 第二轮审计修复（6 项 P1 + 4 项 P2）

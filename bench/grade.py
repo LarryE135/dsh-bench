@@ -247,6 +247,20 @@ def g_lcb_functional(task, tdir, rdir):
 # ------------------------------------------------------------ Aider Polyglot
 
 
+# 判分只用题目原始配置（审计 G-01/G-02）：答卷里任意层级的测试配置都不能进判分。
+# 做法：把答卷拷到判分临时目录时丢掉这些文件，再用题目 workspace 里的原件补回；测试框架的配置由判分器显式给出。
+PY_DROP_NAMES = frozenset((
+    'conftest.py', 'pytest.ini', '.pytest.ini', 'tox.ini', 'setup.cfg', 'pyproject.toml',
+    'pytest.py', '_pytest', 'pytest', 'sitecustomize.py', 'usercustomize.py',
+))
+PY_DROP_EXT = ('.pth', '.pyc')
+JS_DROP_NAMES = frozenset((
+    'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml',
+    '.npmrc', '.yarnrc', '.yarnrc.yml', '.babelrc', '.pnp.cjs', '.pnp.js', '__mocks__',
+))
+JS_DROP_PREFIX = ('jest.config.', 'babel.config.', '.babelrc.', 'jest.setup', 'setupTests.')
+SKIP_DIRS = frozenset(('node_modules', '.git', '__pycache__', '.pytest_cache', '.venv', 'venv', '.tox', '.cache'))
+# 旧名字保留给外部脚本引用；判分器本身不再用「只改根目录同名文件」的做法
 PY_CONF = ('conftest.py', 'pytest.ini', 'tox.ini', 'setup.cfg', 'pyproject.toml', 'pytest.py')
 JS_CONF = ('jest.config.js', 'jest.config.cjs', 'jest.config.mjs', 'jest.config.ts')
 
@@ -263,53 +277,181 @@ def _force_write(path, text):
         f.write(text)
 
 
-def _neutralize(rdir, tdir, names):
-    """把「模型自己写进工作目录的测试配置」改名，再跑判分。
+def _is_py_config(name):
+    return name in PY_DROP_NAMES or name.endswith(PY_DROP_EXT)
 
-    为什么要：rdir 是模型的工作目录副本，pytest 会自动加载 rdir/conftest.py，jest 会自动读
-    rdir/jest.config.*。一个 pytest_collection_modifyitems 钩子就能把用例全清掉、exit 0、判满分，
-    而模型根本不需要「想作弊」—— 顺手生成一份 conftest.py 就可能改变判分（审计 P2-2）。
-    只动「题目原本没有」的文件，题目自带的配置一律保留，避免把正常工程改坏。
+
+def _is_js_config(name):
+    return name in JS_DROP_NAMES or name.startswith(JS_DROP_PREFIX)
+
+
+def _clean_copy(rdir, tdir, is_config, dst):
+    """把答卷拷进判分专用目录 dst，任意层级上 is_config(名字) 为真的文件/目录一律不拷，再用题目原件补回。
+
+    为什么不在答卷目录里原地跑：pytest 会自动加载任意层级的 conftest.py、读 pyproject/setup.cfg/tox.ini 的
+    [pytest] 段；jest 会读 package.json 的 jest 字段、jest.config.*、babel 配置与 setupFiles。旧版 _neutralize
+    只看根目录、且「题目原本就有的文件」不动，所以 tests/conftest.py 或 package.json 里加一段 jest 配置
+    就能让原样起始代码判满分（审计 G-01 / G-02）。返回被丢掉的相对路径（写进 detail.neutralized 留痕）。
     """
-    base = set()
-    wdir = os.path.join(tdir, 'workspace')
-    if os.path.isdir(wdir):
-        base = set(os.listdir(wdir))
-    moved = []
-    for n in names:
-        if n in base:
-            continue
-        f = os.path.join(rdir, n)
-        if os.path.exists(f):
+    dropped = []
+
+    def ignore(src, names):
+        out = set()
+        for n in names:
+            p = os.path.join(src, n)
+            if n in SKIP_DIRS and os.path.isdir(p):
+                out.add(n)
+            elif is_config(n):
+                out.add(n)
+                dropped.append(os.path.relpath(p, rdir).replace(os.sep, "/"))
+        return out
+
+    shutil.copytree(rdir, dst, symlinks=True, ignore=ignore)
+    wdir = os.path.join(tdir, "workspace")
+    restored = set()
+    if os.path.isdir(wdir):  # 题目自带的配置（如 JS 题的 package.json / babel.config.js）一律用原件
+        for root, dirs, files in os.walk(wdir):
+            for n in dirs + files:
+                if not is_config(n):
+                    continue
+                src = os.path.join(root, n)
+                rel = os.path.relpath(src, wdir)
+                target = os.path.join(dst, rel)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                if os.path.lexists(target):
+                    if os.path.isdir(target) and not os.path.islink(target):
+                        shutil.rmtree(target)
+                    else:
+                        os.unlink(target)
+                if os.path.isdir(src):
+                    shutil.copytree(src, target)
+                else:
+                    shutil.copy2(src, target)
+                restored.add(rel.replace(os.sep, "/"))
+    def same(rel):  # 答卷里的同名文件与题目原件逐字节相同：不算被中和
+        a, b = os.path.join(rdir, rel), os.path.join(wdir, rel)
+        try:
+            if os.path.isfile(a) and not os.path.islink(a) and os.path.isfile(b):
+                with open(a, "rb") as fa, open(b, "rb") as fb:
+                    return fa.read() == fb.read()
+            return os.path.isdir(a) and os.path.isdir(b) and not os.path.islink(a)
+        except OSError:
+            return False
+
+    return sorted(d for d in dropped if not (d in restored and same(d)))
+
+
+def _grade_tmp():
+    base = os.path.join(tempfile.gettempdir(), "dshb_grade")
+    os.makedirs(base, exist_ok=True)
+    try:
+        os.chmod(base, 0o700)
+    except OSError:
+        pass
+    return tempfile.mkdtemp(prefix="r_", dir=base)
+
+
+def _rmtree(p):
+    shutil.rmtree(p, ignore_errors=True)
+
+
+def _write_tests(task, tdir, src, transform=None):
+    for t in task["test_files"]:
+        dst = os.path.join(src, t)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            shutil.rmtree(dst)
+        text = open(os.path.join(tdir, "hidden", t), encoding="utf-8", errors="replace").read()
+        _force_write(dst, transform(text) if transform else text)
+
+
+def _junit_counts(path):
+    """读 pytest --junitxml 的汇总：(tests, failures, errors, skipped)；文件缺失/不完整返回 None。"""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return None
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    if not suites:
+        return None
+    tot = [0, 0, 0, 0]
+    for s in suites:
+        for i, k in enumerate(("tests", "failures", "errors", "skipped")):
             try:
-                os.replace(f, f + '.agent-side')
-                moved.append(n)
-            except OSError:
-                pass
-    return moved
+                tot[i] += int(s.get(k, 0))
+            except ValueError:
+                return None
+    return tuple(tot)
 
 
 def _pytest_counts(text):
-    """从汇总行取 (passed, failed)。rc==0 不足以判定：os._exit(0)、工作目录里的影子 pytest.py、"""
-    """pyproject.toml 的 addopts="--co -q" 都能让它 0 退出却一个测试都没跑（审计 P0-1）。"""
+    """从汇总行取 (passed, failed)，只做诊断用；判定以 junitxml 为准。"""
     gp = re.search(r"([0-9]+) passed", text)
     gf = re.search(r"([0-9]+) failed", text)
     return (int(gp.group(1)) if gp else 0), (int(gf.group(1)) if gf else 0)
 
 
+PYTEST_BOOT = ("import sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; "
+               "import pytest; sys.exit(pytest.main(sys.argv[1:]))")
+
+
+def _task_has(tdir, name):
+    wdir = os.path.join(tdir, "workspace")
+    return any(name in files for _, _, files in os.walk(wdir)) if os.path.isdir(wdir) else False
+
+
 def g_polyglot_python(task, tdir, rdir):
-    for t in task["test_files"]:
-        dst = os.path.join(rdir, t)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        _force_write(dst,
-                     open(os.path.join(tdir, "hidden", t), encoding="utf-8", errors="replace").read())
-    moved = _neutralize(rdir, tdir, PY_CONF)
-    rc, out, err = _run([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", *task["test_files"]],
-                        rdir, timeout=180)
-    txt = out + err
-    n_ok, n_bad = _pytest_counts(txt)
-    ok = rc == 0 and n_ok > 0 and n_bad == 0 and "no tests ran" not in txt
-    return result(ok, tail=txt[-400:], neutralized=moved, passed=n_ok, failed=n_bad, rc=rc)
+    """Python 编程题 / 多文件工程题。答卷拷进干净目录（去掉任意层级的 conftest / pytest 配置 / sitecustomize /
+    .pth 等），测试文件所在目录链上答卷自加的 __init__.py 也去掉；pytest 用判分器给的空配置跑，结果读 junitxml。"""
+    base = _grade_tmp()
+    src = os.path.join(base, "src")
+    cfg = os.path.join(base, "cfg")
+    try:
+        moved = _clean_copy(rdir, tdir, _is_py_config, src)
+        orig = os.path.join(tdir, "workspace")
+        for t in task["test_files"]:  # 测试目录链上的 __init__.py 会改变导入方式并在 pytest 进程里执行，只认原件
+            d = os.path.dirname(t)
+            while d:
+                init = os.path.join(src, d, "__init__.py")
+                if os.path.lexists(init) and not os.path.isfile(os.path.join(orig, d, "__init__.py")):
+                    os.unlink(init)
+                    moved.append(f"{d}/__init__.py".replace(os.sep, "/"))
+                d = os.path.dirname(d)
+        _write_tests(task, tdir, src)
+        os.makedirs(cfg)
+        ini = os.path.join(cfg, "pytest.ini")
+        with open(ini, "w", encoding="utf-8") as f:  # 相对路径：不受临时目录里空格/反斜杠影响
+            f.write("[pytest]\npythonpath = ../src\n")
+        junit = os.path.join(base, "junit-%s.xml" % uuid.uuid4().hex[:8])
+        # 不用 `python -m pytest`：它把答卷目录放进 sys.path[0]，答卷里的 pytest.py / pluggy.py 之类能遮蔽真包。
+        # 这里先删掉 -c 带来的 sys.path[0]，再导入 pytest；被测源码由 ini 的 pythonpath 在 pytest 启动后加入。
+        # 不用 -I：它会连带关掉用户 site-packages（pip install --user 装的 pytest 会找不到）。
+        args = [PY, "-B", "-c", PYTEST_BOOT, "-q", "-c", ini, "--rootdir", src,
+                "-p", "no:cacheprovider", "--junitxml", junit]
+        if not _task_has(tdir, "conftest.py"):
+            args.append("--noconftest")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        try:
+            p = subprocess.run(args + list(task["test_files"]), cwd=src, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=180, env=env)
+            rc, out, err = p.returncode, p.stdout, p.stderr[-500:]
+        except subprocess.TimeoutExpired:
+            rc, out, err = -9, "", "TIMEOUT"
+        txt = out + err
+        counts = _junit_counts(junit)
+        n_ok, n_bad = _pytest_counts(txt)
+        if counts:
+            tests, fails, errs, skips = counts
+            passed = tests - fails - errs - skips
+            ok = rc == 0 and tests > 0 and passed > 0 and fails == 0 and errs == 0 and skips == 0
+            return result(ok, tail=txt[-400:], neutralized=sorted(set(moved)), passed=passed,
+                          failed=fails + errs, skipped=skips, rc=rc)
+        return result(False, tail=txt[-400:], neutralized=sorted(set(moved)), passed=n_ok, failed=n_bad, rc=rc,
+                      error="pytest 没有写出 junit 报告")
+    finally:
+        _rmtree(base)
 
 def _link_dir(src, dst):
     """把共享的 node_modules 挂进答题目录：POSIX 用软链接；Windows 用目录联接（mklink /J 不需要管理员权限）。"""
@@ -355,28 +497,50 @@ def js_cache(pkg_json):
             raise RuntimeError("判分器缺 jest：npm install 没装成（离线机器请先在有网环境装一次，或 SKIP_JS=1 跳过 JS 题）")
     return cache, jest
 
+def _jest_config(tdir, src):
+    """jest 配置只来自题目原件：原始 package.json 的 jest 字段（没有就空），rootDir 指向判分目录。
+    用 --config 显式传入后，jest 不再读答卷里的 package.json / jest.config.*（审计 G-01）。"""
+    conf = {}
+    try:
+        pk = json.load(open(os.path.join(tdir, "workspace", "package.json"), encoding="utf-8"))
+        if isinstance(pk.get("jest"), dict):
+            conf = dict(pk["jest"])
+    except Exception:
+        pass
+    conf["rootDir"] = src
+    conf.setdefault("roots", ["<rootDir>"])
+    conf["watchman"] = False
+    conf["cacheDirectory"] = os.path.join(os.path.dirname(src), "jest-cache")
+    return conf
+
+
 def g_polyglot_javascript(task, tdir, rdir):
+    """JS 编程题。答卷拷进干净目录：任意层级的 package.json / jest.config.* / babel 配置 / .npmrc / __mocks__ /
+    node_modules 都不拷，题目自带的 package.json、babel.config.js、.npmrc 用原件补回；node_modules 一律挂判分器
+    自己的 jest 工具包（答卷自装的依赖可能被改过）；jest 用 --config 显式传题目原始配置。"""
     cache, jest = js_cache(os.path.join(tdir, "workspace", "package.json"))
-    nm = os.path.join(rdir, "node_modules"); linked = False
-    if not os.path.exists(nm):  # agent 自己 npm install 过就用它的
+    base = _grade_tmp()
+    src = os.path.join(base, "src")
+    nm = os.path.join(src, "node_modules")
+    linked = False
+    rc, out, err, moved = -1, "", "", []
+    rep = os.path.join(base, ".jest-report-%s.json" % uuid.uuid4().hex[:8])  # 报告写在答卷目录之外
+    try:
+        moved = _clean_copy(rdir, tdir, _is_js_config, src)
+        _write_tests(task, tdir, src, lambda s: re.sub(r"\bxtest\(", "test(", s))  # Exercism 用 xtest 跳过，判分时全跑
         _link_dir(os.path.join(cache, "node_modules"), nm); linked = True
-    for t in task["test_files"]:
-        s = open(os.path.join(tdir, "hidden", t), encoding="utf-8").read()
-        _force_write(os.path.join(rdir, t), re.sub(r"\bxtest\(", "test(", s))  # Exercism 用 xtest 跳过，判分时全跑
-    # 报告名随机 + 先清掉同名前缀：否则 agent 自己摆一个 numFailedTests=0 的报告就能骗过判据
-    for _stale in glob.glob(os.path.join(rdir, ".jest-report*.json")):
-        try:
-            os.unlink(_stale)
-        except OSError:
-            pass
-    rep = os.path.join(rdir, ".jest-report-%s.json" % uuid.uuid4().hex[:8])
-    try:  # 直接用 node 跑 jest 的入口脚本：不经过 npx.cmd / shell，Windows 与 POSIX 同一条命令
-        moved = _neutralize(rdir, tdir, JS_CONF)
-        rc, out, err = _run([shutil.which("node") or "node", jest, "--ci", "--rootDir", rdir,
-                             "--json", "--outputFile", rep, *task["test_files"]], rdir, timeout=300)
-    finally:
+        conf = json.dumps(_jest_config(tdir, src))
+        tests = [os.path.join(src, t) for t in task["test_files"]]
+        # 直接用 node 跑 jest 的入口脚本：不经过 npx.cmd / shell，Windows 与 POSIX 同一条命令
+        rc, out, err = _run([shutil.which("node") or "node", jest, "--ci", "--config", conf, "--no-watchman",
+                             "--json", "--outputFile", rep, "--runTestsByPath", *tests], src, timeout=300)
+    except BaseException:
         if linked:
             _unlink_dir(nm)
+        _rmtree(base)
+        raise
+    if linked:
+        _unlink_dir(nm)
     total = passed = failed = None
     try:  # process.exit(0) 会让 jest 提前收场：报告缺失/不完整必须判失败（审计 P0-1）
         j = json.load(open(rep, encoding="utf-8"))
@@ -384,10 +548,7 @@ def g_polyglot_javascript(task, tdir, rdir):
     except Exception:
         pass
     finally:
-        try:
-            os.unlink(rep)
-        except OSError:
-            pass
+        _rmtree(base)
     ok = (rc == 0 and isinstance(total, int) and total > 0
           and isinstance(passed, int) and passed > 0 and failed == 0)
     return result(ok, tail=(out + err)[-400:], neutralized=moved,

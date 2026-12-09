@@ -186,6 +186,12 @@ def build_polyglot(raw, out, pool, rng):
     return rows
 
 
+# 上游 answer_position 漏掉了题目真正要改的单元格时，在这里修正（审计 G-03）。
+# 414-20：「删掉 Invoice No. 以上的行」，金标准里 Invoice No. 在 A1，上游判分区 A4:A18 全空，
+# 少删一行、或清空后在 A1 随便写字都能通过；判分区必须含 A1:A3。
+SSB_POSITION_FIX = {"414-20": "'Sheet1'!A1:A18"}
+
+
 def build_ssb(raw, out, pool, rng):
     base = os.path.join(raw, "ssb", "spreadsheetbench_verified_400")
     data = json.load(open(os.path.join(base, "dataset.json")))
@@ -194,7 +200,8 @@ def build_ssb(raw, out, pool, rng):
         by[x["instruction_type"]].append((str(x["id"]), x))
     rows = []
     for s in pick(rng, by, QUOTA["ssb_v400"], pool):
-        x = s["payload"]; d = os.path.join(base, x["spreadsheet_path"])
+        x = dict(s["payload"]); d = os.path.join(base, x["spreadsheet_path"])
+        x["answer_position"] = SSB_POSITION_FIX.get(str(x["id"]), x["answer_position"])
         files = sorted(os.listdir(d))
         init = [f for f in files if "_init." in f or f.startswith("initial.")][0]
         gold = [f for f in files if "golden." in f][0]

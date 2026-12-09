@@ -102,6 +102,10 @@ jobs:
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: 全量自检（含 7 道 JS 题，正式门禁）
         run: python bench/selftest.py tasks
+      - name: JS 判分防配置作弊回归（审计 G-01，缺 jest 视为失败）
+        env:
+          DSHB_REQUIRE_JS: '1'
+        run: pytest -q tests/test_audit_p0.py -k js
 
   docker-check:
     name: Docker 隔离镜像构建校验

@@ -765,13 +765,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
         fmt(p.cost_nocache_ratio, 2),
         fmt(p.wall_ratio, 2),
-        fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2),
+        (p.power?.skipped ? "样本太小" : fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2)),
       ];
     });
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "McNemar b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "McNemar b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效(近似)"],
       pRows
     ));
   } else {

@@ -26,6 +26,28 @@ def prior(n, rng):
     return ps
 
 
+# 功效估计的最小样本（审计 S-01）：题太少或只跑 1 遍时，观测通过率只能是 0/1，任何代入式估计都不可信。
+MIN_POWER_ITEMS = 20
+MIN_POWER_REPS = 2
+APPROX_NOTE = ("基于预跑观测的近似：每题通过率按 Jeffreys 平滑 (k+0.5)/(n+1) 代入，未反映其不确定性，"
+               "也没有模拟簇级判定，不作为样本量决策依据")
+
+
+def jeffreys(k, n):
+    """Jeffreys 先验 Beta(½,½) 下的后验均值。不再把观测 p̂ 当真值：r=1 时 p̂∈{0,1}，
+    两臂模拟差恒为 0、标准差为 0，功效必然算成 1.00（审计 S-01 / 下游 #2）。"""
+    return (k + .5) / (n + 1)
+
+
+def power_skip_reason(n_items, min_reps):
+    """样本太小时返回不估计功效的原因（中文），否则 None。"""
+    if n_items < MIN_POWER_ITEMS:
+        return f"配对题只有 {n_items} 道（少于 {MIN_POWER_ITEMS} 道），样本太小，功效不可估"
+    if min_reps < MIN_POWER_REPS:
+        return f"每题只跑了 {min_reps} 遍（少于 {MIN_POWER_REPS} 遍），单遍通过率只有 0/1，功效不可估"
+    return None
+
+
 def power(ps, r, margin, sims=2000, delta=0.0, seed=1):
     return design_power([(p, r, r) for p in ps], margin, sims, delta, seed)
 
@@ -67,9 +89,12 @@ if __name__ == "__main__":
                     x = json.loads(l); d[x["task_id"]].append(x["pass"])
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
-        base = [min(.97, max(.03, sum(v) / len(v))) for v in d.values()]  # 2 次预跑太少，夹到 [0.03,0.97]
-        if len(base) < 30:
-            print(f"! 只有 {len(base)} 道题有预跑结果：样本太小，功效估计很不稳（正式估计请在 calibrate 之后用完整题单重跑）。")
+        base = [jeffreys(sum(map(bool, v)), len(v)) for v in d.values()]  # S-01：不把观测 p̂ 当真值
+        why = power_skip_reason(len(base), min(len(v) for v in d.values()))
+        if why:
+            print(f"! 不估计功效：{why}。请在 calibrate 之后用完整题单、每题至少 {MIN_POWER_REPS} 遍预跑重算。")
+            sys.exit(0)
+        print(f"! {APPROX_NOTE}。")
     else:
         base = prior(100, rng)
     print(f"题数 {len(base)}，平均答对率 {statistics.fmean(base):.2f}")
