@@ -16,7 +16,7 @@
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
 import argparse, glob, json, os, random, re, shutil, signal, subprocess, sys, time, traceback, urllib.request
-import events, external_suite, grade, isolation, leakcheck, prompting, provenance
+import events, external_suite, grade, integrity, isolation, leakcheck, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -27,6 +27,8 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ACTIVE = set()  # 正在运行的 DSH 进程（bench.py 收到 Ctrl+C 时用来结束它们）
+INTERRUPTED = set()  # 被中断收尾 kill_tree 掉的进程 pid（审计 R-02：Windows 上 taskkill /F 的退出码是 1，不能靠退出码判断）
+TAG_TOKENS = {}  # 记账代理端口 -> /__tag 令牌（审计 R-08；bench.py 起代理时登记）
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机代理时绕过系统代理（开着 Clash 等工具时 urllib 会把 127.0.0.1 也转出去）
 
 # v1.9.2：供应商侧不可用必须和“这一臂没答出来”分开。
@@ -110,8 +112,11 @@ def resolve_dsh(cfg):
     return [exe]
 
 
-def kill_tree(p):
-    """超时后连同 DSH 拉起的子进程（shell、node、python）一起结束，避免残留进程占 CPU、改文件。"""
+def kill_tree(p, interrupted=False):
+    """超时后连同 DSH 拉起的子进程（shell、node、python）一起结束，避免残留进程占 CPU、改文件。
+    interrupted=True：这是 Ctrl+C / SIGTERM / 关窗口的收尾，先登记，run_proc 据此记 interrupted 而不是 exitN。"""
+    if interrupted:
+        INTERRUPTED.add(p.pid)
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
@@ -121,24 +126,33 @@ def kill_tree(p):
         pass
 
 
-def run_proc(cmd, cwd, env, timeout, out_path, err_path, on_timeout=None):
+def run_proc(cmd, cwd, env, timeout, out_path, err_path, on_timeout=None, stop=None):
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, **kw)
         ACTIVE.add(p)
         try:
+            # 审计 R-13：主线程 stop.set() 之后才遍历 ACTIVE；worker 可能刚过了外面的 stop 检查、还没 Popen。
+            # 先登记到 ACTIVE 再查一次 stop：两边总有一边能看到对方，不会留下孤儿 DSH。
+            if stop is not None and stop.is_set():
+                kill_tree(p, interrupted=True)
             rc = p.wait(timeout=timeout)
-            # rc 为负 = 被信号杀掉（Ctrl+C / SIGTERM 走的 kill_tree）。那不是模型的错：
-            # 既不能判「答错」，也不能让续跑跳过它（审计 P1-1）。
-            if rc in (-9, -15):
+            # 中断收尾杀掉的进程不是模型的错：既不能判「答错」，也不能让续跑跳过它（审计 P1-1）。
+            # POSIX 上 rc 为负（-9/-15）；Windows 上 taskkill /F 给的是 1（审计 R-02），所以不靠退出码，
+            # 看 stop 有没有置位、这个进程是不是被中断收尾登记过。
+            if rc in (-9, -15) or p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
                 return "interrupted"
             return "ok" if rc == 0 else f"exit{rc}"
         except subprocess.TimeoutExpired:
             if on_timeout:
                 on_timeout()
-            kill_tree(p); p.wait(); return "timeout"
+            kill_tree(p); p.wait()
+            if p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
+                return "interrupted"
+            return "timeout"
         finally:
             ACTIVE.discard(p)
+            INTERRUPTED.discard(p.pid)
 
 
 def events_summary(path, session_dir=None):
@@ -148,7 +162,11 @@ def events_summary(path, session_dir=None):
 
 def tag(port, value):
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/__tag", data=json.dumps({"tag": value}).encode(), method="POST")
+        hdrs = {"Content-Type": "application/json"}
+        if TAG_TOKENS.get(port):
+            hdrs["X-Tag-Token"] = TAG_TOKENS[port]
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/__tag", data=json.dumps({"tag": value}).encode(),
+                                     method="POST", headers=hdrs)
         LOCAL.open(req, timeout=5)
     except Exception as ex:
         print("  ! 记账代理没响应，这次的 token 将无法计入：", ex)
@@ -163,6 +181,50 @@ def leak_patterns():
     pats = [re.escape(os.path.abspath(ROOT)), re.escape(os.path.abspath(ROOT).replace("\\", "/")),
             r"_answers\.bin", r"[\\/]hidden[\\/]", r"answer\.json", r"expected\.json", r"golden\.xls", r"_map\.jsonl", r"task\.json"]
     return re.compile("|".join(pats), re.I)
+
+
+# 审计 R-11：事后筛查的盲区。① 只认 <work_root|state_root>/<12hex> 绝对路径，`ls ../..`、`find .. -name ANSWER.txt`
+# 这类相对路径抓不到；② 每个文件只看最后 2 MB。现在：别的运行的随机 ID（从 _map.jsonl 取，排除自己）裸出现也算；
+# 越过两层 .. 去找答卷文件名、或列两层以上父目录也算；文件按块全量扫。
+ANSWER_NAMES = ("ANSWER.txt", "output.xlsx")  # prompts/*.md 里规定的交付文件名
+_SEP = r"(?:\\{1,2}|/|\\/)"  # 事件流是 JSON：Windows 反斜杠会被转义成两个
+PARENT_RX = re.compile(
+    r"\.\.%s\.\.%s(?:[^\s\"'<>|]*?%s)?(?:%s)(?![\w.])" % (_SEP, _SEP, _SEP, "|".join(re.escape(n) for n in ANSWER_NAMES))
+    + r"|\b(?:find|ls|dir|tree|gci|Get-ChildItem)\b[^\n\"]{0,60}?(?<![\w.])\.\.%s\.\.(?![\w.])" % _SEP, re.I)
+HEX12_RX = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{12}(?![0-9a-fA-F])")
+SCAN_CHUNK = 4 << 20
+
+
+def known_rids(out_dir):
+    return {m.get("rid") for m in integrity.iter_jsonl(os.path.join(out_dir, "_map.jsonl")) if m.get("rid")}
+
+
+def post_scan(paths, rid, patterns, other_rids=()):
+    """按块扫完每个文件（块之间重叠 4 KB，跨块的命中也抓得到）。返回第一处命中的说明，没有返回 None。"""
+    other = set(other_rids) - {rid}
+    for pth in paths:
+        try:
+            if not os.path.isfile(pth):
+                continue
+            with open(pth, "rb") as f:
+                tail = ""
+                while True:
+                    b = f.read(SCAN_CHUNK)
+                    if not b:
+                        break
+                    text = tail + b.decode("utf-8", "replace")
+                    for rx in patterns:
+                        m = rx.search(text)
+                        if m:
+                            return f"{os.path.basename(pth)}: {m.group(0)[:120]}"
+                    if other:
+                        for m in HEX12_RX.finditer(text):
+                            if m.group(0) in other:
+                                return f"{os.path.basename(pth)}: 别的运行的 ID {m.group(0)}"
+                    tail = text[-4096:]
+        except OSError:
+            continue
+    return None
 
 
 def preflight(prompt, wdir, env, cmd, patches, keep_keys=None):
@@ -221,11 +283,26 @@ def prepare_experiment(cfg):
     return prepared
 
 
-def stage_workspace(task, tdir, wdir, docker):
+def stage_workspace(task, tdir, wdir, docker, cfg=None):
+    """准备工作目录。env 模式 JS 题返回本次挂的 nodekit 信息（核对篡改用），其余返回 None。"""
     external_suite.stage_workspace(task, tdir, wdir)
     if task["grader"] == "polyglot_javascript" and not docker:
         cache, _ = grade.js_cache(os.path.join(tdir, "workspace", "package.json"))
-        isolation.link_node_modules(wdir, os.path.join(cache, "node_modules"))
+        src = os.path.join(cache, "node_modules")
+        kit_dir, kit_fp, src_fp = isolation.agent_nodekit(cfg or {}, src)  # 审计 R-04：挂只读副本，不挂判分侧原件
+        isolation.link_node_modules(wdir, kit_dir)
+        return {"src": src, "dir": kit_dir, "fp": kit_fp, "src_fp": src_fp}
+    return None
+
+
+def forgotten_counts(out_dir, arm_name):
+    """审计 R-07：retry/forget 移走过几次同一 (题, 遍) 的记录 = 这一格被重抽了几次（写进新记录的 resampled）。"""
+    c = {}
+    for r in integrity.iter_jsonl(os.path.join(out_dir, "_forgotten.jsonl")):
+        if r.get("arm") == arm_name and r.get("rid"):
+            k = (r.get("task_id"), r.get("rep"))
+            c.setdefault(k, set()).add(r["rid"])
+    return {k: len(v) for k, v in c.items()}
 
 
 def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=None, dry_run=False, log=print, stop=None):
@@ -251,11 +328,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     mismatch_warned = set()
     skipped_experiment = 0
     for p in glob.glob(os.path.join(out_dir, f"results_{arm_name}_r*.jsonl")) + glob.glob(os.path.join(out_dir, f"attempts_{arm_name}_r*.jsonl")):
-        for l in open(p, encoding="utf-8"):
-            try:
-                r = json.loads(l)
-            except Exception:
-                continue
+        for r in integrity.iter_jsonl(p):  # 审计 R-06：截断在多字节字符中间的末行不能把续跑带崩
             if r.get("graded", True) is False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上（v1.5）
                 continue
             if provenance.experiment_id(r) != experiment["id"]:
@@ -284,6 +357,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     prof = isolation.profile_of(cfg, arm_name); home = isolation.dsh_home(cfg, docker)
     env = isolation.clean_env(cfg, home, leakcheck.RX); dsh = None if docker else resolve_dsh(cfg)
     wroot, sroot = isolation.work_root(cfg), isolation.state_root(cfg); LEAK = leak_patterns(); n = 0
+    resampled = forgotten_counts(out_dir, arm_name)
+    unverified = bool(cfg.get("_unverified"))
     for rep in reps:
         order = tasks[:]; random.Random(f"{cfg['seed']}-order-{rep}").shuffle(order)  # 每轮题序随机，各臂用同一个随机序
         if cfg.get("stagger_arms", True) and order:
@@ -305,10 +380,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 # 一句 `ls ..` 就能看到别的臂/别的遍已经写好的 ANSWER.txt / output.xlsx（P0-1）。
                 wdir = os.path.join(wroot, rid, "work")
                 sdir, ldir = os.path.join(sroot, rid), os.path.join(out_dir, "_logs", rid)
-                stage_workspace(t, tdir, wdir, docker); os.makedirs(ldir, exist_ok=True)
-                with open(map_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"rid": rid, "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid],
-                                        "rep": rep, "experiment_id": experiment["id"], "ts": time.time()}, ensure_ascii=False) + "\n")
+                kit = stage_workspace(t, tdir, wdir, docker, cfg); os.makedirs(ldir, exist_ok=True)
+                integrity.append_jsonl(map_path, {"rid": rid, "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid],
+                                                  "rep": rep, "experiment_id": experiment["id"], "ts": time.time()})
                 if docker:
                     base_url, sess, store = isolation.base_url(cfg, proxy_port, True), isolation.C_STATE + "/s", isolation.C_STATE + "/t"
                 else:
@@ -317,14 +391,19 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 prompt = prompting.render(t)
                 if docker:
                     cmd = isolation.docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt,
-                                               javascript=t["grader"] == "polyglot_javascript")
+                                               javascript=t["grader"] == "polyglot_javascript",
+                                               net=isolation.net_for_port(proxy_port))
+                    run_env = isolation.docker_cli_env(cfg, env)  # 密钥只在 docker CLI 进程环境里（审计 R-14）
                 else:
                     cmd = dsh + ["--profile", prof] + sum((["--patch", p] for p in patches), []) + ["--json", prompt]
+                    run_env = env
                 # 臂自己的覆盖层（例如 v3 规则原文）是对照臂的“处理”本身，按插件原样交给模型，不参与拦截；公共层和本次运行层要查
                 n_common = len(cfg.get("common_patches", []))
                 leaks = leakcheck.filter_allowed(tid, preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg)), leakcheck.load_allow(tasks_dir))
                 ev_path, err_path = os.path.join(ldir, "events.jsonl"), os.path.join(ldir, "stderr.txt")
                 t0 = time.time(); tag(proxy_port, rid)
+                # 审计 R-03：wall_s 只算最后一次真正跑 DSH 的时间；熔断排队、供应商退避、之前失败的尝试分开记
+                queue_s = backoff_s = 0.0; attempts_wall = []; attempt_windows = []; wall = 0.0
                 if leaks:
                     status = "leak_blocked"
                     json.dump(leaks, open(os.path.join(ldir, "preflight_leaks.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -336,24 +415,33 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     # 先按 provider_retry 退避重试（每次重来都换一份干净工作目录），仍失败才记 provider_error。
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
                     while True:
+                        q0 = time.time()
                         gate_wait()  # 熔断期间在这里排队，不白白烧运行
+                        queue_s += time.time() - q0
                         if stop is not None and stop.is_set():
                             status = "interrupted"
                             break
                         if docker:
                             isolation.register_container(rid)
+                        a0 = time.time()
                         try:
-                            status = run_proc(cmd, wdir, None if docker else env, t.get("timeout_s", 1200), ev_path, err_path,
-                                              on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None)
+                            status = run_proc(cmd, wdir, run_env, t.get("timeout_s", 1200), ev_path, err_path,
+                                              on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
                         finally:
+                            a1 = time.time()
+                            attempts_wall.append(round(a1 - a0, 1)); attempt_windows.append([round(a0, 3), round(a1, 3)])
+                            wall = a1 - a0
                             if docker:
                                 isolation.unregister_container(rid)
+                        if stop is not None and stop.is_set():  # 审计 R-02：中断时不管退出码是什么都不算样本
+                            status = "interrupted"
+                            break
                         if status != "exit1":
                             break
                         ptext = read_tail(err_path, 2000) + read_tail(ev_path, 2000)
                         if not PROV_RX.search(ptext):
                             break
-                        if retried >= max_retry or (stop is not None and stop.is_set()):
+                        if retried >= max_retry:
                             status = "provider_error"
                             prov_code = prov_code_of(ptext)
                             prov_msg = next((ln.strip() for ln in ptext.splitlines() if PROV_RX.search(ln)), "")[:200]
@@ -362,19 +450,24 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         wait_s = backoff[min(retried - 1, len(backoff) - 1)] * (0.8 + 0.4 * random.random())
                         prov_code = prov_code_of(ptext)
                         log(f"  ! [{arm_name} r{rep}] {tid:40s} 供应商不可用（{prov_code or '?'}），{wait_s:.0f}s 后第 {retried}/{max_retry} 次重试")
+                        b0 = time.time()
                         t_sleep(wait_s, stop)
+                        backoff_s += time.time() - b0
                         if stop is not None and stop.is_set():
                             status = "interrupted"
                             break
                         isolation.unlink_node_modules(wdir)
                         shutil.rmtree(wdir)
-                        stage_workspace(t, tdir, wdir, docker)
+                        kit = stage_workspace(t, tdir, wdir, docker, cfg) or kit
                         for _p in (ev_path, err_path):
                             try: open(_p, "w").close()
                             except OSError: pass
                         gate_done()   # 重试会重新 gate_wait：不先还许可，每次供应商重试都永久泄漏一个并发位
-                wall = time.time() - t0; tag(proxy_port, None)
+                tag(proxy_port, None)
                 isolation.unlink_node_modules(wdir)  # 先摘掉预装库的链接，判分器自己会挂
+                kit_problems = isolation.check_agent_nodekit(kit["src"], kit["dir"], kit["fp"], kit["src_fp"]) if kit else []
+                if kit_problems:
+                    log(f"  ! [{arm_name} r{rep}] {tid:40s} JS 工具包被改动：{'；'.join(kit_problems)}（记 nodekit_tampered，副本已作废重建）")
                 # 没真正跑过的（启动前被拦 / dry-run / 供应商不可用）不判分：否则会以“空答卷判错”的名义混进正确率
                 graded = (status in ("ok", "timeout") or str(status).startswith("exit")) and status not in ("provider_error", "interrupted")
                 if deferred:  # v1.9：这里不评分；答案在整个作答阶段都不会被解出来
@@ -403,20 +496,21 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         pass
                 # 事后筛查：碰到别的运行的工作目录/状态目录（随机 ID 不是自己）也算疑似偷看
                 sib = re.compile("(?:%s)[\\\\/](?!%s)[0-9a-f]{12}" % ("|".join(re.escape(x) for x in {wroot, wroot.replace("\\", "/"), sroot, sroot.replace("\\", "/")}), rid), re.I)
-                text = ""
-                for pth in [ev_path, err_path] + glob.glob(os.path.join(ldir, "session", "**", "*"), recursive=True):
-                    try:
-                        if os.path.isfile(pth):
-                            text += open(pth, encoding="utf-8", errors="replace").read()[-2_000_000:]
-                    except OSError:
-                        pass
+                scan_paths = [ev_path, err_path] + glob.glob(os.path.join(ldir, "session", "**", "*"), recursive=True)
+                suspect = post_scan(scan_paths, rid, (LEAK, sib, PARENT_RX), known_rids(out_dir))
                 rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid], "rep": rep, "rid": rid, "dimension": t["dimension"], "source": t["source"],
                        "stratum": t.get("stratum"), "role": t.get("role"), "status": status, "wall_s": round(wall, 1),
                        "graded": graded, "pass": g["pass"], "frac": g["frac"], "detail": g["detail"], "grading_id": g.get("grading_id"), "tag": rid, "ts": t0, "isolation": mode, "host": isolation.host_platform(cfg),
-                       "events": ev, "leak_suspect": bool(LEAK.search(text) or sib.search(text)),
-                       "retried": retried, "provider_status": prov_code, "provider_msg": prov_msg}
-                with open(res_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                       "events": ev, "leak_suspect": bool(suspect or kit_problems),
+                       "retried": retried, "provider_status": prov_code, "provider_msg": prov_msg,
+                       "queue_s": round(queue_s, 1), "backoff_s": round(backoff_s, 1), "attempts_wall_s": attempts_wall,
+                       "attempt_windows": attempt_windows, "resampled": resampled.get((tid, rep), 0),
+                       "unverified": unverified}
+                if suspect:
+                    rec["leak_evidence"] = suspect
+                if kit_problems:
+                    rec["nodekit_tampered"] = kit_problems
+                integrity.append_jsonl(res_path, rec)
                 gate_note(status != "provider_error")  # v1.9.2：供应商错误率过高时熔断器会降并发
                 n += 1
                 mark = ("·" if graded else "✘") if deferred else ("✔" if g["pass"] else "✘")  # · = 已作答，待评分
@@ -451,8 +545,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                        "tag": rid, "ts": time.time(), "isolation": mode, "host": isolation.host_platform(cfg), "events": {}, "leak_suspect": False,
                        "retried": retried, "provider_status": None, "provider_msg": ""}
                 try:
-                    with open(res_path, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    integrity.append_jsonl(res_path, rec)
                 except OSError:
                     pass
                 n += 1

@@ -13,7 +13,8 @@
        aligned            —— 预设行与合成配置一致
        translated         —— 预设行的等价表达（persona → system-prompt，tool-presentation → 执行器开关）
        absent-in-headless —— 预设里有、headless base 没有（web 专用插件），只能记录
-       allowed            —— 已知且写明理由的差异（见 DEFAULT_ALLOW）
+       allowed            —— 已知且写明理由的差异（见 bench/fidelity_allow.yml：allow 逐键/整行放行，
+                             absent_allow 单独放行“整行缺席”，按 DSH 版本分节，找不到对应节就拒绝判定）
        mismatch           —— 存在、不同、且没人管：**非零退出**，禁止开跑
 
 用法：
@@ -49,19 +50,64 @@ EQUIV = {
     "tool-executor-native": "tool-executor-native/ptc 开关",
 }
 
-# 已知且写明理由的差异：不算 mismatch，但会打印出来
-DEFAULT_ALLOW = {
-    "tool-web": "各臂统一关闭联网工具（overlays/common.patch.yml，实验控制条件）",
-    "tool-plugin-manager": "headless 无图形界面，插件市场管理器在 headless 出厂即停用（与 Web/桌面端不同，不影响任务）",
-    "plan-mode": "预设 section 比 headless 出厂旧两处措辞，且只在计划模式生效；评测不进入计划模式",
-}
+# 放行表外置到按 DSH 版本分节的数据文件（审计 R-20，下游#8）；见 bench/fidelity_allow.yml 开头的说明
+ALLOW_FILE = os.path.join(HERE, "fidelity_allow.yml")
+_VER_RX = re.compile(r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b")
 
-# 出厂 system-prompt.personaPrefix（dsh 0.2.2-rc.1）。dump 只在"非默认"时打印 personaPrefix，
-# 所以预设显式写了它、而 dump 没有 → 说明两者相同，属对齐而不是差异。
-FACTORY_PERSONA_PREFIX = "You are a coding agent powered by the {{model}} model."
 
-WEB_ONLY = {"time-context", "tool-schedule", "tool-ask-user", "present", "tool-plugin-market",
-            "tool-ralph", "tool-subagent-codex", "tool-subagent-claude-code"}
+class PolicyError(Exception):
+    pass
+
+
+def version_of(text):
+    m = _VER_RX.search(str(text or ""))
+    return m.group(1) if m else None
+
+
+def load_policy(path=ALLOW_FILE, dsh_version=None, latest=False):
+    """按 DSH 版本选一节放行表。找不到对应节、或某条放行没写理由 → PolicyError（调用方 fail-closed）。"""
+    import fnmatch
+    try:
+        doc = yaml.safe_load(open(path, encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as ex:
+        raise PolicyError(f"读不了放行表 {path}：{ex}")
+    sections = (doc or {}).get("sections") or []
+    if not sections:
+        raise PolicyError(f"放行表 {path} 里没有任何 sections")
+    if latest:
+        sec = sections[-1]
+    else:
+        ver = version_of(dsh_version)
+        if not ver:
+            raise PolicyError(f"认不出 DSH 版本（{dsh_version!r}），无法选放行表的节：拒绝判定")
+        sec = next((x for x in sections if any(fnmatch.fnmatchcase(ver, pat) for pat in (x.get("versions") or []))), None)
+        if sec is None:
+            raise PolicyError(f"放行表 {os.path.basename(path)} 没有 DSH {ver} 的节（已有："
+                              + "；".join(",".join(x.get("versions") or []) for x in sections)
+                              + "）。新版本的差异要有人复核、写好理由后加一节再放行")
+    for table in ("allow", "absent_allow"):
+        for rid, ent in (sec.get(table) or {}).items():
+            if not isinstance(ent, dict) or not str(ent.get("reason") or "").strip():
+                raise PolicyError(f"放行表 {sec.get('id')} 的 {table}.{rid} 没写理由（reason）")
+    return {"id": sec.get("id"), "allow": dict(sec.get("allow") or {}), "absent_allow": dict(sec.get("absent_allow") or {}),
+            "web_only": set(sec.get("web_only") or []),
+            "factory_persona_prefix": sec.get("factory_persona_prefix") or "You are a coding agent powered by the {{model}} model."}
+
+
+_DEFAULT = load_policy(latest=True)
+# 兼容旧接口：最后一节（当前支持的最新 DSH）的放行表
+DEFAULT_ALLOW = _DEFAULT["allow"]
+ABSENT_ALLOW = _DEFAULT["absent_allow"]
+WEB_ONLY = _DEFAULT["web_only"]
+FACTORY_PERSONA_PREFIX = _DEFAULT["factory_persona_prefix"]
+
+
+def _allow_entry(v):
+    """放行条目 → (理由, 允许的键集合或 None=整行)。兼容旧的 {行: "理由"} 写法。"""
+    if isinstance(v, dict):
+        keys = v.get("keys")
+        return str(v.get("reason") or ""), (set(keys) if keys else None)
+    return str(v), None
 
 
 def split_rows(text):
@@ -91,16 +137,19 @@ def parse_entry(lines):
 
 
 def eff_disabled(v, is_win=None):
-    """预设里没写 disabled = 挂载（False）；写了 !!js 就按当前宿主平台（win32 与否）求值。"""
+    """预设里没写 disabled = 挂载（False）；写了 !!js 就按当前宿主平台（win32 与否）求值。
+    审计 R-09：认不出的 !!js 表达式不再一律当“未停用”（两边可能同样被误判而互相掩盖），
+    返回 ("?", 表达式)，比较时只有两边是同一个表达式才算一致。"""
     if isinstance(v, bool):
         return v
     if isinstance(v, str) and v.startswith("JS:"):
         win = (os.name == "nt") if is_win is None else bool(is_win)
         expr = v[3:].strip()
-        if expr == "process.platform === 'win32'":
+        if re.fullmatch(r"process\.platform\s*===?\s*['\"]win32['\"]", expr):
             return win
-        if expr == "process.platform !== 'win32'":
+        if re.fullmatch(r"process\.platform\s*!==?\s*['\"]win32['\"]", expr):
             return not win
+        return ("?", expr)
     return False
 
 
@@ -122,38 +171,58 @@ def ptc_on(dump_text):
     return "disabled: true" in block("tool-executor-native") and "disabled: false" in block("tool-executor-ptc")
 
 
-def presets_dump(cfg, path):
-    """现网 profile 的 dump（含全部预设定义），带缓存。"""
-    if os.path.exists(path) and os.path.getsize(path) > 1000:
-        return open(path, encoding="utf-8").read()
+def cache_path(path, dsh_version, launcher=None):
+    """审计 R-09：预设 dump 缓存按 DSH 版本（和启动器）命名，换了 DSH 版本自动失效。版本不明 → 不缓存。"""
+    ver = version_of(dsh_version)
+    if not ver:
+        return None
+    import hashlib
+    key = hashlib.sha256(json.dumps([str(dsh_version).strip(), launcher or []]).encode("utf-8")).hexdigest()[:12]
+    root, ext = os.path.splitext(path)
+    return f"{root}.{ver}.{key}{ext or '.txt'}"
+
+
+def presets_dump(cfg, path, dsh_version=None):
+    """现网 profile 的 dump（含全部预设定义），按 DSH 版本缓存。"""
     import run_bench
-    cmd = run_bench.resolve_dsh(cfg) + ["--profile", "web", "--dump-config"]
+    launcher = run_bench.resolve_dsh(cfg)
+    cpath = cache_path(path, dsh_version, launcher)
+    if cpath and os.path.exists(cpath) and os.path.getsize(cpath) > 1000:
+        return open(cpath, encoding="utf-8").read()
+    cmd = launcher + ["--profile", "web", "--dump-config"]
     env = dict(os.environ, **(cfg.get("env") or {}))
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     if p.returncode != 0 or len(p.stdout or "") < 1000:
         raise SystemExit("拿不到预设来源 dump（--profile web --dump-config 失败）：" + (p.stderr or "")[:300])
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w", encoding="utf-8").write(p.stdout)
+    if cpath:
+        os.makedirs(os.path.dirname(cpath), exist_ok=True)
+        open(cpath, "w", encoding="utf-8").write(p.stdout)
     return p.stdout
 
 
-def find_preset_file(preset_id):
+def find_preset_file(preset_id, cfg=None, arm=None):
     """flash 预设由 dsh-flash-presets 插件随包提供，不在 web profile 的 dump 里（dump 只有 4 个内置预设）。
-    到各 profile 的 node_modules 下找插件自带的 presets/<id>.patch.yml。"""
+    审计 R-09：只在**这一臂自己的 profile** 的 node_modules 下找（cfg.dsh_home + 该臂 profile），
+    不再写死 ~/.dsh 与 ~/.local/share/wh、也不取第一个 glob 命中——那可能拿别的 profile 里另一版插件的预设来比。
+    同一 profile 里找到多份同名预设 → 拒绝判定。"""
     import glob
-    for pat in (os.path.expanduser("~/.dsh/profiles/*/node_modules/*/presets/"),
-                os.path.expanduser("~/.local/share/wh/profiles/*/node_modules/*/presets/"),
-                os.path.expanduser("~/.dsh/profiles/*/node_modules/*/presets/*/")):
-        for d in glob.glob(pat):
-            p = os.path.join(d, preset_id + ".patch.yml")
-            if os.path.exists(p):
-                return p
-    return None
+    if not cfg or not arm:
+        return None
+    import isolation
+    try:
+        prof = isolation.profile_of(cfg, arm)
+    except (SystemExit, KeyError):
+        return None
+    base = os.path.join(isolation.dsh_home(cfg), "profiles", prof, "node_modules")
+    hits = sorted(set(glob.glob(os.path.join(glob.escape(base), "**", "presets", preset_id + ".patch.yml"), recursive=True)))
+    if len(hits) > 1:
+        raise SystemExit(f"profile {prof} 里有 {len(hits)} 份 {preset_id}.patch.yml，无法确定用哪一份：" + "；".join(hits[:3]))
+    return hits[0] if hits else None
 
 
-def preset_rows(preset_id, presets_text, preset_file):
+def preset_rows(preset_id, presets_text, preset_file, cfg=None, arm=None):
     if not preset_file and presets_text and ("preset-" + preset_id) not in split_rows(presets_text):
-        preset_file = find_preset_file(preset_id)   # flash 预设：回落到插件自带的预设文件
+        preset_file = find_preset_file(preset_id, cfg, arm)   # flash 预设：回落到这一臂 profile 里插件自带的预设文件
         if not preset_file:
             raise SystemExit(f"找不到预设 {preset_id}：既不在 profile dump 里，也没在 node_modules 下找到 presets/{preset_id}.patch.yml")
     if preset_file:
@@ -168,10 +237,62 @@ def preset_rows(preset_id, presets_text, preset_file):
     return {r["id"]: r for r in flat(cfg.get("plugins", []))}
 
 
-def compare(prows, dump_text, allow):
+def preset_wants_ptc(prows):
+    """审计 R-09：按预设自己声明的工具面求期望值（原来只要预设里有 tool-presentation/tool-executor-* 任意一行就要求 PTC，
+    非 PTC 预设会被误判 mismatch）。"""
+    tp = prows.get("tool-presentation")
+    if tp is not None and eff_disabled(tp.get("disabled")) is not True:
+        mode = ((tp.get("config") or {}) if isinstance(tp.get("config"), dict) else {}).get("mode")
+        if mode is not None:
+            return str(mode).lower() == "ptc"
+    ptc, nat = prows.get("tool-executor-ptc"), prows.get("tool-executor-native")
+    if ptc is not None or nat is not None:
+        ptc_on_ = ptc is not None and eff_disabled(ptc.get("disabled")) is False
+        nat_off = nat is not None and eff_disabled(nat.get("disabled")) is True
+        return ptc_on_ and (nat_off or nat is None)
+    return False
+
+
+def config_diffs(pc, hc):
+    """双向比较 config（审计 R-09）：预设写了的键要一致，合成配置里多出来的键也要报。返回 [(键, 说明)]。"""
+    diffs = []
+    for k, v in pc.items():
+        if isinstance(v, (dict, list)):
+            if hc.get(k) != v:
+                diffs.append((k, f"config.{k} 与预设不一致"))
+        elif k not in hc:
+            diffs.append((k, f"缺 config.{k}（预设={v!r}）"))
+        elif hc.get(k) != v:
+            diffs.append((k, f"config.{k} 预设={v!r} 实际={hc.get(k)!r}"))
+    for k in hc:
+        if k not in pc:
+            diffs.append((k, f"多出 config.{k}（实际={str(hc[k])[:60]!r}，预设没写）"))
+    return diffs
+
+
+def _row_cfg(r):
+    return r.get("config") if isinstance(r.get("config"), dict) else {}
+
+
+def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None):
     drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": []}
+    absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
+    web_only = WEB_ONLY if web_only is None else set(web_only)
+    persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
     ptc_checked = False
+
+    def judge(rid, diffs):
+        if not diffs:
+            buckets["aligned"].append((rid, "一致"))
+            return
+        reason, keys = _allow_entry(allow[rid]) if rid in allow else (None, None)
+        if rid in allow and (keys is None or all(k in keys for k, _ in diffs)):
+            buckets["allowed"].append((rid, reason + "｜" + "; ".join(m for _, m in diffs)[:160]))
+        else:
+            left = [m for k, m in diffs if not (rid in allow and keys is not None and k in keys)]
+            buckets["mismatch"].append((rid, "; ".join(left)[:240]))
+
     for rid, pr in prows.items():
         if rid in EQUIV:
             if rid == "persona":
@@ -179,7 +300,7 @@ def compare(prows, dump_text, allow):
                 sp = (drows.get("system-prompt") or {}).get("config") or {}
                 ok = suffix is None or (sp.get("personaSuffix") or "").strip() == suffix.strip()
                 prefix = (pr.get("config") or {}).get("prefix")
-                ok_pre = prefix is None or (sp.get("personaPrefix") or FACTORY_PERSONA_PREFIX).strip() == prefix.strip()
+                ok_pre = prefix is None or (sp.get("personaPrefix") or persona_prefix).strip() == prefix.strip()
                 ok = ok and ok_pre
                 buckets["translated" if ok else "mismatch"].append(
                     ("persona", EQUIV["persona"] + ("（prefix 与出厂默认相同，dump 省略）" if ok and prefix else "")
@@ -187,40 +308,50 @@ def compare(prows, dump_text, allow):
                 continue
             if not ptc_checked:
                 ptc_checked = True
-                buckets["aligned" if ptc_on(dump_text) else "mismatch"].append(
-                    ("tool-presentation", "工具面已切 PTC" if ptc_on(dump_text) else "预设要求 PTC，实际不是"))
+                want, got = preset_wants_ptc(prows), ptc_on(dump_text)
+                if want == got:
+                    buckets["aligned"].append(("tool-presentation", "工具面已切 PTC" if got else "工具面是原生执行器（与预设一致）"))
+                else:
+                    buckets["mismatch"].append(("tool-presentation", "预设要求 PTC，实际不是" if want else "预设是原生执行器，实际切成了 PTC"))
+            # PTC/原生执行器自己的参数（原来从来不比）
+            if rid in ("tool-executor-ptc", "tool-executor-native") and _row_cfg(pr):
+                dr = drows.get(rid)
+                if dr is None:
+                    buckets["mismatch"].append((rid, "预设给了执行器参数，但合成配置里没有这一行"))
+                else:
+                    judge(rid, config_diffs(_row_cfg(pr), _row_cfg(dr)))
             continue
         dr = drows.get(rid)
         if dr is None:
-            # 只有确认是「web 专用插件」的行才允许缺席；否则说明预设要求的这一行在合成配置里根本没有
-            # —— 那正是「覆盖层被静默忽略 / 漏了一整行」的样子，必须判 mismatch（原来一律放行，等于门禁是空的）。
-            if rid in WEB_ONLY:
+            # 只有确认是「web 专用插件」的行、或在独立的缺席放行表（absent_allow，必须写理由）里的行才允许缺席；
+            # 否则说明预设要求的这一行在合成配置里根本没有 —— 那正是「覆盖层被静默忽略 / 漏了一整行」的样子。
+            # 审计 R-18（下游#4）：缺席分支不复用 allow，免得“整行被忽略”的门禁又变空。
+            if rid in web_only:
                 buckets["absent-in-headless"].append((rid, "headless base 没有这一行（web 专用插件）"))
+            elif rid in absent_allow:
+                buckets["allowed"].append((rid, "缺席放行：" + _allow_entry(absent_allow[rid])[0]))
             else:
                 buckets["mismatch"].append((rid, "预设要求这一行，但合成配置里没有（覆盖层可能被忽略）"))
             continue
         diffs = []
-        pdis = eff_disabled(pr.get("disabled"))
-        hdis = eff_disabled(dr.get("disabled"))   # 合成配置里也可能留着 !!js（平台条件行），两侧都要按 win32 求值
+        pdis = eff_disabled(pr.get("disabled"), is_win)
+        hdis = eff_disabled(dr.get("disabled"), is_win)   # 合成配置里也可能留着 !!js（平台条件行），两侧都要按 win32 求值
         if pdis != hdis:
-            diffs.append(f"disabled 预设={pdis} 实际={hdis}")
-        pc = pr.get("config") if isinstance(pr.get("config"), dict) else {}
-        hc = dr.get("config") if isinstance(dr.get("config"), dict) else {}
-        for k, v in pc.items():
-            if isinstance(v, (dict, list)):
-                if hc.get(k) != v:
-                    diffs.append(f"config.{k} 与预设不一致")
-            elif k not in hc:
-                diffs.append(f"缺 config.{k}（预设={v!r}）")
-            elif hc.get(k) != v:
-                diffs.append(f"config.{k} 预设={v!r} 实际={hc.get(k)!r}")
-        if not diffs:
-            buckets["aligned"].append((rid, "一致"))
-        elif rid in allow:
-            buckets["allowed"].append((rid, allow[rid] + "｜" + "; ".join(diffs)[:160]))
-        else:
-            buckets["mismatch"].append((rid, "; ".join(diffs)[:240]))
+            diffs.append(("disabled", f"disabled 预设={pdis} 实际={hdis}"))
+        elif isinstance(pdis, tuple):
+            pass  # 两边是同一个认不出的 !!js 表达式：算一致
+        judge(rid, diffs + config_diffs(_row_cfg(pr), _row_cfg(dr)))
     return buckets
+
+
+def probe_version(cfg):
+    try:
+        import run_bench
+        p = subprocess.run(run_bench.resolve_dsh(cfg) + ["--version"], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=dict(os.environ, **(cfg.get("env") or {})), timeout=60)
+        return (p.stdout or p.stderr).strip() if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, SystemExit):
+        return None
 
 
 def main():
@@ -229,8 +360,11 @@ def main():
     ap.add_argument("--preset", required=True, help="预设 id，如 standard / ptc / flash-lean-ptc-v3")
     ap.add_argument("--dump", required=True, help="该臂的 --dump-config 结果")
     ap.add_argument("--preset-file", default=None)
-    ap.add_argument("--presets-dump", default=os.path.join(ROOT, "runs", "_setup", "presets.web.dump.txt"))
+    ap.add_argument("--presets-dump", default=os.path.join(ROOT, "runs", "_setup", "presets.web.dump.txt"),
+                    help="预设来源 dump 的缓存路径前缀（实际文件名会带上 DSH 版本与启动器指纹）")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
+    ap.add_argument("--dsh-version", default=None, help="实际 dsh --version 输出（setup 会传）；不给就现场探测")
+    ap.add_argument("--allow-file", default=ALLOW_FILE, help="按 DSH 版本分节的放行表（默认 bench/fidelity_allow.yml）")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -242,10 +376,18 @@ def main():
         print(f"dump 只有 {len(parsed_rows)} 行（<5）：拒绝判定保真，先确认 --dump-config 真的跑通了")
         return 2
     cfg = json.load(open(a.config, encoding="utf-8")) if os.path.exists(a.config) else {}
-    text = presets_dump(cfg, a.presets_dump) if not a.preset_file else ""
-    prows = preset_rows(a.preset, text, a.preset_file)
-    buckets = compare(prows, dump_text, DEFAULT_ALLOW)
-    lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}", ""]
+    ver = a.dsh_version or probe_version(cfg)
+    try:
+        policy = load_policy(a.allow_file, ver)
+    except PolicyError as ex:
+        print(f"放行表：{ex}")
+        return 2
+    text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
+    prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
+    buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
+                      policy["factory_persona_prefix"])
+    lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}",
+             f"# DSH {version_of(ver)}；放行表 {os.path.basename(a.allow_file)} 节 {policy['id']}", ""]
     for name, title in (("mismatch", "✘ MISMATCH（必须修，否则不许开跑）"), ("allowed", "! 已知差异（写明理由）"),
                         ("translated", "→ 等价翻译"), ("absent-in-headless", "· headless 口径缺失"), ("aligned", "✔ 一致")):
         if not buckets[name]:

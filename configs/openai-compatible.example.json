@@ -4,10 +4,15 @@
   "model": "gpt-4o",
   "llm_provider": "openai",
   "model_version_expected": null,
+  "reasoning_effort": null,
+  "reasoning_efforts": null,
+  "_reasoning_effort说明": "固定推理档位（审计 R-19 / 下游#6）。null = 不固定，跑在 provider/网关的默认档，运行记录与报告头会写“provider 默认档”。填了（例如 \"high\" / \"max\"）会同时写进 agent-default-model.config.reasoningEffort 和模型条目的 reasoningEfforts 声明（DSH 覆盖层整块替换 agent-default-model.config，桌面端设的档位会被丢掉；模型条目不声明 reasoningEfforts 时 adapter 只认 off）。reasoning_efforts = 模型条目声明的可用档位列表，null 时只声明 reasoning_effort 本身。固定档位会改变实验 id。",
   "dsh_version_pin": null,
   "dsh_command": null,
   "permission_mode": "danger-full-access",
   "isolation": "env",
+  "docker_home_mount": "profile-ro",
+  "_docker_home_mount说明": "docker 模式下 DSH_HOME 怎么挂进容器（审计 R-14）。profile-ro（默认）= 只把这一臂的 profile 只读挂进去，别的臂的 profile 与 .credentials.yaml/.env 不进容器；rw = 旧行为，整个 DSH_HOME 可写挂载（只在某个 DSH 版本运行时必须写 profile 时用）",
   "work_root": null,
   "state_root": null,
   "dsh_home": null,
@@ -99,5 +104,7 @@
   "provider_fail_threshold": 3,
   "adaptive_slots": true,
   "max_parallel": 4,
+  "failure_rate_warn_pp": 10,
+  "_failure_rate_warn_pp说明": "阶段对账时，各臂 timeout/exitN（有效失败样本）比例相差超过这么多个百分点就提示（审计 R-07）。只提示不判失败；不要用 retry 重抽这些样本",
   "slot_shards": 1
 }

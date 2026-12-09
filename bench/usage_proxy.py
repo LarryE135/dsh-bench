@@ -11,7 +11,7 @@ DSH 的 DeepSeek 适配器走 Anthropic Messages 协议，默认地址 https://a
 runner 每跑一道题前会 POST /__tag 设置“当前题号”，日志里每行都带这个标签。
 只用标准库，Windows/macOS/Linux 都能跑。一个臂一个端口、一个代理进程，臂内题目串行，所以标签不会串。
 """
-import argparse, http.client, json, os, ssl, threading, time
+import argparse, hmac, http.client, json, os, secrets, ssl, threading, time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -60,6 +60,17 @@ def extract_usage(obj, acc):
         acc.setdefault("_tool_idx", set()).add(obj.get("index"))
 
 
+def derived_fields(acc):
+    """审计 R-21（下游#9）：OpenAI 口径的网关只回 prompt_tokens 与 cached_tokens，不回 prompt_cache_miss_tokens，
+    外部脚本按日志求和会把 miss 当 0（下游实测费用低估约 40%）。这里补一个推导值，单独放在 derived 里，
+    不和上游原值混在一起（analyze 区分“显式 0”和“缺失”）。"""
+    pt, hit = acc.get("prompt_tokens"), acc.get("prompt_cache_hit_tokens")
+    if (type(pt) is int and type(hit) is int and "prompt_cache_miss_tokens" not in acc and 0 <= hit <= pt):
+        return {"prompt_cache_miss_tokens": pt - hit, "method": "prompt_tokens - prompt_cache_hit_tokens",
+                "note": "推导值，不是上游返回的原值"}
+    return None
+
+
 def decoded_chunks(chunks, encoding):
     """Decode for accounting only, with bounded output from each gzip step."""
     if encoding in ("", "identity"):
@@ -78,15 +89,19 @@ def decoded_chunks(chunks, encoding):
         raise ValueError("incomplete gzip response")
 
 
-def response_usage(chunks, encoding):
-    """Inspect JSON and SSE while the original response is streamed to the client."""
+def response_usage(chunks, encoding, acc=None):
+    """Inspect JSON and SSE while the original response is streamed to the client.
+
+    acc 由调用方传入时边读边写进去：上游中途断开（IncompleteRead / 连接重置 / 超时）时异常照常往上抛，
+    但已经解析到的 usage（message_start 里的 input_tokens 等）留在 acc 里，调用方照样能记账（审计 R-01）。"""
     def parse(data):
         try:
             extract_usage(json.loads(data), acc)
         except (ValueError, TypeError, AttributeError, RecursionError):
             pass
 
-    acc = {}
+    if acc is None:
+        acc = {}
     full = bytearray()
     tail = b""
     chunks = iter(chunks)
@@ -106,7 +121,9 @@ def response_usage(chunks, encoding):
         # A decoding failure must not interrupt forwarding or look like zero usage.
         for _ in chunks:
             pass
-        return {"usage_decode_error": str(exc)}
+        acc.clear()
+        acc["usage_decode_error"] = str(exc)
+        return acc
     tail = tail.lstrip()
     if tail.startswith(b"data:"):
         parse(tail[5:])
@@ -135,13 +152,25 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/__tag":
-            n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}")
-            self.server.tag = body.get("tag"); self.send_response(204); self.send_header("Content-Length", "0"); self.end_headers(); return
+            n = int(self.headers.get("Content-Length", 0)); raw = self.rfile.read(n) if n else b""
+            # 审计 R-08：被测进程也连得到这个端口（env 模式走 NO_PROXY 的 127.0.0.1，docker 走 px<端口>），
+            # 不鉴权就能把后续请求记到 null 或别的 rid 名下。令牌只在 runner 进程里。
+            want = getattr(self.server, "tag_token", None)
+            got = self.headers.get("X-Tag-Token") or ""
+            if want and not hmac.compare_digest(str(got), str(want)):
+                self.server.tag_rejected = getattr(self.server, "tag_rejected", 0) + 1  # 不写进用量日志（那里每行都是一次请求）
+                self.send_response(403); self.send_header("Content-Length", "0"); self.end_headers(); return
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                body = {}
+            self.server.tag = body.get("tag") if isinstance(body, dict) else None
+            self.send_response(204); self.send_header("Content-Length", "0"); self.end_headers(); return
         self._forward("POST")
 
     def do_GET(self):
         if self.path == "/__health":
-            b = json.dumps({"ok": True, "tag": self.server.tag}).encode()
+            b = json.dumps({"ok": True}).encode()  # 不回当前标签：被测进程不该知道自己的记账 ID
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
         self._forward("GET")
 
@@ -178,6 +207,7 @@ class H(BaseHTTPRequestHandler):
             with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": t0, "tag": tag, "path": self.path, "status": 502, "error": repr(ex)[:200]}) + "\n")
             return
+        acc = {}; upstream_error = None
         try:
             self.send_response(r.status)
             for k, v in r.getheaders():
@@ -185,24 +215,40 @@ class H(BaseHTTPRequestHandler):
                     self.send_header(k, v)
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            acc = response_usage(self._relay(r), (r.getheader("Content-Encoding") or "").strip().lower())
+            response_usage(self._relay(r), (r.getheader("Content-Encoding") or "").strip().lower(), acc)
+        except Exception as ex:  # 审计 R-01：上游中途断开/超时。上游通常已经计费，这一行必须照写
+            upstream_error = ex
+            self.close_connection = True  # 不发结束块：让客户端看到的是“没收完”，它会按自己的策略重试
+            self.server.dropped = getattr(self.server, "dropped", 0) + 1
         finally:
             conn.close()
-        model = None
-        try:
-            model = json.loads(body or b"{}").get("model")
-        except Exception:
-            pass
-        rec = {"ts": t0, "dur_s": round(time.time() - t0, 3), "tag": tag, "path": self.path, "status": r.status,
-               "model": model, "tool_calls": len(acc.pop("_tool_idx", ())), **acc}
-        with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
+            model = None
+            try:
+                model = json.loads(body or b"{}").get("model")
+            except Exception:
+                pass
+            tool_idx = acc.pop("_tool_idx", ())
+            rec = {"ts": t0, "dur_s": round(time.time() - t0, 3), "tag": tag, "path": self.path, "status": r.status,
+                   "model": model, "tool_calls": len(tool_idx), **acc}
+            if upstream_error is not None:
+                rec["incomplete"] = True
+                rec["upstream_error"] = repr(upstream_error)[:200]
+            der = derived_fields(acc)
+            if der:
+                rec["derived"] = der
+            with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
 
     def _relay(self, response):
         gone = False
         while True:
             chunk = response.read1(65536)
             if not chunk:
+                # content-length 声称的长度还没收满上游就关了：http.client 的 read1 只返回 b""、不抛异常，
+                # 这里补一个 IncompleteRead，让上层把这次请求记成 incomplete（审计 R-01）
+                left = getattr(response, "length", None)
+                if left:
+                    raise http.client.IncompleteRead(b"", left)
                 break
             if not gone:
                 try:
@@ -228,10 +274,12 @@ class Server(ThreadingHTTPServer):
         self.dropped = getattr(self, "dropped", 0) + 1
 
 
-def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, extra_headers=None):
-    """在后台线程里起一个代理（bench.py 用）。每个代理有自己的“当前题号”，互不串。返回 server，用完调 shutdown()。"""
+def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, extra_headers=None, tag_token=None):
+    """在后台线程里起一个代理（bench.py 用）。每个代理有自己的“当前题号”，互不串。返回 server，用完调 shutdown()。
+    tag_token：/__tag 必须带 X-Tag-Token 头（None = 自动生成一个，放在 srv.tag_token 上给 runner 用）。"""
     srv = Server(("127.0.0.1", port), H)
     srv.upstream = upstream; srv.log = log; srv.tag = None
+    srv.tag_token = tag_token or secrets.token_hex(16)
     srv.inject_usage = inject_usage; srv.extra_headers = dict(extra_headers or {})
     try:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -248,8 +296,13 @@ if __name__ == "__main__":
     ap.add_argument("--bind", default="127.0.0.1", help="监听地址；docker 严格模式在容器里用 0.0.0.0")
     ap.add_argument("--inject-usage", action="store_true", help="OpenAI 兼容流式：自动加 stream_options.include_usage 才能记账")
     ap.add_argument("--headers-json", default=None, help="附加转发请求头 JSON 对象（如 OpenRouter/自定义网关头）")
+    ap.add_argument("--tag-token-env", default=None,
+                    help="从这个环境变量读 /__tag 的令牌（不放命令行）；不给则 /__tag 不鉴权（只用于手动调试）")
     a = ap.parse_args()
     srv = Server((a.bind, a.port), H); srv.upstream = a.upstream; srv.log = a.log; srv.tag = None
+    srv.tag_token = os.environ.get(a.tag_token_env) if a.tag_token_env else None
+    if a.tag_token_env and not srv.tag_token:
+        raise SystemExit(f"环境变量 {a.tag_token_env} 为空：拒绝在不鉴权的情况下开代理")
     srv.inject_usage = a.inject_usage
     srv.extra_headers = json.loads(a.headers_json) if a.headers_json else {}
     print(f"usage proxy :{a.port} -> {a.upstream}, log {a.log}"); srv.serve_forever()

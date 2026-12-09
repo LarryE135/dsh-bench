@@ -5,6 +5,9 @@
   "llm_provider": "deepseek",
   "_llm_provider说明": "deepseek = llm-deepseek（Anthropic 协议，官方 https://api.deepseek.com，需设置 DEEPSEEK_API_KEY）；wb = llm-pi-ai（OpenAI 兼容本地网关，完整模板见 configs/wb-proxy-desktop.example.json）",
   "model_version_expected": null,
+  "reasoning_effort": null,
+  "reasoning_efforts": null,
+  "_reasoning_effort说明": "固定推理档位（审计 R-19 / 下游#6）。null = 不固定，跑在 provider/网关的默认档，运行记录与报告头会写“provider 默认档”。填了（例如 \"high\" / \"max\"）会同时写进 agent-default-model.config.reasoningEffort 和模型条目的 reasoningEfforts 声明（DSH 覆盖层整块替换 agent-default-model.config，桌面端设的档位会被丢掉；模型条目不声明 reasoningEfforts 时 adapter 只认 off）。reasoning_efforts = 模型条目声明的可用档位列表，null 时只声明 reasoning_effort 本身。固定档位会改变实验 id。",
   "dsh_version_pin": null,
   "_dsh_version_pin说明": "null = 不锁定（解压即用）；正式出对外结论前建议填入当前 dsh --version 版本号以防跨版本漂移",
   "dsh_command": null,
@@ -12,6 +15,8 @@
   "permission_mode": "danger-full-access",
   "_permission_mode说明": "headless 没有审批通道，workspace-write 模式下遇到需要确认的操作会卡住；与插件仓库 ab-run.sh 的做法一致",
   "isolation": "env",
+  "docker_home_mount": "profile-ro",
+  "_docker_home_mount说明": "docker 模式下 DSH_HOME 怎么挂进容器（审计 R-14）。profile-ro（默认）= 只把这一臂的 profile 只读挂进去，别的臂的 profile 与 .credentials.yaml/.env 不进容器；rw = 旧行为，整个 DSH_HOME 可写挂载（只在某个 DSH 版本运行时必须写 profile 时用）",
   "_isolation说明": "env = 软隔离 + 断网变量（Windows/macOS/Linux 都能用，默认）；docker = 严格模式：DSH 跑在只挂载本题目录、只能连记账代理的容器里（需要 Docker；容器里是 Linux）",
   "work_root": null,
   "_work_root说明": "null = <系统临时目录>/w。每次运行在这里建一个随机 ID 命名的工作目录，名字里不含任何测试信息",
@@ -145,6 +150,8 @@
   "provider_fail_threshold": 3,
   "adaptive_slots": true,
   "max_parallel": 6,
+  "failure_rate_warn_pp": 10,
+  "_failure_rate_warn_pp说明": "阶段对账时，各臂 timeout/exitN（有效失败样本）比例相差超过这么多个百分点就提示（审计 R-07）。只提示不判失败；不要用 retry 重抽这些样本",
   "_provider说明": "max_parallel=全局并发上限；provider_retry=遇到供应商 503/429 时的运行内重试次数（30/90/180 秒退避、每次换干净工作目录）；provider_probe_s=熔断探测间隔；provider_fail_threshold=连续几次探测失败就暂停所有槽；provider_health_probes=开跑前要连续几次探测通过；adaptive_slots=最近 10 分钟供应商错误率>20% 时自动把并发减半。",
   "slot_shards": 2
 }

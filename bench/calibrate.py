@@ -13,13 +13,17 @@
 import argparse, glob, json, os, sys
 from collections import Counter, defaultdict
 
-import external_suite, provenance
+import external_suite, integrity, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
         _s.reconfigure(errors="replace")
     except Exception:
         pass
+
+
+# 校准只管这三种角色；batch=plugin_v1 的 role=suite 等其它角色的题保持原样（审计 R-10）
+CALIBRATED_ROLES = ("main", "reserve", "dropped")
 
 
 def main():
@@ -45,18 +49,16 @@ def main():
     candidates = []
     skipped = Counter()
     for fp in sorted(glob.glob(os.path.join(a.runs, f"results_{a.arm}_r*.jsonl"))):
-        with open(fp, encoding="utf-8") as f:
-            for line in f:
-                r = json.loads(line)
-                if r.get("graded", True) is False or r.get("status") in ("leak_blocked", "dry") or r.get("leak_suspect"):
-                    continue
-                tid, rep = r.get("task_id"), r.get("rep")
-                if r.get("arm") != a.arm or tid not in tasks or rep not in range(a.repeats):
-                    continue
-                if r.get("task_sha") != hashes[tid]:
-                    skipped["题目指纹不同或缺失"] += 1
-                    continue
-                candidates.append(r)
+        for r in integrity.iter_jsonl(fp):  # 审计 R-06：截断/坏行跳过，不让校准整个崩掉
+            if r.get("graded", True) is False or r.get("status") in ("leak_blocked", "dry") or r.get("leak_suspect"):
+                continue
+            tid, rep = r.get("task_id"), r.get("rep")
+            if r.get("arm") != a.arm or tid not in tasks or rep not in range(a.repeats):
+                continue
+            if r.get("task_sha") != hashes[tid]:
+                skipped["题目指纹不同或缺失"] += 1
+                continue
+            candidates.append(r)
     experiment = provenance.select_experiment(candidates, a.experiment)
     runs = defaultdict(dict)
     for r in candidates:
@@ -96,7 +98,9 @@ def main():
         groups[(t["source"], t.get("stratum"))].append(t)
     final, log = [], []
     for key, ts in sorted(groups.items(), key=lambda kv: str(kv[0])):
-        mains = [t for t in ts if t.get("role") == "main"]; reserves = [t for t in ts if t.get("role") != "main"]
+        mains = [t for t in ts if t.get("role") == "main"]
+        # 审计 R-10：只有 reserve/dropped 能补位；suite（插件压测题）等其它角色不参与选题
+        reserves = [t for t in ts if t.get("role") in CALIBRATED_ROLES and t.get("role") != "main"]
         reserves.sort(key=lambda t: t["task_id"])
         keep = [t for t in mains if verdict.get(t["task_id"]) in ("easy", "medium")]
         for t in mains:  # v1.5：没有预跑记录的正式题（例如预跑后才加入的 GPQA）不再被悄悄剔除：保留并标“未预跑”
@@ -123,6 +127,8 @@ def main():
     if a.apply and not a.dry:
         chosen = {f["task_id"]: f["layer"] for f in final}
         for tid, t in tasks.items():
+            if t.get("role", "main") not in CALIBRATED_ROLES:
+                continue  # 审计 R-10：suite 等角色的题不归校准管，role/layer 原样保留，也不重写文件
             t["role"] = "main" if tid in chosen else "dropped"; t["layer"] = chosen.get(tid, verdict.get(tid))
             dst = os.path.join(t["_task_dir"], "task.json")
             json.dump({k: v for k, v in t.items() if k not in ("_task_dir", "_orig_grader", "_layout")},
