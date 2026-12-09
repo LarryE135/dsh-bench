@@ -803,6 +803,14 @@ def _verify_graded_results(out_dir, want, last, use_docker=False):
     return missing_res, err_res
 
 
+def _rel(p):
+    """相对包根目录显示；Windows 上跨盘符时 relpath 会抛 ValueError，退回绝对路径。"""
+    try:
+        return os.path.relpath(p, ROOT)
+    except ValueError:
+        return os.path.abspath(p)
+
+
 # ---------------------------------------------------------------- 运行目录锁（审计 R-16）
 class RunLock:
     """同一个 runs/ 目录同一时刻只允许一个 bench 进程作答：两个窗口同时 stage1 会各跑一遍同一组 (臂,题,遍)，
@@ -930,7 +938,7 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
         return False
     lock = RunLock(out_dir)
     if not lock.acquire():
-        print(f" {BAD} {os.path.relpath(out_dir, ROOT)} 正被另一个 bench 进程使用（{lock.holder()}）。"
+        print(f" {BAD} {_rel(out_dir)} 正被另一个 bench 进程使用（{lock.holder()}）。"
               "同一个 runs 目录同时跑两次会重复作答、交错写记录；等那边跑完，或换一个目录。")
         raise SystemExit(2)
     try:

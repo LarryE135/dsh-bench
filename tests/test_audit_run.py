@@ -33,6 +33,7 @@ import run_bench  # noqa: E402
 import usage_proxy  # noqa: E402
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+UTF8_ENV = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")  # Windows 默认编码下子进程中文输出别变成 ?
 
 
 # ---------------------------------------------------------------- 公用小工具
@@ -266,7 +267,9 @@ def test_r13_interrupt_all_sets_stop_and_kills(monkeypatch):
 def test_r13_console_close_handler_platform():
     un = bench.install_console_close_handler(lambda: None)
     if os.name == "nt":
-        assert callable(un)  # 真机 Windows（CI windows-compat）：SetConsoleCtrlHandler 注册成功
+        if un is None:
+            pytest.skip("当前进程没有可用的控制台，SetConsoleCtrlHandler 注册不了（CI 无控制台时）")
+        assert callable(un)  # 真机 Windows：SetConsoleCtrlHandler 注册成功
         un()
     else:
         assert un is None
@@ -367,7 +370,7 @@ def test_r05_unverified_flag_lands_on_records(tmp_path, quiet_slot, monkeypatch)
 
 def test_r05_cli_has_unverified_flag():
     p = subprocess.run([sys.executable, str(BENCH / "bench.py"), "stage1", "--help"], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace")
+                       text=True, encoding="utf-8", errors="replace", env=UTF8_ENV)
     assert "--unverified" in p.stdout
 
 
@@ -444,7 +447,7 @@ def test_r07_retry_refuses_valid_failures_without_flag(tmp_path, monkeypatch):
 
 def test_r07_retry_default_and_flag_in_cli():
     p = subprocess.run([sys.executable, str(BENCH / "bench.py"), "retry", "--help"], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace")
+                       text=True, encoding="utf-8", errors="replace", env=UTF8_ENV)
     flat = re.sub(r"\s+", "", p.stdout)
     assert "--i-know-this-biases" in p.stdout and "默认provider_error）" in flat
 
@@ -562,12 +565,12 @@ def test_r20_cli_fails_closed_on_unknown_version(tmp_path):
     p = subprocess.run([sys.executable, str(BENCH / "preset_fidelity.py"), "--arm", "a", "--preset", "x",
                         "--preset-file", str(pfile), "--dump", str(dump), "--dsh-version", "dsh 9.9.9",
                         "--config", str(tmp_path / "none.json")],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=UTF8_ENV)
     assert p.returncode == 2 and "9.9.9" in p.stdout
     p = subprocess.run([sys.executable, str(BENCH / "preset_fidelity.py"), "--arm", "a", "--preset", "x",
                         "--preset-file", str(pfile), "--dump", str(dump), "--dsh-version", "dsh 0.2.2-rc.3",
                         "--config", str(tmp_path / "none.json")],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=UTF8_ENV)
     assert p.returncode == 0, p.stdout + p.stderr
 
 
@@ -591,7 +594,7 @@ def test_r10_calibrate_keeps_suite_role(tmp_path):
     before_b = (tasks / "B" / "task.json").read_text(encoding="utf-8")
     p = subprocess.run([sys.executable, str(BENCH / "calibrate.py"), "--tasks", str(tasks), "--runs", str(runs),
                         "--arm", "std", "--out", str(tmp_path / "final.json"), "--apply"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=UTF8_ENV)
     assert p.returncode in (0, None), p.stdout + p.stderr
     assert (tasks / "B" / "task.json").read_text(encoding="utf-8") == before_b
     assert json.loads((tasks / "A" / "task.json").read_text(encoding="utf-8"))["role"] == "main"
