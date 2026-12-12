@@ -1,0 +1,83 @@
+# Batch 1 Top-6 DSH Candidate Plugin Adapter & Deployment Profiles
+# Grounded in verified GitHub repository architectures (2026-12-06).
+# Use with HTTPDSHPluginAdapter (adapters/plugins/dsh_plugin_template.py) or native Python wrapper.
+
+profiles:
+  - id: dsh-memory
+    name: 灵枢 dsh-memory
+    repo: https://github.com/FuRongJun-1999/dsh-memory
+    integration_mode: dsh_plugin_mcp_bridge
+    install_cmd: "dsh plugin --profile web add @furongjun1999/dsh-memory@0.11.4"
+    storage_backend: "local Markdown files (layered write review + evidence-backed recall)"
+    recommended_track: native
+    state_snapshot_support: true
+    state_mapping_notes: "White-box zero-LLM pipeline; map Markdown frontmatter status fields to v0.2.1 canonical states before sealing."
+    isolation_requirements:
+      - "Dedicated DSH_HOME / workspace directory per run"
+      - "Clear Markdown store between runs via reset()"
+
+  - id: memos-local
+    name: MemOS Local
+    repo: https://github.com/MemTensor/MemOS
+    integration_mode: http_rest_api
+    install_cmd: "git clone https://github.com/MemTensor/MemOS.git && cd MemOS/docker && docker compose up -d"
+    default_endpoint: "http://localhost:8000/product"
+    storage_backend: "Neo4j + Qdrant (or local DSH plugin bundle apps/memos-local-plugin)"
+    recommended_track: native
+    state_snapshot_support: true
+    state_mapping_notes: "Create an isolated cube_id per run/subject via /product/create_cube; freeze state_mapping.json against cube status fields."
+    isolation_requirements:
+      - "Fresh Neo4j/Qdrant volume or unique cube_id namespace per run"
+      - "Route all LLM/Embedding calls through harness/metering_proxy.py"
+
+  - id: openviking
+    name: OpenViking
+    repo: https://github.com/volcengine/OpenViking
+    integration_mode: http_cli_bridge
+    install_cmd: "uv tool install openviking --upgrade && openviking-server init && npm install -g @openviking/cli"
+    storage_backend: "OpenViking local context database (embedding + VLM)"
+    recommended_track: native
+    state_snapshot_support: true
+    state_mapping_notes: "Use dedicated local workspace directory in ~/.openviking/ov.conf; point model endpoint to local metering proxy."
+    isolation_requirements:
+      - "Separate ov.conf workspace per run"
+      - "Record VLM + Embedding tokens separately in price_table_v1.json"
+
+  - id: reme
+    name: ReMe
+    repo: https://github.com/agentscope-ai/ReMe
+    integration_mode: http_or_python_sdk
+    install_cmd: "dsh plugin --profile web add @agentscope-ai/reme-dsh-plugin"
+    storage_backend: "Local memory service (CLI / HTTP API / MCP / Python API)"
+    recommended_track: native
+    state_snapshot_support: true
+    state_mapping_notes: "Supports direct embedded Python API or local HTTP server; ideal first pilot alongside dsh-memory."
+    isolation_requirements:
+      - "Dedicated SQLite/data path per run"
+      - "Enforce stock_default config profile (disclose any tuning in DEVIATIONS.md)"
+
+  - id: memsearch
+    name: MemSearch
+    repo: https://github.com/zilliztech/memsearch
+    integration_mode: python_sdk_or_cli
+    install_cmd: "pip install memsearch  # or DSH plugin integration per zilliztech/memsearch README"
+    storage_backend: "Markdown source of truth + Milvus shadow index (dense + BM25 + RRF)"
+    recommended_track: native
+    state_snapshot_support: true
+    state_mapping_notes: "Markdown files are source of truth; Milvus shadow index must be rebuilt or cleared on reset()."
+    isolation_requirements:
+      - "Isolated Markdown directory + Milvus collection per run"
+      - "Disable optional background maintenance cross-run persistence"
+
+  - id: hindsight
+    name: Hindsight
+    repo: https://github.com/vectorize-io/hindsight
+    integration_mode: mcp_or_local_daemon
+    install_cmd: "claude plugin marketplace add vectorize-io/hindsight  # or self-hosted hindsight-embed daemon"
+    storage_backend: "Self-hosted Hindsight server / local hindsight-embed daemon"
+    recommended_track: native
+    state_snapshot_support: true
+    state_mapping_notes: "Wait for auto-consolidation pass deterministically before checkpoint queries; record consolidation LLM tokens in metering proxy."
+    isolation_requirements:
+      - "Fresh self-hosted DB/namespace per run"
+      - "Route consolidation + retrieval model calls through metering_proxy.py"

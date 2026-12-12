@@ -1,0 +1,29 @@
+# mem-bench v0.2.3 evaluation runner (harness side).
+# Candidate plugins are NOT separate services: they run inside the harness's per-plugin namespace jail
+# (harness/jail.py) — use --plugin-subprocess, or adapters.plugins.jailed_http_bridge:JailedHTTPBridge for HTTP
+# plugin servers.  The runner needs unprivileged user namespaces + mount inside the container.
+
+services:
+  mem-bench-runner:
+    image: python:3.12-slim
+    working_dir: /workspace/mem-bench
+    env_file:
+      - ./plugin_isolation.env
+    security_opt:
+      - seccomp=unconfined      # allow unshare(CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID) and mount for the jail
+      - apparmor=unconfined
+    volumes:
+      - ../:/workspace/mem-bench:rw
+      - ./private_sealed:/private:ro          # sealed bundle with signed sealed_manifest.json
+      - ./plugins:/opt/plugins:ro             # candidate plugin code (mounted read-only into each jail)
+      - mb-harness-state:/root/.local/state/mem-bench   # harness HMAC key: keep for --resume / --rejudge-only
+    network_mode: "host"
+    command: >
+      bash -c "
+        unshare --user --map-root-user true || { echo 'user namespaces unavailable: formal runs will refuse'; exit 2; } &&
+        python3 cli.py preflight &&
+        echo 'Runner ready. See docs/LIVE_EVAL_RUNBOOK.md stage 4 for the formal command.'
+      "
+
+volumes:
+  mb-harness-state:
