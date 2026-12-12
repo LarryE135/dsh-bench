@@ -23,7 +23,7 @@
      非劣效参考线取 --margin（默认读 config 的 margin）。
   6. 性价比指数 = (综合分_臂 / 综合分_标准) ÷ (平均每题费用_臂 / 平均每题费用_标准)；>1 表示同样的钱买到更多正确率。
 """
-import argparse, json, os, random, sys
+import argparse, itertools, json, math, os, random, sys
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -103,11 +103,41 @@ def adjust_pvalues(pvals, method):
     return out
 
 
-def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin=5.0):
+def _cluster_groups(items, clusters):
+    groups = defaultdict(list)
+    for it in items:
+        cluster = (clusters or {}).get(it) or suites.cluster_of(_key_tid(it))
+        groups[cluster].append(it)
+    return [groups[k] for k in sorted(groups)]
+
+
+def _flip_p(groups, sa, sb, weights):
+    """零假设：各独立簇内两臂标签可交换。每次整簇翻转，分母（权重总和）不变。"""
+    effects = [math.fsum((sa[k] - sb[k]) * _w(weights, k) for k in group) for group in groups]
+    effects = [v for v in effects if v]
+    target = abs(math.fsum(effects))
+    if not target:
+        return 1.0
+
+    def extreme(signs):
+        value = abs(math.fsum(sign * v for sign, v in zip(signs, effects)))
+        return value >= target or math.isclose(value, target, rel_tol=1e-12)
+
+    n = len(effects)
+    if n <= 16:
+        return sum(extreme(s) for s in itertools.product((-1, 1), repeat=n)) / (2 ** n)
+    # Monte Carlo 加一修正，避免有限抽样给出 p=0。
+    rng = random.Random(SEED + 2)
+    draws = 9999
+    hits = sum(extreme(rng.choices((-1, 1), k=n)) for _ in range(draws))
+    return (1 + hits) / (draws + 1)
+
+
+def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin=5.0, clusters=None, external=False):
     """scores: arm -> {task_or_(task,sha): s}；返回轴分/区间/Δ/维度分/综合分。
     综合分只由 4 个内置维度等权平均；外部套件单列在 external，不并入综合分（审计 S-16）。
-    Δ 区间默认 conf 水平、不校正；adjust=holm/bonferroni 时区间放宽到 Bonferroni 水平 1−(1−conf)/轴数，
-    并给出校正后的 p 值（H0：Δ=0，配对 bootstrap 双侧）。"""
+    Δ 区间默认 conf 水平、不校正；adjust=holm/bonferroni 时区间放宽到 Bonferroni 水平 1−(1−conf)/(轴数×候选臂数)，
+    并给出校正后的 p 值（独立簇双侧符号翻转检验）。"""
     rng = random.Random(SEED)
     empty = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {}, "external": {}}
     if not scores:
@@ -120,7 +150,7 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
     by_axis = defaultdict(list)
     sort_key = lambda x: (_key_tid(x), (x[1] or "") if isinstance(x, tuple) else "")
     for t in sorted(common, key=sort_key):
-        axis = axis_of(_key_tid(t)) or EXTERNAL
+        axis = EXTERNAL if external else axis_of(_key_tid(t)) or EXTERNAL
         by_axis[axis].append(t)
     out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()},
            "external": {}, "delta_info": {}}
@@ -134,8 +164,12 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
                 boots[arm][a].append(wmean(samp, scores[arm], weights))
     out["ci"] = {arm: {a: _quantiles(v, conf) for a, v in boots[arm].items()} for arm in scores}
     m_axes = len(by_axis)
-    delta_conf = conf if adjust == "none" else 1 - (1 - conf) / max(m_axes, 1)
-    out["adjust"] = {"method": adjust, "n_axes": m_axes, "conf": conf, "delta_conf": delta_conf, "margin": margin}
+    n_tests = m_axes * (len(scores) - 1) if base in scores else 0
+    delta_conf = conf if adjust == "none" else 1 - (1 - conf) / max(n_tests, 1)
+    out["adjust"] = {"method": adjust, "n_axes": m_axes, "n_tests": n_tests, "conf": conf,
+                     "delta_conf": delta_conf, "margin": margin, "p_method": "cluster_sign_flip"}
+    grouped = {a: _cluster_groups(items, clusters) for a, items in by_axis.items()}
+    pvals = {}
     for arm in scores:
         dims = {}
         for dname in DIMS:
@@ -153,34 +187,30 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
         out["overall_basis"] = "builtin_dims" if dims else ("external" if arm in out["external"] else "none")
         if base in scores and arm != base:
             diffs = {a: [x - y for x, y in zip(boots[arm][a], boots[base][a])] for a in by_axis}
-            pvals = {}
+            out["delta"][arm] = {}
+            out["delta_info"][arm] = {}
             for a, dv in diffs.items():
-                n = max(len(dv), 1)
-                pvals[a] = min(1.0, 2 * min(sum(x <= 0 for x in dv) / n, sum(x >= 0 for x in dv) / n))
-            adj = adjust_pvalues(pvals, adjust)
-            out["delta"][arm] = {a: (out["axes"][arm][a] - out["axes"][base][a], _quantiles(diffs[a], delta_conf))
-                                 for a in by_axis}
-            out["delta_info"][arm] = {
-                a: {"delta": out["axes"][arm][a] - out["axes"][base][a],
-                    "ci": _quantiles(diffs[a], delta_conf),
-                    "cluster_ci": _cluster_ci(by_axis[a], scores[arm], scores[base], weights, n_boot, delta_conf),
-                    "p": pvals[a], "p_adj": adj[a]}
-                for a in by_axis}
+                d = out["axes"][arm][a] - out["axes"][base][a]
+                ci = _quantiles(dv, delta_conf)
+                groups = grouped[a]
+                pvals[arm, a] = _flip_p(groups, scores[arm], scores[base], weights)
+                out["delta"][arm][a] = (d, ci)
+                out["delta_info"][arm][a] = {
+                    "delta": d, "ci": ci, "n_clusters": len(groups), "p": pvals[arm, a],
+                    "cluster_ci": _cluster_ci(groups, scores[arm], scores[base], weights, n_boot, delta_conf)}
+    for (arm, a), p in adjust_pvalues(pvals, adjust).items():
+        out["delta_info"][arm][a]["p_adj"] = p
     return out
 
 
-def _cluster_ci(items, sa, sb, weights, n_boot, conf):
-    """轴内按独立题簇整簇重抽的 Δ 区间（与 analyze 的簇级口径一致，审计 S-16）；簇少于 2 个返回 None。"""
-    groups = defaultdict(list)
-    for it in items:
-        groups[suites.cluster_of(_key_tid(it))].append(it)
-    keys = sorted(groups)
-    if len(keys) < 2:
+def _cluster_ci(groups, sa, sb, weights, n_boot, conf):
+    """与主报告使用相同题簇；簇少于 2 个不估计区间。"""
+    if len(groups) < 2:
         return None
     rng = random.Random(SEED + 1)
     vals = []
     for _ in range(n_boot):
-        samp = [it for _ in keys for it in groups[keys[rng.randrange(len(keys))]]]
+        samp = [it for _ in groups for it in groups[rng.randrange(len(groups))]]
         vals.append(wmean(samp, sa, weights) - wmean(samp, sb, weights))
     return _quantiles(vals, conf)
 
@@ -244,7 +274,7 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
     bx.axvline(0, color="#444", lw=1); bx.axvline(-margin, color="#d62728", lw=1, ls=":", label=f"非劣效界限 −{margin:g}（仅参考，主终点见报告）")
     bx.set_yticks(range(len(axes))); bx.set_yticklabels(axes); bx.set_ylim(len(axes) - 0.5, -0.5)
     bx.set_xlabel(f"相对「{base}」的分差（分，点 = 估计值，横线 = {dconf:.1%} 区间；{ADJUST_LABEL.get(adj.get('method', 'none'))}）")
-    bx.set_title("各轴相对标准的变化", fontsize=12); bx.grid(axis="x", alpha=.3)
+    bx.set_title(f"各轴相对 {base} 的变化", fontsize=12); bx.grid(axis="x", alpha=.3)
     bx.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=4, fontsize=9, frameon=False)
     if cost:
         try:
@@ -259,7 +289,10 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
 
 
 def table_md(res, base, cost=None):
-    arms = list(res["axes"]); L = ["| 能力轴 | 题数 | " + " | ".join(f"{a} 分 [95%CI]" for a in arms) + " |", "|---|---|" + "---|" * len(arms)]
+    arms = list(res["axes"])
+    conf = res.get("adjust", {}).get("conf", .95)
+    L = ["| 能力轴 | 题数 | " + " | ".join(f"{a} 分 [{conf * 100:g}%CI]" for a in arms) + " |",
+         "|---|---|" + "---|" * len(arms)]
     ordered = [a for a, _, _ in AXES if a in res["axes"][arms[0]]] + [a for a in res["axes"][arms[0]] if a not in {x[0] for x in AXES}]
     for a in ordered:
         L.append(f"| {a} | {res['n_items'][a]} | " + " | ".join(
@@ -268,21 +301,23 @@ def table_md(res, base, cost=None):
         if all(d not in res["dims"][arm] for arm in arms):  # 该维度这一批没有题：整行不写，避免满屏 nan
             continue
         L.append(f"| **维度：{d}** | | " + " | ".join(f"{res['dims'][arm].get(d, float('nan')):.1f}" for arm in arms) + " |")
-    L.append("| **综合分（4 维度等权，描述性）** | | " + " | ".join(f"**{res['overall'][arm]:.1f}**" for arm in arms) + " |")
-    if res.get("external"):
+    basis = "外部套件" if res.get("overall_basis") == "external" else f"{len(res['dims'][arms[0]])} 维度等权"
+    L.append(f"| **综合分（{basis}，描述性）** | | " + " | ".join(f"**{res['overall'][arm]:.1f}**" for arm in arms) + " |")
+    if res.get("external") and res.get("overall_basis") != "external":
         L.append("| 外部套件（单列，不计入综合分） | | " + " | ".join(
             f"{res['external'][arm]:.1f}" if arm in res["external"] else "-" for arm in arms) + " |")
     if cost:
-        L.append("| 费用比（÷标准） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
+        label = "标准" if base == "std" else base
+        L.append(f"| 费用比（÷{label}） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
         L.append("| 性价比指数 | | " + " | ".join(f"{cost[a]['value_index']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
     adj = res.get("adjust") or {}
     if res.get("delta_info"):
         method = adj.get("method", "none")
         L.append("")
         L.append(f"**各轴相对 `{base}` 的分差**（{ADJUST_LABEL.get(method)}；区间水平 {adj.get('delta_conf', 0.95):.1%}，"
-                 f"{adj.get('n_axes', 0)} 条轴）")
+                 f"{adj.get('n_axes', 0)} 条轴，{adj.get('n_tests', 0)} 个候选臂×轴比较；p 值按独立簇双侧符号翻转）")
         L.append("")
-        L.append("| 能力轴 | 臂 | Δ(分) | 题级区间 | 簇级区间 | p（Δ=0） | " + ("p 校正后 |" if method != "none" else "p 校正后（未校正）|"))
+        L.append("| 能力轴 | 臂 | Δ(分) | 题级区间 | 簇级区间 | p（簇翻转） | " + ("p 校正后 |" if method != "none" else "p 校正后（未校正）|"))
         L.append("|---|---|---:|---|---|---:|---:|")
         for arm, info in res["delta_info"].items():
             for a in ordered:
@@ -291,7 +326,7 @@ def table_md(res, base, cost=None):
                     continue
                 cc = it["cluster_ci"]
                 L.append(f"| {a} | {arm} | {it['delta']:+.1f} | [{it['ci'][0]:+.1f}, {it['ci'][1]:+.1f}] | "
-                         + (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc else "簇不足") + f" | {it['p']:.3f} | {it['p_adj']:.3f} |")
+                         + (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc else "簇不足") + f" | {it['p']:.5g} | {it['p_adj']:.5g} |")
     L.append("")
     L.append(f"> {READING_NOTE}")
     return "\n".join(L) + "\n"
@@ -328,6 +363,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", default="runs"); ap.add_argument("--base", default="std"); ap.add_argument("--out", default="scorecard")
     ap.add_argument("--weighting", choices=["none", "difficulty"], default="none"); ap.add_argument("--pre", default=None)
+    ap.add_argument("--pre-experiment", help="难度加权所用的独立预跑实验标识")
     ap.add_argument("--font", default=None); ap.add_argument("--demo", action="store_true")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（与 analyze.py 口径一致）")
     ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1，与 analyze.py 口径一致）")
@@ -350,6 +386,10 @@ def main():
             a.margin = float(json.load(open(a.config, encoding="utf-8")).get("margin", 5)) if os.path.isfile(a.config) else 5.0
         except (OSError, ValueError, TypeError):
             a.margin = 5.0
+    if not math.isfinite(a.margin) or not 0 <= a.margin <= 100:
+        ap.error("--margin 必须是 0 到 100 之间的有限百分点数")
+    clusters = None
+    external = False
     cost_ratio = {}
     covered_items = {}
     notes = []
@@ -359,6 +399,7 @@ def main():
     else:
         import analyze
         price = analyze.load_price(a.config)
+        external = bool(a.suite_dir or analyze.read_config(a.config).get("suite_dir"))
         scope = analyze.report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
         analyze.load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
@@ -366,6 +407,8 @@ def main():
             import snapshot as _snap
             snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
             snap_v = analyze.scope_records(snap_v, scope)
+            if not snap_v:
+                raise SystemExit("筛选后基线快照为空，请核对题库指纹、平台和批次")
             analyze.check_baseline_environment(loaded, snap_v)
             snap_v, price_note, _ = analyze.reprice_snapshot(snap_meta, snap_v, price, analyze.CUR)
             if price_note:
@@ -374,6 +417,9 @@ def main():
             loaded[a.base] = snap_v
         loaded = {arm: rows for arm, rows in loaded.items() if rows}
         shared = analyze.compatible_items(*loaded.values())
+        clusters = analyze.paired_clusters(shared, *loaded.values())
+        if any(len({k[:2] for k in rows}) != len(shared) for rows in loaded.values()):
+            notes.append(f"评分卡只比较所有有成绩臂的共同题（{len(shared)} 题），不同于主报告逐臂配对。")
         raw_common = set.intersection(*({(t, sha) for t, sha, _ in rows} for rows in loaded.values())) if loaded else set()
         if raw_common - shared:
             notes.append(f"各臂有 {len(raw_common - shared)} 道题的评分标准不一致，已从评分卡排除")
@@ -391,21 +437,22 @@ def main():
             if sha_mm:
                 notes.append(f"⚠ 臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但 task_sha 不一致，已从评分卡配对中排除")
             common_set = shared.intersection(common)
-            Aok = {k: v for k, v in A.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
-            Bok = {k: v for k, v in B.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
-            ccom = {(k[0], k[1]) for k in Aok} & {(k[0], k[1]) for k in Bok}
+            ccom = analyze.billed_items(common_set, A, B)
+            if len(ccom) < len(common_set):
+                notes.append(f"{arm} 与 {a.base} 的费用比较仅含遍次对齐且各遍记账完整的 {len(ccom)}/{len(common_set)} 题。")
             covered_items[arm] = ccom
             if ccom:
-                ca = analyze.per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
-                cb = analyze.per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
+                ca = analyze.per_item({k: v for k, v in A.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
+                cb = analyze.per_item({k: v for k, v in B.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
                 den = sum(cb.values())
                 cost_ratio[arm] = (sum(ca.values()) / den) if den > 0 else None
     weights = {}
     if a.weighting == "difficulty":
-        import glob
         import analyze
         # 审计 S-16：预跑成绩按报告同一口径过滤，并核对题目指纹；指纹对不上的题按权重 1 计并在报告注明
-        pre = analyze.pre_pass_rates(sorted(glob.glob(os.path.join(a.pre, f"results_{a.base}_r*.jsonl"))), arm=a.base)
+        pre = analyze.pre_pass_rates(a.pre, arm=a.base, experiment=a.pre_experiment)
+        if not pre:
+            ap.error("--pre 中没有匹配的有效基准臂成绩")
         if use_versioned:
             weights = {(t, sha): 0.5 + (1 - sum(v) / len(v)) for t, (sha, v) in pre.items() if v}
             items = {k for v in recs.values() for k in ((r["task_id"], str(r["task_sha"]) if r.get("task_sha") else None) for r in v)}
@@ -417,7 +464,8 @@ def main():
     rank = ["std", "ptc"]
     order = sorted(recs, key=lambda x: (x != a.base, rank.index(x) if x in rank else 9, x))
     scores = {arm: item_scores(recs[arm], versioned=use_versioned) for arm in order}  # 标准臂放第一列
-    res = compute(scores, weights, a.base, conf=a.conf, adjust=a.adjust, margin=a.margin)
+    res = compute(scores, weights, a.base, conf=a.conf, adjust=a.adjust, margin=a.margin,
+                  clusters=clusters, external=external)
     if not res["axes"]:
         for n in notes:
             print(f"  {n}")
@@ -430,7 +478,8 @@ def main():
         if arm in covered_items:
             items = covered_items[arm]
             subset = {name: {key: scores[name][key] for key in items} for name in (arm, a.base)}
-            paired_scores = compute(subset, weights, a.base, n_boot=1, conf=a.conf, margin=a.margin)["overall"]
+            paired_scores = compute(subset, weights, a.base, n_boot=1, conf=a.conf, margin=a.margin,
+                                    clusters=clusters, external=external)["overall"]
         if paired_scores[a.base] > 0:
             cost[arm] = {"cost_ratio": cr, "value_index": paired_scores[arm] / paired_scores[a.base] / cr,
                          "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}

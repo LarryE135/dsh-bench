@@ -1797,7 +1797,7 @@ def g_external_cmd(task, tdir, rdir):
 
 def score_number(value, maximum):
     if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not 0 <= value <= maximum):
+            or not 0 <= value <= maximum or not math.isfinite(value)):
         raise ValueError(f"分数必须是 0 到 {maximum} 的有限数值")
     return float(value)
 
@@ -1847,7 +1847,7 @@ def external_score(obj, task, returncode):
             if "score_max" not in obj:
                 raise ValueError("passed 契约只给 score 时必须同时给 score_max（量纲不明：1 是 100% 还是 1/100？）")
             mx = obj["score_max"]
-            if isinstance(mx, bool) or not isinstance(mx, (int, float)) or mx <= 0:
+            if isinstance(mx, bool) or not isinstance(mx, (int, float)) or not math.isfinite(mx) or mx <= 0:
                 raise ValueError("score_max 必须是正数")
             frac = score_number(obj["score"], mx) / mx
         else:

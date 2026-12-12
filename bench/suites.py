@@ -57,9 +57,11 @@ def suite_path(name_or_path, root=ROOT):
 def load_suite(name_or_path, root=ROOT):
     p = suite_path(name_or_path, root)
     data = json.load(open(p, encoding="utf-8"))
-    tids = list(data.get("task_ids") or [])
-    if not tids:
-        raise SystemExit(f"套件 {p} 里没有 task_ids")
+    tids = data.get("task_ids") if isinstance(data, dict) else None
+    if not isinstance(tids, list) or not tids or any(not isinstance(t, str) or not t.strip() for t in tids):
+        raise SystemExit(f"套件 {p} 需要非空题号列表 task_ids")
+    if len(set(tids)) != len(tids):
+        raise SystemExit(f"套件 {p} 的 task_ids 含重复题号")
     data["path"] = p
     data["task_ids"] = tids
     data["task_set"] = set(tids)

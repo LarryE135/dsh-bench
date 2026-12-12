@@ -1,0 +1,83 @@
+"""作答状态与交付物评分分开：即时、延迟、重评和旧账本共用一个口径。"""
+import glob
+import os
+import re
+
+import integrity
+import provenance
+
+
+FAILURE = re.compile(r"(?:timeout|exit-?\d+)\Z")
+
+
+def structural(row):
+    return (row.get("grade_status") == "structural_only"
+            or (row.get("detail") or {}).get("mode") == "structural_only")
+
+
+def normalize(row):
+    """返回规范化成绩，不改写输入；待评、评分故障、作答前失败不能变成有效的零分。"""
+    if structural(row):
+        return {**row, "pass": False, "graded": False, "grade_status": "structural_only",
+                "structural_pass": row.get("structural_pass", row.get("pass") is True)}
+    if (FAILURE.fullmatch(str(row.get("status"))) and isinstance(row.get("pass"), bool)
+            and row.get("graded", True) is True and "grader_error" not in (row.get("detail") or {})):
+        detail = dict(row.get("detail") or {})
+        detail.setdefault("artifact_pass", row["pass"])
+        detail.setdefault("artifact_frac", row.get("frac"))
+        return {**row, "pass": False, "frac": 0.0, "detail": detail}
+    return row
+
+
+def usable(row):
+    # 早期独立预跑文件只有 task_id + pass，没有 status、graded。
+    status = row.get("status", "ok")
+    return bool((status == "ok" or FAILURE.fullmatch(str(status)))
+                and row.get("graded", True) is True and isinstance(row.get("pass"), bool)
+                and not row.get("leak_suspect") and not structural(row)
+                and "grader_error" not in (row.get("detail") or {}))
+
+
+def stamp(row):
+    """同一作答重评时，ts 不变，以 graded_at 决定新旧。"""
+    return float(row.get("ts") or 0), float(row.get("graded_at") or 0)
+
+
+def completed(row, *, inline=False):
+    """作答完成不等于已获数值真值。手动/延迟评分可保留待评的 attempts。"""
+    status = row.get("status")
+    if status != "ok" and not FAILURE.fullmatch(str(status)):
+        return False
+    if structural(row):
+        return True
+    if inline:
+        return usable(row)
+    return row.get("graded", True) is True
+
+
+def attempt_key(row):
+    """重评可能把旧题指纹规范化，但不能跨实验、臂、题号或遍次关联。"""
+    return (provenance.experiment_id(row), row.get("arm"), row.get("task_id"), row.get("rep"), row.get("rid"))
+
+
+def ledger_rows(runs, *, prefer_attempt=False, arm=None):
+    """同一作答：续跑以原始作答为准，汇总以评分为准。不同 rid 仍由调用者按题、遍和时间选最新。
+
+    仅有 results 的即时评分和旧账本也能读取。仅有 attempts 的新作答必须遮住旧成绩，不能参与计分。
+    """
+    seen = set()
+    primary, secondary = ("attempts", "results") if prefer_attempt else ("results", "attempts")
+    for kind in (primary, secondary):
+        for path in sorted(glob.glob(os.path.join(runs, kind + "_*.jsonl"))):
+            for row in integrity.iter_jsonl(path):
+                if arm is not None and row.get("arm") != arm:
+                    continue
+                if row.get("rid"):
+                    key = attempt_key(row)
+                    if kind == primary:
+                        seen.add(key)
+                    elif key in seen:
+                        continue
+                if kind == "attempts" and not prefer_attempt:
+                    row = {**row, "pass": None, "grade_status": "pending" if completed(row) else "skipped"}
+                yield row

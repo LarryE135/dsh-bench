@@ -5,8 +5,8 @@
 只用标准库。核心思路（通俗版见 docs/design.md 第 4 节）：
   * 配对：同一道题在两个臂上比，题目难易的差异被抵消，只剩“插件带来的差别”。
   * 正确率差 Δ：先把每题的多次重复取平均，再对“题”做 10000 次 bootstrap 重抽样，得到 95% 置信区间。
-  * 非劣效：如果 Δ 的 95% 区间下限 > −margin（默认 −5 分），就判“正确率不比标准差”。
-  * McNemar 精确检验：只看“一边对一边错”的配对（同题同第几次），检验两边是否有系统性差别。
+  * 非劣效：按候选臂数校正；正式比较通过设计和样本门槛、题级与簇级下限都 > −margin 才判通过。
+  * 描述性符号检验：先按题聚合各遍，再对有分歧的题做双侧精确二项检验。
   * 省钱：token/费用比值（臂 ÷ 标准）同样用按题 bootstrap 给区间。
 """
 import argparse, glob, json, math, os, random, sys
@@ -21,7 +21,7 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import events as _events, external_suite, integrity, provenance, sample_size, suites  # noqa: E402
+import events as _events, external_suite, integrity, outcomes, provenance, sample_size, suites  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 MIN_CLUSTERS = 2
@@ -80,7 +80,8 @@ def load_price(path):
         CUR = "$"
     if tbl:
         p = {k: v for k, v in tbl.items() if not str(k).startswith("_")}
-        missing = [k for k in PRICE_REQUIRED if not _is_tok_num(p.get(k))]
+        required = (*PRICE_REQUIRED, *(k for k in ("cache_write_5m", "cache_write_1h") if k in p))
+        missing = [k for k in required if not _is_tok_num(p.get(k))]
         if missing:
             raise SystemExit(f"价表缺少或不是非负数的键：{', '.join(missing)}（需要 {', '.join(PRICE_REQUIRED)}）")
     return p
@@ -101,37 +102,39 @@ def _is_tok_num(v):
 
 
 def is_usable(r):
-    """这条成绩能不能进统计：自检拦下 / 演练 / 未判分 / 疑似偷看 / 判分器报错 / pass 缺失都不算。
-    analyze、scorecard 的 --pre、sample_size 的 --pre 共用这一口径（审计 S-11 / S-16）。"""
-    return not (r.get("status") in ("leak_blocked", "dry") or r.get("graded") is False
-                or r.get("leak_suspect") or "grader_error" in (r.get("detail") or {})
-                or r.get("pass") is None)
+    return outcomes.usable(r)
 
 
-def pre_pass_rates(paths, arm=None):
-    """读预跑成绩（scorecard / sample_size 的 --pre 共用，审计 S-16）：
-    按 is_usable 过滤（自检拦下 / 判分器报错 / 未判分 / pass 缺失不算），同一 (题, 指纹, 第几遍) 只取最新一条；
-    同一道题有多个指纹时只用最新的那个版本。返回 {task_id: (task_sha, [pass...])}。"""
-    latest = {}
-    for fp in paths:
-        for r in integrity.iter_jsonl(fp):  # 截断在多字节字符中间的末行 / 坏行跳过，不崩
-            if "task_id" not in r or (arm and r.get("arm") not in (None, arm)):
-                continue
-            key = (r["task_id"], task_version(r), r.get("rep"))
-            if key in latest and float(r.get("ts") or 0) < float(latest[key].get("ts") or 0):
-                continue
+def pre_pass_rates(paths, arm=None, experiment=None):
+    """只取一个实验、一个臂、每题最新版本；先去重，再排除无效成绩。"""
+    if isinstance(paths, (str, os.PathLike)) and os.path.isdir(paths):
+        source = outcomes.ledger_rows(paths)
+    else:
+        files = [paths] if isinstance(paths, (str, os.PathLike)) else paths
+        source = (r for fp in files for r in integrity.iter_jsonl(fp))
+    rows = [r for r in source if r.get("task_id") and (not arm or r.get("arm") in (None, arm))]
+    selected = provenance.select_experiment([r for r in rows if r.get("status") != "dry"] or rows, experiment)
+    rows = [r for r in rows if provenance.experiment_id(r) == selected]
+    if len({r.get("arm") for r in rows if r.get("arm")}) > 1:
+        raise SystemExit("预跑输入包含多个臂，请用 --arm 指定基准臂")
+    latest, newest = {}, {}
+    for i, r in enumerate(rows):
+        tid, sha = r["task_id"], task_version(r)
+        key = (tid, sha, r.get("rep"))
+        stamp = outcomes.stamp(r)
+        if key not in latest or stamp >= outcomes.stamp(latest[key]):
             latest[key] = r
-    by_task = defaultdict(lambda: defaultdict(list))
-    newest = {}
+        if tid not in newest or (stamp, i) > newest[tid][:2]:
+            newest[tid] = (stamp, i, sha)
+    by_task = defaultdict(list)
+    criteria = defaultdict(set)
     for (tid, sha, _), r in latest.items():
-        newest[(tid, sha)] = max(newest.get((tid, sha), 0.0), float(r.get("ts") or 0))
-        if is_usable(r):
-            by_task[tid][sha].append(bool(r["pass"]))
-    out = {}
-    for tid, versions in by_task.items():
-        sha = max(versions, key=lambda v: newest.get((tid, v), 0.0))
-        out[tid] = (sha, versions[sha])
-    return out
+        if newest[tid][2] == sha and is_usable(r):
+            by_task[tid].append(outcomes.normalize(r)["pass"])
+            criteria[tid].add(provenance.grading_key(r))
+    if any(len(v) > 1 for v in criteria.values()):
+        raise SystemExit("同题预跑记录含多套评分标准，请先重评")
+    return {tid: (newest[tid][2], values) for tid, values in by_task.items()}
 
 
 def task_version(r):
@@ -148,10 +151,15 @@ def usage_token_counts(u):
         return None
     # OpenAI / DeepSeek 协议：completion_tokens + (prompt_cache_hit/miss_tokens 或 prompt_tokens)
     if _is_tok_num(u.get("completion_tokens")):
+        fields = ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens")
+        if any(k in u and not _is_tok_num(u[k]) for k in fields):
+            return None
         out = float(u["completion_tokens"])
         has_hit = _is_tok_num(u.get("prompt_cache_hit_tokens"))
         has_miss = _is_tok_num(u.get("prompt_cache_miss_tokens"))
         if has_hit and has_miss:
+            if "prompt_tokens" in u and u["prompt_cache_hit_tokens"] + u["prompt_cache_miss_tokens"] != u["prompt_tokens"]:
+                return None
             return {"hit": float(u["prompt_cache_hit_tokens"]), "miss": float(u["prompt_cache_miss_tokens"]), "out": out}
         if _is_tok_num(u.get("prompt_tokens")):
             total = float(u["prompt_tokens"])
@@ -163,15 +171,24 @@ def usage_token_counts(u):
             return {"hit": hit, "miss": total - hit, "out": out}
     # Anthropic Messages 协议：input_tokens + output_tokens（缓存读写字段可选）
     if _is_tok_num(u.get("input_tokens")) and _is_tok_num(u.get("output_tokens")):
-        hit = float(u["cache_read_input_tokens"]) if _is_tok_num(u.get("cache_read_input_tokens")) else 0.0
+        if any(k in u and not _is_tok_num(u[k]) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")):
+            return None
+        hit = float(u.get("cache_read_input_tokens", 0))
         creation = u.get("cache_creation")
-        creation = creation if isinstance(creation, dict) else {}
+        if creation is not None and not isinstance(creation, dict):
+            return None
+        creation = creation or {}
+        if any(key in creation and not _is_tok_num(creation[key]) for _, key in CACHE_WRITE_FIELDS):
+            return None
         writes = {kind: float(creation[key]) if _is_tok_num(creation.get(key)) else 0.0
                   for kind, key in CACHE_WRITE_FIELDS}
         total_writes = u.get("cache_creation_input_tokens")
         if _is_tok_num(total_writes):
             # 早期 Messages 回包只有写入总数，按默认的 5 分钟 TTL 计价。
-            writes["write_5m"] += max(0.0, total_writes - sum(writes.values()))
+            residual = total_writes - sum(writes.values())
+            if residual < 0 or (residual and all(key in creation for _, key in CACHE_WRITE_FIELDS)):
+                return None
+            writes["write_5m"] += residual
         return {"hit": hit, "miss": float(u["input_tokens"]), "out": float(u["output_tokens"]), **writes}
     return None
 
@@ -242,6 +259,12 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
             nr["usage"] = reprice_usage(orig_u, price)
             if _is_tok_num(nr["usage"].get("cost")):
                 repriced_total += float(nr["usage"]["cost"])
+        # 旧快照只有费用小计、缺分类 token 时，不能沿用旧价或当作零费用。
+        u = nr.get("usage") or {}
+        if not isinstance(u, dict) or not all(_is_tok_num(u.get(key)) for key in ("hit", "miss", "out", "cost")) or not all(
+                _is_tok_num(u.get(key, 0)) for key in ("write_5m", "write_1h")):
+            nr["usage_missing"] = True
+            nr["usage"] = u if isinstance(u, dict) else {}
         repriced[k] = nr
 
     note = None
@@ -263,7 +286,7 @@ def versioned_map_from_records(recs):
     for r in vals:
         k = (r["task_id"], task_version(r), r["rep"])
         prev = out.get(k)
-        if prev is not None and float(r.get("ts") or 0) < float(prev.get("ts") or 0):
+        if prev is not None and outcomes.stamp(r) < outcomes.stamp(prev):
             continue
         out[k] = r
     return out
@@ -336,7 +359,7 @@ def report_scope(config=None, tasks_dir=None, suite=None, batch=None, platform=N
             if not task or task_version(row) not in task[1] or (batch and task[2] != batch):
                 return None
             return dict(row, task_sha=task[0])
-        if batch and batches.get(tid, "base") != batch:
+        if batch and batches.get(tid) != batch:
             return None
         return row
 
@@ -352,6 +375,95 @@ def check_baseline_environment(current, baseline):
     baseline_ids = {(r.get("experiment") or {}).get("environment_id") for r in baseline.values()} - {None}
     if current_ids and baseline_ids and current_ids != baseline_ids:
         raise SystemExit("基线快照与当前记录的实验环境不同（供应商、运行时或公共设置），请为当前环境冻结基线。")
+
+
+def requested_items(suite, batch, tasks_dir, config):
+    """核对显式题单、外部题库或配置的正式阶段；旧的独立账本不猜测原计划。"""
+    ids = suites.load_suite(suite)["task_set"] if suite else None
+    if ids is not None and not batch:
+        return ids
+    cfg = read_config(config)
+    external = tasks_dir or cfg.get("suite_dir")
+    if not external and not batch and not cfg.get("stages"):
+        return set()
+    root = external or os.path.join(ROOT, "tasks")
+    root = os.path.join(os.path.dirname(os.path.abspath(config)) if config else ROOT, os.path.expanduser(root))
+    tasks = [t for t in external_suite.load_tasks_from_dir(root, grader_cmd=cfg.get("external_grader_cmd"))
+             if not batch or (t.get("batch") or "base") == batch]
+    if ids is not None:
+        return ids.intersection(t["task_id"] for t in tasks)
+    if not external:
+        mains = [t for t in tasks if t.get("role") == "main"]
+        tasks = mains or [t for t in tasks if batch and t.get("role") == "suite"]
+    return {t["task_id"] for t in tasks}
+
+
+def served_models(records):
+    return {m for r in records.values() for m in r.get("served_models", ())}
+
+
+def model_unconfirmed(row, config):
+    expected = (row.get("experiment") or {}).get("model_version_expected") or config.get("model_version_expected")
+    if not expected:
+        return False
+    observed = set(row.get("served_models", ()))
+    # 没有收到响应的超时/非零退出仍是有效失败，不能因没有返回模型名就丢弃。
+    return (bool((row.get("usage") or {}).get("model_missing_requests"))
+            or (observed != {expected} and (bool(observed) or row.get("status") == "ok")))
+
+
+def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, baseline, excluded):
+    """描述性分差保留；不把不完整的设计当作可下结论的公平对照。"""
+    issues = []
+    tids = {tid for tid, _ in common}
+    if len(tids) < len(common):
+        issues.append("同一题号有多个共同版本")
+    if any(sha is None for _, sha in common):
+        issues.append("共同题缺少版本指纹")
+    if requested - tids:
+        issues.append(f"计划题单有 {len(requested - tids)} 题未能配对")
+    if requested and tids - requested:
+        issues.append(f"含 {len(tids - requested)} 道计划外题目")
+    for name, records in ((arm, A), (base, B)):
+        if any(model_unconfirmed(r, config) for r in records.values()):
+            issues.append(f"{name} 的服务端模型与指定版本不符或无法核实")
+        if any(r.get("unverified") for r in records.values()):
+            issues.append(f"{name} 存在未验证运行")
+        if any(int(r.get("resampled") or 0) > 0 for r in records.values()):
+            issues.append(f"{name} 存在重抽记录")
+        if baseline and name == base and any(r.get("unverified") is None or r.get("resampled") is None
+                                             for r in records.values()):
+            issues.append("旧基线的验证或重抽状态未知")
+    if len(served_models(A) | served_models(B)) > 1:
+        issues.append("成功请求的服务端模型不一致")
+    if set(A) != set(B):
+        issues.append("两臂题目版本或遍次未对齐")
+    if any(k[:2] not in common for k in A.keys() & B.keys()):
+        issues.append("评分标准不一致")
+    if hosts_a != hosts_b or len(hosts_a) != 1:
+        issues.append("平台混合或不一致")
+    if excluded.get(arm) or excluded.get(base):
+        issues.append("存在未计分记录")
+    # 至少完成配置声明的第一阶段；若已进入第二阶段，则不能只完成其中一部分。
+    stages = config.get("stages") or {}
+    for name, rows in ((arm, A), (base, B)):
+        if baseline and name == base:
+            continue
+        covered = set()
+        for stage in ("stage1", "stage2"):
+            st = stages.get(stage) or {}
+            start, end = st.get("rep_from"), st.get("rep_to")
+            if not (type(start) is int and type(end) is int and 0 <= start < end):
+                continue
+            if st.get("arms") and name not in st["arms"]:
+                continue
+            covered.update(k[2] for k in rows if start <= k[2] < end)
+            counts = Counter(k[:2] for k in rows if start <= k[2] < end)
+            if (stage == "stage1" or counts) and any(counts[k] != end - start for k in common):
+                issues.append(f"{name} 未完成 {stage} 计划遍次")
+        if covered and any(k[2] not in covered for k in rows):
+            issues.append(f"{name} 含计划外遍次")
+    return issues
 
 
 def pair_versioned(VA, VB):
@@ -390,34 +502,38 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     res = defaultdict(dict)  # arm -> (task, rep) -> rec（兼容旧接口）
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
-    for p in sorted(glob.glob(os.path.join(runs, "results_*.jsonl"))):
-        for r in integrity.iter_jsonl(p):  # 截断在多字节字符中间的末行 / 坏行跳过，不崩
-            if platform and (r.get("host") or "unknown") != platform:
-                continue
-            r = scope(r) if scope is not None else r
-            if r is not None:
-                candidates.append(r)
+    for r in outcomes.ledger_rows(runs):
+        if platform and (r.get("host") or "unknown") != platform:
+            continue
+        r = scope(r) if scope is not None else r
+        if r is not None:
+            candidates.append(r)
     live = [r for r in candidates if r.get("arm") != baseline_arm] if baseline_arm else candidates
-    selected = provenance.select_experiment(live, experiment)
+    # 只有空跑记录的新实验不能抢占旧报告；同实验内仍先去重再排除（不能复活旧成绩）。
+    measured = [r for r in live if r.get("status") != "dry"]
+    selected = provenance.select_experiment(measured or live, experiment)
     if experiment and live and not any(provenance.experiment_id(r) == selected for r in live):
         raise SystemExit(f"在当前筛选范围找不到实验 {selected}")
     # 审计 S-11：先按 (臂, 题, 指纹, 第几遍) 取最新一条，再判断是否排除。
     # 反过来做的话，较新的 leak_blocked / grader_error / dry 记录被排除后，较旧的有效成绩会顶上来继续计分。
     SUPERSEDED.clear()
+    previously_usable = set()
     for r in live:
         if provenance.experiment_id(r) != selected:
             continue
         vkey = (r["arm"], r["task_id"], task_version(r), r["rep"])
+        if is_usable(r):
+            previously_usable.add(vkey)
         prev = _SEEN.get(vkey)
-        if prev is not None and float(r.get("ts") or 0) < float(prev.get("ts") or 0):
+        if prev is not None and outcomes.stamp(r) < outcomes.stamp(prev):
             continue
         _SEEN[vkey] = r
     for vkey, r in _SEEN.items():
+        r = outcomes.normalize(r)
         if not is_usable(r):
             EXCLUDED.append(r)
             BLOCKED[r["arm"]] = BLOCKED.get(r["arm"], 0) + 1
-            if any(is_usable(o) and o is not r and (o["arm"], o["task_id"], task_version(o), o["rep"]) == vkey
-                   for o in live if provenance.experiment_id(o) == selected):
+            if vkey in previously_usable:
                 SUPERSEDED[r["arm"]] = SUPERSEDED.get(r["arm"], 0) + 1
             continue
         sha = vkey[2]
@@ -428,6 +544,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             res[r["arm"]][(r["task_id"], r["rep"])] = r
     use = defaultdict(lambda: defaultdict(float))  # tag -> metric
     req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok, dur_s)]
+    served = defaultdict(set)  # 每个 tag 的成功请求服务端模型名
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
         for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
             if not u.get("tag"):
@@ -442,7 +559,12 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             # 不当上游值计价——这里的 usage_token_counts 已经能从 prompt_tokens − 命中 算出同一个数
             counts = usage_token_counts(u)
             st_code = u.get("status")
-            is_ok_http = (st_code is None) or (isinstance(st_code, (int, float)) and not isinstance(st_code, bool) and 200 <= int(st_code) < 300)
+            is_ok_http = st_code is None or (type(st_code) is int and 200 <= st_code < 300)
+            if is_ok_http and not u.get("incomplete"):
+                if isinstance(u.get("resp_model"), str) and u["resp_model"]:
+                    served[u["tag"]].add(u["resp_model"])
+                else:
+                    m["model_missing_requests"] += 1
             incomplete = bool(u.get("incomplete"))  # 审计 R-01：上游中途断开，上游多半已计费、但 token 没收全
             if incomplete or not is_ok_http:
                 m["upstream_errors"] += 1
@@ -474,6 +596,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         for r in vmap.values():
             u = use.get(r.get("tag"))
             # 代理没记到完整 token（含 2xx 缺输出/输入字段）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比与成本图剔除
+            r["served_models"] = sorted(served.get(r.get("tag"), ()))
             r["usage"] = reprice_usage(u, price) if u else {}
             r["usage_missing"] = (u is None) or (u.get("usage_ok_requests", 0) == 0) or (u.get("usage_missing_requests", 0) > 0)
             # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
@@ -489,6 +612,16 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     return res
 
 
+def billed_items(common, *maps):
+    """各臂必须有相同遍次，且每一遍都记账；缺行与缺账都不能用剩余遍次代替。"""
+    if not maps:
+        return set()
+    shared = set.intersection(*(set(records) for records in maps))
+    partial = {key[:2] for records in maps for key, row in records.items()
+               if key not in shared or row.get("usage_missing")}
+    return (set(common) & {k[:2] for k in shared}) - partial
+
+
 def per_item(recs, key):
     d = defaultdict(list)
     for k, r in recs.items():
@@ -500,7 +633,7 @@ def per_item(recs, key):
 CONF = 0.95
 
 
-def bootstrap(items, stat, n=10000, seed=20261103):
+def bootstrap(items, stat, n=10000, seed=20261103, conf=None):
     rng = random.Random(seed); vals = []
     for _ in range(n):
         s = [items[rng.randrange(len(items))] for _ in items]
@@ -510,11 +643,11 @@ def bootstrap(items, stat, n=10000, seed=20261103):
             pass
     if not vals:
         return float('nan'), float('nan')  # 例如没有 token 记录（代理没开）
-    q = (1 - CONF) / 2
+    q = (1 - (CONF if conf is None else conf)) / 2
     vals.sort(); return vals[int(q * len(vals))], vals[int((1 - q) * len(vals)) - 1]
 
 
-def bootstrap_clusters(clusters, n=10000, seed=20261103):
+def bootstrap_clusters(clusters, n=10000, seed=20261103, conf=None):
     """簇级配对 bootstrap（原审计 P1-15）：按独立题面簇整簇重抽，保持按题加权的点估计口径。
     clusters: list of [(pa, pb), ...]（每簇包含该簇下全部配对题）。"""
     if not clusters:
@@ -533,7 +666,7 @@ def bootstrap_clusters(clusters, n=10000, seed=20261103):
             vals.append(sd / cnt * 100.0)
     if not vals:
         return float("nan"), float("nan")
-    q = (1 - CONF) / 2
+    q = (1 - (CONF if conf is None else conf)) / 2
     vals.sort(); return vals[int(q * len(vals))], vals[int((1 - q) * len(vals)) - 1]
 
 
@@ -936,6 +1069,7 @@ def main():
     ap.add_argument("--margin", type=float, default=5.0, help="非劣效界限（百分点）")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
     ap.add_argument("--out", default=None)
+    ap.add_argument("--interim", action="store_true", help="仅作期中诊断，不给正式非劣效结论")
     ap.add_argument("--conf", type=float, default=0.95, help="置信水平；期中检查用 0.99")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（windows / wsl / linux）")
     ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1）")
@@ -953,6 +1087,10 @@ def main():
     global CONF
     if not 0 < a.conf < 1:
         ap.error("--conf 必须在 0 和 1 之间")
+    if not math.isfinite(a.margin) or not 0 <= a.margin <= 100:
+        ap.error("--margin 必须是 0 到 100 之间的有限百分点数")
+    if a.min_items < 1 or a.min_clusters < MIN_CLUSTERS:
+        ap.error("--min-items 至少为 1，--min-clusters 至少为 2")
     CONF = a.conf
     price = load_price(a.config)
     scope = report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
@@ -970,6 +1108,7 @@ def main():
         "meta": {
             "bench_version": _bench_ver,
             "conf": CONF,
+            "interim": a.interim,
             "margin": a.margin,
             "base": a.base,
             "currency": CUR,
@@ -1009,6 +1148,8 @@ def main():
         snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
         b_arm = a.base
         snap_v = scope_records(snap_v, scope)
+        if not snap_v:
+            raise SystemExit("筛选后基线快照为空，请核对题库指纹、平台和批次")
         check_baseline_environment(res, snap_v)
         snap_v, price_note, snap_rec_cost = reprice_snapshot(snap_meta, snap_v, price, CUR)
         baseline_notes.append(f"使用冻结基线快照 `{os.path.basename(a.baseline)}` 作为 `{b_arm}`（{len(snap_v)} 条配套记录，创建于 {snap_meta.get('created_at')}，sha={snap_meta.get('suite_sha256')}）")
@@ -1054,6 +1195,10 @@ def main():
     live_rows = [r for arm, records in res.items() if not (a.baseline and arm == a.base) for r in records.values()]
     experiment = next((r["experiment"] for r in live_rows if r.get("experiment")), {})
     config = read_config(a.config)
+    model_names = {arm: sorted(served_models(rows)) for arm, rows in res.items()}
+    report_data["meta"]["served_models"] = model_names
+    for name, names in sorted(model_names.items()):
+        L.append(f"服务端返回模型（{name}）：{'、'.join(names) or '未记录'}\n")
     version = experiment.get("dsh_version") if experiment else measured_dsh_version(a.runs)
     report_data["meta"].update({
         "dsh_version": version, "experiment": experiment.get("id", "legacy"),
@@ -1094,9 +1239,14 @@ def main():
     report_data["meta"]["unverified"] = {}
     report_data["meta"]["resampled"] = {}
     for arm in sorted(res):
-        if a.baseline and arm == a.base:
-            continue
         rows = list(res[arm].values())
+        if a.baseline and arm == a.base and not all(r.get("unverified") is not None and r.get("resampled") is not None for r in rows):
+            note = "旧基线未保存验证/重抽信息，不能确认是否通过 setup 或重抽过。"
+            baseline_notes.append(note)
+            L.append(f"> {note}\n")
+            report_data["meta"]["unverified"][arm] = None
+            report_data["meta"]["resampled"][arm] = None
+            continue
         n_unv = sum(bool(r.get("unverified")) for r in rows)
         res_rows = [int(r.get("resampled") or 0) for r in rows if int(r.get("resampled") or 0) > 0]
         report_data["meta"]["unverified"][arm] = n_unv
@@ -1133,13 +1283,15 @@ def main():
         omitted = excluded[arm]
         hrow = {
             "arm": arm,
-            "ok": sum(r["status"] == "ok" for r in rs),
-            "timeout": sum(r["status"] == "timeout" for r in rs),
-            "exit_nonzero": sum(str(r["status"]).startswith("exit") for r in rs),
+            "pending": sum(r.get("grade_status") == "pending" for r in omitted),
+            "ok": sum(r.get("status", "ok") == "ok" for r in rs),
+            "timeout": sum(r.get("status") == "timeout" for r in rs),
+            "exit_nonzero": sum(str(r.get("status")).startswith("exit") for r in rs),
             "grader_error": sum("grader_error" in (r.get("detail") or {}) for r in omitted),
             "leak_suspect": sum(bool(r.get("leak_suspect", False)) for r in omitted),
             "usage_missing": sum(bool(r.get("usage_missing", not r["usage"].get("requests"))) for r in rs),
-            "blocked": sum(not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {}) for r in omitted),
+            "blocked": sum(not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {})
+                           and r.get("grade_status") != "pending" for r in omitted),
         }
         # 上游错误率（审计 R-01）：用量日志里非 2xx 与中途断开（incomplete）的请求
         hrow["upstream_requests"] = int(sum(float((r.get("usage") or {}).get("requests") or 0) for r in rs))
@@ -1150,11 +1302,16 @@ def main():
                  f"{hrow['exit_nonzero']} | {hrow['grader_error']} | "
                  f"{hrow['leak_suspect']} | {hrow['usage_missing']} | {hrow['blocked']} |")
     for hrow in report_data["health"]:
+        if hrow["pending"]:
+            message = f"{hrow['arm']} 有 {hrow['pending']} 份作答尚无对应评分，请先运行 grade。"
+            report_data["meta"]["warnings"].append(message)
+            L.append(f"\n> ⚠ {message}\n")
         if hrow.get("upstream_errors"):
             L.append(f"\n> 上游（{hrow['arm']}）：{hrow['upstream_requests']} 次请求，非 2xx 或中途断开 {hrow['upstream_errors']} 次"
                      f"（{hrow['upstream_errors'] / max(hrow['upstream_requests'], 1) * 100:.1f}%；其中中途断开 {hrow['upstream_incomplete']} 次，"
                      "断开的请求按缺账处理）")
     L.append("\n## 各臂总览\n")
+    L.append("按有效作答次数汇总；各题遍次不等时，不等同于下方按题等权的配对主终点。\n")
     L.append("| 臂 | 次数 | 正确率 | 记账覆盖 | 缓存命中 tok | 普通输入 tok | 5 分钟写入 tok | 1 小时写入 tok | 输出 tok | 估算费用 " + CUR + " | 总耗时 h | 工具调用 | API 请求 | 每答对一题费用 " + CUR + " | 输出占费用 |")
     L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     # P1-16：选择题有猜测地板（4 选项 25%、10 选项 10%）。26/110 主测是 mcq，地板 ≈4.7pp，与非劣界 5pp 同量级，
@@ -1163,7 +1320,7 @@ def main():
     try:
         import re as _re
         _root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tasks")
-        for _tid in os.listdir(_root):
+        for _tid in ([] if report_data["meta"]["suite_dir"] else os.listdir(_root)):
             _tj = os.path.join(_root, _tid, "task.json")
             if not os.path.isfile(_tj):
                 continue
@@ -1241,9 +1398,46 @@ def main():
             })
             L.append(f"| {_arm} | {_acc*100:.1f}% | {_f*100:.1f}% | {_net*100:.1f}% |")
     base = res.get(a.base)
+    # 一个主终点不等于一次检验：每个候选臂都可能触发独立的非劣效宣称。
+    # 保留配置中计划但缺测的臂，避免数据缺失反而降低校正强度。
+    planned = set()
+    for st in (config.get("stages") or {}).values():
+        planned.update(name for name in (st.get("arms") or config.get("arms", {}))
+                       if config.get("arms", {}).get(name, {}).get("enabled", True))
+    candidates = (set(res) | set(excluded) | planned) - {a.base}
+    decision_conf = 1 - (1 - CONF) / max(len(candidates), 1)
+    level = f"{decision_conf * 100:.4f}".rstrip("0").rstrip(".") + "%"
+    report_data["meta"].update(comparison_count=len(candidates), comparison_arms=sorted(candidates),
+                               decision_conf=decision_conf, primary_adjust="bonferroni" if len(candidates) > 1 else "none")
+    def warn(message):
+        report_data["meta"]["warnings"].append(message)
+        L.append(f"\n> ⚠ {message}\n")
+
+    shared_count = len(compatible_items(*res.values()))
+    report_data["meta"]["scorecard_n_items"] = shared_count
+    if len(res) > 1 and not shared_count:
+        warn("所有有成绩臂没有共同的同版本、同评分标准题目，跳过评分卡；下表仍逐臂与基准配对。")
+    if a.interim:
+        warn("期中检查只用于诊断，请按预先确定的样本量完成正式测量；反复查看并择时停止不受区间覆盖率保证。")
+    absent = candidates - set(res)
+    if absent:
+        warn("以下候选臂没有可计分记录，未参与比较：" + "、".join(sorted(absent)))
+    if not base:
+        warn(f"基准臂 {a.base} 没有可计分记录，仅展示单臂数据，不作配对判断。")
+        if a.disagreements:
+            with open(a.disagreements, "w", encoding="utf-8") as f:
+                f.write("# 分歧题诊断\n\n缺少有效基准记录，未作配对。\n")
     if base:
+        pair_sets, cost_sets, design_notes = [], [], []
+        requested = requested_items(a.suite, a.batch, a.suite_dir, a.config)
+        report_data["meta"]["planned_n_items"] = len(requested) or None
+        if not requested:
+            warn("没有可核对的原始计划题单，只能检查已记录的覆盖；无法发现所有臂同时漏掉的题。")
+        if len(candidates) > 1:
+            L.append(f"\n> {len(candidates)} 个候选臂相对同一基线，主终点采用 Bonferroni 校正："
+                     f"整组 {CONF:.2%}，每个候选臂的判定区间 {level}。费用、token、敏感性及近似功效仍按标称水平描述。\n")
         L.append(f"\n## 与「{a.base}」的配对比较（非劣效界限 −{a.margin:g} 分）\n")
-        L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {CONF:.0%} CI | 簇级 {CONF:.0%} CI | 非劣效? | 按题符号检验 b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
+        L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {level} CI | 簇级 {level} CI | 非劣效? | 按题符号检验 b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
         L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         power_notes = []
         base_counts = Counter((tid, sha) for tid, sha, _ in base)
@@ -1264,7 +1458,9 @@ def main():
                 report_data["grading_mismatches"].extend({"arm": arm, "task_id": tid, "task_sha": sha}
                                                           for tid, sha in rubric_mismatch)
                 rubric_warn.append(f"臂 {arm} 与 {a.base} 有 {len(rubric_mismatch)} 道题的评分标准不一致，配对时排除。")
-            MISS[arm] = (len(common), n_only_a, n_only_b)
+            # only_a 是仅候选臂有，即基准臂缺失；only_b 反之。
+            MISS[arm] = (len(common), n_only_b, n_only_a)
+            pair_sets.append(common_set)
             if sha_mm:
                 for m in sha_mm:
                     report_data["sha_mismatches"].append({"arm": arm, **m})
@@ -1279,19 +1475,24 @@ def main():
                 )
             pa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
             pb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
+            issues = design_issues(A, B, common_set, requested, hosts[arm], hosts[a.base],
+                                   config, arm, a.base, a.baseline, excluded)
+            if issues:
+                design_notes.append(f"{arm} 对 {a.base}：" + "；".join(issues) + "。仅报告观测分差。")
             # 费用/token 只在「两臂都记到了完整账」的同版本题上比：漏记按 0 元入账会把比值拉偏（P0-6）
-            Aok = {k: v for k, v in A.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
-            Bok = {k: v for k, v in B.items() if (k[0], k[1]) in common_set and not v.get("usage_missing")}
-            ccom = sorted({(k[0], k[1]) for k in Aok} & {(k[0], k[1]) for k in Bok}, key=lambda x: (x[0], x[1] or ""))
-            ccom_set = set(ccom)
-            ca = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost", 0))
-            cb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost", 0))
+            ccom_set = billed_items(common_set, A, B)
+            cost_sets.append(ccom_set)
+            ccom = [t for t in common if t in ccom_set]
+            Aok = {k: v for k, v in A.items() if k[:2] in ccom_set}
+            Bok = {k: v for k, v in B.items() if k[:2] in ccom_set}
+            ca = per_item(Aok, lambda r: r["usage"]["cost"])
+            cb = per_item(Bok, lambda r: r["usage"]["cost"])
             miss_cost = len(common) - len(ccom)
             if miss_cost > 0:
-                miss_usage_notes.append(f"{arm} 有 {miss_cost}/{len(common)} 题缺记账，已从 token/费用比中剔除")
+                miss_usage_notes.append(f"{arm} 有 {miss_cost}/{len(common)} 题缺记账或遍次不齐，已从 token/费用比中剔除")
             tok = lambda r: token_total(r["usage"])
-            ta = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, tok)
-            tb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, tok)
+            ta = per_item(Aok, tok)
+            tb = per_item(Bok, tok)
             wa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["wall_s"])
             wb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["wall_s"])
             acc_items = [(pa[t], pb[t]) for t in common]
@@ -1306,12 +1507,12 @@ def main():
             arm_range = [min(arm_counts[t] for t in common), max(arm_counts[t] for t in common)]
             base_range = [min(base_counts[t] for t in common), max(base_counts[t] for t in common)]
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
-            lo, hi = bootstrap(acc_items, lambda s: sum(x[0] - x[1] for x in s) / len(s) * 100)
+            lo, hi = bootstrap(acc_items, lambda s: sum(x[0] - x[1] for x in s) / len(s) * 100, conf=decision_conf)
             by_cluster = defaultdict(list)
             for item, cluster in paired_clusters(common, A, B).items():
                 by_cluster[cluster].append((pa[item], pb[item]))
             n_clusters = len(by_cluster)
-            clo_c, chi_c = bootstrap_clusters(list(by_cluster.values()))
+            clo_c, chi_c = bootstrap_clusters(list(by_cluster.values()), conf=decision_conf)
             power = None
             if n_clusters < MIN_CLUSTERS:
                 ni = "独立簇不足"
@@ -1332,7 +1533,11 @@ def main():
                                        f"{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍，"
                                        f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效约为 **{estimate:.2f}**"
                                        f"（{sample_size.APPROX_NOTE}）。\n")
-                if len(common) < a.min_items or n_clusters < a.min_clusters:
+                if a.interim:
+                    ni = "期中诊断，不下结论"
+                elif issues:
+                    ni = "设计不一致，不下结论"
+                elif len(common) < a.min_items or n_clusters < a.min_clusters:
                     ni = "样本不足，不下结论"
                     sample_warn.append(f"{arm} 只有 {len(common)} 道配对题、{n_clusters} 个独立簇（门槛 {a.min_items} 题 / "
                                         f"{a.min_clusters} 簇），小样本下 bootstrap 区间偏窄、误判率偏高，只看方向，不判非劣效。")
@@ -1360,14 +1565,15 @@ def main():
                 tlo, thi = bootstrap(cost_items, lambda s: sum(x[2] for x in s) / sum(x[3] for x in s))
                 cr = ratio(sum(x[0] for x in cost_items), sum(x[1] for x in cost_items))
                 clo, chi = bootstrap(cost_items, lambda s: sum(x[0] for x in s) / sum(x[1] for x in s))
-                na = per_item({k: v for k, v in Aok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
-                nb = per_item({k: v for k, v in Bok.items() if (k[0], k[1]) in ccom_set}, lambda r: r["usage"].get("cost_nocache", 0))
+                na = per_item(Aok, lambda r: r["usage"].get("cost_nocache", 0))
+                nb = per_item(Bok, lambda r: r["usage"].get("cost_nocache", 0))
                 nr = ratio(sum(na.values()), sum(nb.values()))  # 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
             else:
                 tr = tlo = thi = cr = clo = chi = nr = float("nan")
             wr = ratio(sum(wa.values()), sum(wb.values()))
             report_data["paired"].append({
                 "arm": arm, "power": power, "n_items": len(acc_items), "n_clusters": n_clusters,
+                "cost_n_items": len(ccom), "decision_conf": decision_conf, "design_issues": issues,
                 "delta_pp": round(d, 2), "item_ci": [_jnum(round(lo, 2)), _jnum(round(hi, 2))],
                 "cluster_ci": [_jnum(round(clo_c, 2)), _jnum(round(chi_c, 2))],
                 "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": round(mp, 4), "mcnemar_unit": "item",
@@ -1382,6 +1588,15 @@ def main():
             cluster_cell = f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | {cluster_cell} | {ni} | "
                      f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
+        for note in design_notes:
+            warn(note)
+        same_pairs = all(s == pair_sets[0] for s in pair_sets) and not absent
+        same_billing = all(s == cost_sets[0] for s in cost_sets) and not absent
+        same_runs = (all(set(m) == set(base) for m in res.values()) and not absent and not rubric_warn
+                     and not design_notes)
+        report_data["meta"].update(same_paired_items=same_pairs, same_billed_items=same_billing, same_runs=same_runs)
+        if not same_pairs or not same_billing or not same_runs:
+            warn("各臂的设计核对未通过或记账覆盖不同。配对表逐臂与基准取交集，评分卡取所有有成绩臂的共同题；不要直接横向排名。")
         for w in rubric_warn:
             report_data["meta"]["warnings"].append(w)
             L.append(f"\n> ⚠ {w}\n")
@@ -1395,10 +1610,10 @@ def main():
             report_data["meta"]["warnings"].append(w)
             L.append(f"\n> ⚠ 样本量不足：{w}\n")
         if miss_usage_notes:
-            L.append("\n> 记账剔除提示：" + "；".join(miss_usage_notes) + "。\n")
-        # 读法提示（P3-4）与功效（P2-5）：区间没做多重比较校正；功效按实际题数与遍数现算。
-        L.append(f"\n> **读法提示**：唯一的主终点是**配对 Δ正确率**（按题等权）：题级与簇级 {CONF:.0%} bootstrap 区间下限都 > −{a.margin:g} 分、"
-                 f"且配对题 ≥ {a.min_items}、独立簇 ≥ {a.min_clusters} 时才判「非劣效：是」。只有这一个检验，不需要多重比较校正。"
+            warn("记账剔除提示：" + "；".join(miss_usage_notes) + "。")
+        # 题级功效只描述标称水平，不模拟整组决策。
+        L.append(f"\n> **读法提示**：唯一的主终点是**配对 Δ正确率**（按题等权）：题级与簇级 {level} bootstrap 区间下限都 > −{a.margin:g} 分、"
+                 f"且配对题 ≥ {a.min_items}、独立簇 ≥ {a.min_clusters}，设计一致且非期中诊断时才判「非劣效：是」。主终点按候选臂数控制多重比较。"
                  "token/费用/耗时比、按题符号检验（同一道题的多遍先取平均）、分维度表和评分卡的综合分与各能力轴都是**描述性**的，"
                  "各自一个区间、未做多重比较校正，不要从中挑一条「显著」的轴下结论（评分卡可用 --adjust holm 做族错误率控制）。\n")
         L.extend(power_notes)

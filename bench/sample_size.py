@@ -4,11 +4,10 @@
 
 两种用法：
   python sample_size.py                       # 用设计阶段的假设分布（见 docs/design.md 第 4 节）
-  python sample_size.py --pre "runs_pre/results_std_r*.jsonl"   # 预跑后用真实的每题答对率重算
+  python sample_size.py --pre runs_pre --arm std   # 读取含待评作答的完整预跑账本
 假设两臂真实正确率相同（Δ=0），这是“插件不掉分”时我们能否把它证明出来的概率。
 """
 import argparse, json, random, statistics, sys
-from collections import defaultdict
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -73,23 +72,37 @@ def design_power(design, margin, sims=2000, delta=0.0, seed=1, conf=.95):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     source = ap.add_mutually_exclusive_group()
-    source.add_argument("--pre")
+    source.add_argument("--pre", help="预跑目录（推荐，含待评作答），或只读指定成绩文件的 glob")
+    ap.add_argument("--arm", help="--pre 中的基准臂")
+    ap.add_argument("--experiment", help="--pre 中的实验标识")
     source.add_argument("--calibration", help="使用校准选中的预跑成绩")
     ap.add_argument("--sims", type=int, default=1000)
     a = ap.parse_args(); rng = random.Random(20261103)
+    if a.sims <= 0:
+        ap.error("--sims 必须为正整数")
     if a.pre or a.calibration:
         if a.calibration:
             with open(a.calibration, encoding="utf-8") as f:
-                d = json.load(f)["pilot_passes"]
+                calibration = json.load(f)
+            d = calibration["pilot_passes"]
+            if "final" in calibration:  # 旧版校准文件还含淘汰题与未入选候补
+                chosen = {x["task_id"] if isinstance(x, dict) else x for x in calibration["final"]}
+                d = {tid: v for tid, v in d.items() if tid in chosen and v}
+                if chosen - set(d):
+                    ap.error("正式题单含未预跑题，不能按残缺题单估计功效")
         else:
             import glob, os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import analyze
             # 审计 S-16：与报告同一口径过滤（自检拦下 / 判分器报错 / 未判分不算），同一道题只用最新指纹
-            d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(sorted(glob.glob(a.pre))).items() if passes}
+            d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(
+                a.pre if os.path.isdir(a.pre) else sorted(glob.glob(a.pre)),
+                arm=a.arm, experiment=a.experiment).items() if passes}
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
-        base = [jeffreys(sum(map(bool, v)), len(v)) for v in d.values()]  # S-01：不把观测 p̂ 当真值
+        if any(not isinstance(v, list) or not v or any(not isinstance(p, bool) for p in v) for v in d.values()):
+            ap.error("预跑成绩必须是非空布尔列表")
+        base = [jeffreys(sum(v), len(v)) for v in d.values()]  # S-01：不把观测 p̂ 当真值
         why = power_skip_reason(len(base), min(len(v) for v in d.values()))
         if why:
             print(f"! 不估计功效：{why}。请在 calibrate 之后用完整题单、每题至少 {MIN_POWER_REPS} 遍预跑重算。")

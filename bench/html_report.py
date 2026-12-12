@@ -686,7 +686,9 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   });
 
   // 2. 顶部元数据与告警
-  const confPct = Math.round((META.conf || 0.95) * 100);
+  const percent = v => Number((v * 100).toFixed(4));
+  const confPct = percent(META.conf || 0.95);
+  const decisionPct = percent(META.decision_conf ?? META.conf ?? 0.95);
   document.getElementById("report-title").textContent =
     `DSH-Bench 对比报告（基准臂 ${BASE} · ${confPct}% 置信水平）`;
 
@@ -712,6 +714,9 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   for (const [arm, r] of Object.entries(META.resampled || {})) {
     if (r && r.rows) metaItems.push([`${arm} 重抽`, `${r.rows} 格（清掉 ${r.cleared} 次）`]);
   }
+  for (const [arm, names] of Object.entries(META.served_models || {})) {
+    metaItems.push([arm + " 返回模型", names.join("、") || "未记录"]);
+  }
   if (META.price_note) metaItems.push(["计价", META.price_note]);
   if (SC) metaItems.push(["评分卡多重比较", SC.adjust_label || "未做多重比较校正，各轴仅作描述"]);
   for (const [k, v] of metaItems) {
@@ -727,27 +732,29 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   const kpisEl = document.getElementById("kpis");
   const paired = DATA.paired || [];
   const totalRuns = (DATA.overview || []).reduce((s, r) => s + (r.n || 0), 0);
-  const bestPaired = paired.slice().sort((a, b) => (b.delta_pp ?? -999) - (a.delta_pp ?? -999))[0];
-  const cheapest = paired.filter(p => typeof p.cost_ratio === "number").sort((a, b) => a.cost_ratio - b.cost_ratio)[0];
+  const rankable = !META.interim && META.same_paired_items !== false && META.same_runs !== false;
+  const costRankable = rankable && META.same_billed_items !== false;
+  const bestPaired = rankable && paired.slice().sort((a, b) => (b.delta_pp ?? -999) - (a.delta_pp ?? -999))[0];
+  const cheapest = costRankable && paired.filter(p => typeof p.cost_ratio === "number").sort((a, b) => a.cost_ratio - b.cost_ratio)[0];
   const totalPruned = Object.values(DATA.diagnostics || {}).reduce((s, d) => s + (d.pruned_count || 0), 0);
   const totalReread = Object.values(DATA.diagnostics || {}).reduce((s, d) => s + (d.reread_after_prune || 0), 0);
   const totalRealComp = Object.values(DATA.diagnostics || {}).reduce((s, d) => s + (d.real_comp_events || 0), 0);
 
   const kpiCards = [
     {
-      label: "配对题数（独立簇）",
+      label: bestPaired ? "配对题数（独立簇）" : "总运行数",
       value: bestPaired ? `${bestPaired.n_items}（${bestPaired.n_clusters} 簇）` : `${totalRuns} 运行`,
       sub: bestPaired ? `${bestPaired.arm} vs ${BASE}` : `共 ${armNames.length} 个臂`,
     },
     {
       label: "最高相对正确率 Δ",
       value: bestPaired ? `${fmtSigned(bestPaired.delta_pp, 1)} 分` : "-",
-      sub: bestPaired ? `${bestPaired.arm} vs ${BASE} · 非劣效：${bestPaired.non_inferior}` : "尚无配对臂",
+      sub: bestPaired ? `${bestPaired.arm} vs ${BASE} · 非劣效：${bestPaired.non_inferior}` : (rankable ? "尚无配对臂" : "覆盖不同，不作排名"),
     },
     {
       label: "最低费用比（÷基准）",
       value: cheapest ? `×${fmt(cheapest.cost_ratio, 2)}` : "-",
-      sub: cheapest ? `${cheapest.arm} · token 比 ×${fmt(cheapest.tok_ratio, 2)}` : "无记账对比数据",
+      sub: cheapest ? `${cheapest.arm} · token 比 ×${fmt(cheapest.tok_ratio, 2)}` : (costRankable ? "无记账对比数据" : "费用样本不同，不作排名"),
     },
     {
       label: "工具裁切 / 返工 / 真实压缩",
@@ -790,12 +797,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
   // 配对比较表
   const pairedSub = document.getElementById("paired-sub");
-  safeSetHTML(pairedSub, `主终点：配对 Δ正确率，按题配对与独立簇重抽（${confPct}% CI，非劣效界限 -${META.margin ?? 5} 分；配对题 ≥ ${META.min_items ?? 30}、独立簇 ≥ ${META.min_clusters ?? 10} 才下结论）。其余列为描述性。`);
+  safeSetHTML(pairedSub, `主终点：配对 Δ正确率，按题配对与独立簇重抽（${META.primary_adjust === "bonferroni" ? `整组 ${confPct}%，${META.comparison_count} 个候选臂 Bonferroni 校正后各 ` : ""}${decisionPct}% CI，非劣效界限 -${META.margin ?? 5} 分；配对题 ≥ ${META.min_items ?? 30}、独立簇 ≥ ${META.min_clusters ?? 10} 才下结论）。其余列为描述性，费用与 token 仅使用两臂遍次对齐且各遍均记账的题。`);
   const pairedHost = document.getElementById("paired-table-host");
   if (paired.length) {
     const pRows = paired.map(p => {
       const niText = String(p.non_inferior || "-");
-      const niCls = niText === "是" ? "ok" : ((niText.includes("仅题级") || niText.includes("样本不足")) ? "warn" : "bad");
+      const inconclusive = ["仅题级", "样本不足", "独立簇不足", "不下结论"].some(label => niText.includes(label));
+      const niCls = niText === "是" ? "ok" : (inconclusive ? "warn" : "bad");
       return [
         p.arm,
         `${p.n_items} (${p.n_clusters})`,
@@ -804,6 +812,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         `[${fmtSigned(p.cluster_ci[0], 1)}, ${fmtSigned(p.cluster_ci[1], 1)}]`,
         el("span", { class: `badge ${niCls}`, text: niText }),
         `${p.mcnemar_b}/${p.mcnemar_c}, p=${fmt(p.mcnemar_p, 3)}`,
+        p.cost_n_items ?? "-",
         `${fmt(p.tok_ratio, 2)} [${fmt(p.tok_ci[0], 2)}, ${fmt(p.tok_ci[1], 2)}]`,
         `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
         fmt(p.cost_nocache_ratio, 2),
@@ -814,7 +823,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${confPct}%CI`, `簇级 ${confPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效(近似)"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效(近似)"],
       pRows
     ));
   } else {
@@ -941,6 +950,11 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const host = document.getElementById("pareto-svg");
     const detailBox = document.getElementById("pareto-detail");
     host.replaceChildren();
+    if (META.same_runs === false) {
+      host.appendChild(el("div", {class: "empty", text: "运行题目、遍次或评分标准不同，不能把总费用和总用时放在同一条 Pareto 前沿上比较。请看逐臂配对表。"}));
+      detailBox.textContent = "";
+      return;
+    }
     const eligible = p => Number.isFinite(p[paretoX])
       && (paretoX !== "cost" || (!p.cost_partial && p.usage_ok === p.n));
     const plotPts = paretoPts.filter(eligible);
@@ -1078,10 +1092,10 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       for (const a of armNames) {
         if (SC.axes[a]) series[a] = labels.map(l => SC.axes[a][l] ?? 0);
       }
-    } else if ((DATA.dimensions || []).length) {
+    } else if (META.scorecard_n_items !== 0 && (DATA.dimensions || []).length) {
       labels = DATA.dimensions.map(d => d.dimension);
       for (const a of armNames) {
-        series[a] = DATA.dimensions.map(d => (d.arms[a] ? d.arms[a].acc_pct : 0));
+        series[a] = DATA.dimensions.map(d => (d.arms[a] ? d.arms[a].acc_pct : null));
       }
     }
 
@@ -1105,7 +1119,8 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         const nTag = SC && SC.n_items && SC.n_items[lb] ? ` (n=${SC.n_items[lb]})` : "";
         svg.appendChild(svgEl("text", { x: ml - 10, y: yTop + rowH / 2 + 4, "text-anchor": "end", fill: "var(--text)", "font-size": 12 }, lb + nTag));
         activeArms.forEach((a, ai) => {
-          const val = Math.max(0, Math.min(100, Number(series[a][ri] || 0)));
+          if (series[a][ri] == null) return;
+          const val = Math.max(0, Math.min(100, Number(series[a][ri])));
           const y = yTop + 5 + ai * (bh + 2);
           const w = (val / 100) * pw;
           svg.appendChild(svgEl("rect", { x: ml, y, width: Math.max(1, w), height: bh, rx: 3, fill: armColors[a] }));

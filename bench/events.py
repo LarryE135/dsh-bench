@@ -394,6 +394,7 @@ def analyze_events(events):
     seq_to_call = {}  # seq -> {"name": ..., "targets": set, "idx": int, "counted_prune": bool}
     pruned_events = []  # list of {"idx": int, "targets": set, "reworked": bool}
     pruned_seqs = set()
+    billed_prunes = set()  # marker 有字符数，独立 prune 事件才有 token 数，两者分开去重
     call_idx = 0
     comp_start_ts = None
     comp_dur_added = False
@@ -459,7 +460,10 @@ def analyze_events(events):
                 pruned_seqs.add(sq)
             stoks = d.get("shadowedTokens") or e.get("shadowedTokens") or 0
             if isinstance(stoks, (int, float)) and stoks > 0:
-                s["pruned_tokens"] += int(stoks)
+                target = frozenset(sseqs)
+                if not target or target not in billed_prunes:
+                    s["pruned_tokens"] += int(stoks)
+                    billed_prunes.add(target)
             if not already:
                 s["pruned_count"] += 1
                 p_targets = set()
@@ -676,6 +680,9 @@ def summarize_run(ev_path, session_dir=None):
         return ev_s
     out = dict(ev_s)
     out["source"] = "session+events" if has_ev else "session"
+    if not has_ev:
+        out["status_events"] = sess_s["status_events"]
+        out["final"] = sess_s["final"]
     if not has_ev or out["ev_total"] == 0:
         for k in ("ev_input", "ev_cache_read", "ev_output", "ev_total"):
             out[k] = sess_s[k]

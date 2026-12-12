@@ -73,7 +73,7 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None):
         return {
             "task_id": tid,
             "role": str(mf.get("role") or "main"),
-            "batch": "external",
+            "batch": str(mf.get("batch") or "external"),
             "dimension": str(mf.get("dimension") or "日常办公"),
             "source": f"external:{label}",
             "source_id": tid,
@@ -103,6 +103,7 @@ def load_tasks_from_dir(tasks_dir, split="all", grader_cmd=None):
         raise SystemExit(f"找不到题目目录：{tasks_dir}")
     label = os.path.basename(tasks_dir)
     out = []
+    seen = {}
     for entry in sorted(os.listdir(tasks_dir)):
         sub = os.path.join(tasks_dir, entry)
         if not os.path.isdir(sub):
@@ -110,6 +111,12 @@ def load_tasks_from_dir(tasks_dir, split="all", grader_cmd=None):
         t = load_task_dir(sub, suite_label=label, grader_cmd=grader_cmd)
         if t is None:
             continue
+        tid = t.get("task_id")
+        if not isinstance(tid, str) or not tid.strip():
+            raise SystemExit(f"题目目录 {sub} 缺少有效的 task_id")
+        if tid in seen:
+            raise SystemExit(f"题号重复：{tid}（{seen[tid]} 和 {sub}）")
+        seen[tid] = sub
         role = t.get("role", "main")
         if split == "all" or (split == "pool" and role in ("main", "reserve")) or role == split:
             out.append(t)

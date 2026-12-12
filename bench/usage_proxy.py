@@ -16,7 +16,8 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-LOCK = threading.Lock()
+import integrity
+
 MAX_USAGE_BODY = 8_000_000
 USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")
 
@@ -190,8 +191,9 @@ class H(BaseHTTPRequestHandler):
         if getattr(self.server, "inject_usage", False) and body and "/chat/completions" in self.path:
             try:  # 走 OpenAI 兼容网关时，流式默认不带 usage；不注入就无法记账
                 o = json.loads(body)
-                if o.get("stream") and not o.get("stream_options"):
-                    o["stream_options"] = {"include_usage": True}
+                options = o.get("stream_options") or {}
+                if o.get("stream") and isinstance(options, dict) and "include_usage" not in options:
+                    o["stream_options"] = {**options, "include_usage": True}
                     body = json.dumps(o).encode()
             except Exception:
                 pass
@@ -204,8 +206,9 @@ class H(BaseHTTPRequestHandler):
             b = json.dumps({"error": {"type": "proxy_upstream_error", "message": repr(ex)}}).encode()
             self.send_response(502); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
             self.end_headers(); self.wfile.write(b)
-            with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"ts": t0, "tag": tag, "path": self.path, "status": 502, "error": repr(ex)[:200]}) + "\n")
+            integrity.append_jsonl(self.server.log, {"ts": t0, "tag": tag, "path": self.path,
+                                                     "status": 502, "error": repr(ex)[:200]},
+                                   ensure_ascii=True, fsync=False)
             return
         acc = {}; upstream_error = None
         try:
@@ -236,8 +239,8 @@ class H(BaseHTTPRequestHandler):
             der = derived_fields(acc)
             if der:
                 rec["derived"] = der
-            with LOCK, open(self.server.log, "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec) + "\n")
+            # 保持原先 json.dumps 的 ASCII 转义，Windows 默认代码页也能读含本地化错误信息的日志。
+            integrity.append_jsonl(self.server.log, rec, ensure_ascii=True, fsync=False)
 
     def _relay(self, response):
         gone = False

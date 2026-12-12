@@ -10,10 +10,10 @@
 
 用法：python calibrate.py --tasks ../tasks --runs runs_pre --arm std --out ../manifest/final_ids.json --apply
 """
-import argparse, glob, json, os, sys
+import argparse, json, os, sys
 from collections import Counter, defaultdict
 
-import external_suite, integrity, provenance
+import external_suite, outcomes, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -39,27 +39,27 @@ def main():
         ap.error("--repeats must be positive")
     tasks = {}
     hashes = {}
-    for entry in os.listdir(a.tasks):
+    for entry in sorted(os.listdir(a.tasks)):
         tdir = os.path.join(a.tasks, entry)
         if os.path.isfile(os.path.join(tdir, "task.json")):
             t = external_suite.load_task_dir(tdir)
             tid = t["task_id"]
+            if tid in tasks:
+                ap.error(f"题号重复：{tid}")
             tasks[tid] = t
             hashes[tid] = external_suite.task_fingerprint(t, tdir)
     candidates = []
     skipped = Counter()
-    for fp in sorted(glob.glob(os.path.join(a.runs, f"results_{a.arm}_r*.jsonl"))):
-        for r in integrity.iter_jsonl(fp):  # 审计 R-06：截断/坏行跳过，不让校准整个崩掉
-            if r.get("graded", True) is False or r.get("status") in ("leak_blocked", "dry") or r.get("leak_suspect"):
-                continue
-            tid, rep = r.get("task_id"), r.get("rep")
-            if r.get("arm") != a.arm or tid not in tasks or rep not in range(a.repeats):
-                continue
-            if r.get("task_sha") != hashes[tid]:
-                skipped["题目指纹不同或缺失"] += 1
-                continue
-            candidates.append(r)
-    experiment = provenance.select_experiment(candidates, a.experiment)
+    for r in outcomes.ledger_rows(a.runs, arm=a.arm):
+        tid, rep = r.get("task_id"), r.get("rep")
+        if tid not in tasks or rep not in range(a.repeats):
+            continue
+        if r.get("task_sha") != hashes[tid]:
+            skipped["题目指纹不同或缺失"] += 1
+            continue
+        candidates.append(r)
+    experiment = provenance.select_experiment([r for r in candidates if r.get("status") != "dry"] or candidates,
+                                              a.experiment)
     runs = defaultdict(dict)
     for r in candidates:
         if provenance.experiment_id(r) != experiment:
@@ -67,8 +67,13 @@ def main():
             continue
         by_rep = runs[r["task_id"]]
         rep = r["rep"]
-        if rep not in by_rep or (r.get("ts", 0), r.get("graded_at", 0)) >= (by_rep[rep].get("ts", 0), by_rep[rep].get("graded_at", 0)):
-            by_rep[rep] = r
+        if rep not in by_rep or outcomes.stamp(r) >= outcomes.stamp(by_rep[rep]):
+            by_rep[rep] = outcomes.normalize(r)
+    for tid, rs in runs.items():
+        # grader_error 保留给 broken 分支；其余失效记录要补跑，不能复活较旧成绩。
+        for rep, r in list(rs.items()):
+            if not outcomes.usable(r) and "grader_error" not in (r.get("detail") or {}):
+                del rs[rep]
     for reason, count in skipped.items():
         print(f"忽略预跑记录 {count} 条（{reason}）")
     incomplete = {tid: sorted(set(range(a.repeats)) - set(rs)) for tid, rs in runs.items()
@@ -85,7 +90,7 @@ def main():
     verdict = {}
     for tid, repeats in runs.items():
         rs = repeats.values()
-        if any("grader_error" in (r.get("detail") or {}) for r in rs) or all(r["status"] != "ok" for r in rs):
+        if any("grader_error" in (r.get("detail") or {}) for r in rs) or all(r.get("status", "ok") != "ok" for r in rs):
             verdict[tid] = "broken"
         elif not any(r["pass"] for r in rs):
             verdict[tid] = "all_wrong"
@@ -119,10 +124,13 @@ def main():
     for tid, v in sorted(verdict.items()):
         if v in ("broken", "all_wrong"):
             log.append(f"剔除 {tid}: {v}")
+    if not a.dry and not final:
+        ap.error("校准后正式题单为空，拒绝覆盖原题单和题目角色；请先核对预跑和判分环境")
     if not a.dry:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        selected_ids = {item["task_id"] for item in final}
         pilot_passes = {tid: [r["pass"] for _, r in sorted(rs.items())]
-                        for tid, rs in runs.items() if verdict[tid] != "broken"}
+                        for tid, rs in runs.items() if tid in selected_ids}
         json.dump({"final": final, "log": log, "experiment": experiment, "pilot_passes": pilot_passes}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if a.apply and not a.dry:
         chosen = {f["task_id"]: f["layer"] for f in final}

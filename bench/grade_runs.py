@@ -9,7 +9,7 @@
 用法：python grade_runs.py --runs runs [--tasks ../tasks] [--regrade] [--prefix long-lb2-]
 每份答卷存放在 <runs>/_logs/<随机ID>/work。判分在它的临时副本上做，存档本身不会被改，所以可以反复重评。
 """
-import argparse, contextlib, glob, json, os, shutil, socket, subprocess, sys, tempfile, time
+import argparse, contextlib, glob, itertools, json, os, shutil, socket, subprocess, sys, tempfile, time
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -19,7 +19,7 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import answers, external_suite, grade, integrity, isolation, provenance  # noqa: E402
+import answers, external_suite, grade, integrity, isolation, outcomes, provenance  # noqa: E402
 
 TASKS = os.path.join(os.path.dirname(HERE), "tasks")
 
@@ -260,12 +260,7 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
         shutil.rmtree(tmp, ignore_errors=True)
     r.update({"pass": g["pass"], "frac": g["frac"], "detail": g["detail"],
               "grading_id": g.get("grading_id")})
-    if (g.get("detail") or {}).get("mode") == "structural_only":
-        # 内置结构兜底只查交付文件名 / 表头 / 主键，没判数值真值（审计 G-09）：不算“判过分”，不进正确率。
-        # 配置 external_grader_cmd（或 --grader-cmd）接上真值判分器后用 --regrade 重评。
-        r.update({"pass": False, "graded": False, "grade_status": "structural_only",
-                  "structural_pass": bool(g["pass"])})
-    return r
+    return outcomes.normalize(r)
 
 
 def main():
@@ -331,19 +326,24 @@ def grade_directory(a, cfg, runs, grader_cmd):
     all_atts = []
     for fp in sorted(glob.glob(os.path.join(runs, "attempts_*.jsonl"))):
         all_atts += list(_lines(fp))
-    # 同一 rid 出现多次（文件被复制过 / 续跑写了两次）只判一次：分析链路按 (臂, 题, 遍) 去重能兜住，
-    # 但 calibrate.py 与 sample_size.py 是按行读的，重复行会改变「两次预跑全对/全错」的判定（审计 P2-3）。
-    _seen, _uniq = set(), []
-    for x in all_atts:
-        rid = x.get("rid")
-        if not rid or rid in _seen:
-            continue
-        _seen.add(rid)
-        _uniq.append(x)
-    if len(_uniq) != len(all_atts):
-        print("去重：%d 条作答里有 %d 条重复 rid，已按首次出现保留" % (len(all_atts), len(all_atts) - len(_uniq)))
-    all_atts = _uniq
-    att_by_rid = {x["rid"]: x for x in all_atts if x.get("rid")}
+    # 归档只有 _logs/<rid>/work。合并目录若令不同作答共用 rid，不能猜测该判哪份，尤其不能先删旧成绩。
+    res_files = sorted(glob.glob(os.path.join(runs, "results_*.jsonl")))
+    owners = {}
+    for row in itertools.chain(all_atts, *(_lines(fp) for fp in res_files)):
+        rid = row.get("rid")
+        key = outcomes.attempt_key(row)
+        if rid and owners.setdefault(rid, key) != key:
+            print(f"✘ 同一 rid={rid} 对应不同作答，请先分离运行目录，再评分。")
+            return 2
+    # 同一作答的复制行只评分一次，保留首次记录。
+    unique = {}
+    for row in all_atts:
+        if row.get("rid"):
+            unique.setdefault(row["rid"], row)
+    if len(unique) != len(all_atts):
+        print(f"去重：{len(all_atts)} 条作答中保留 {len(unique)} 个不同 rid")
+    all_atts = list(unique.values())
+    att_by_rid = unique
 
     atts = []
     skip_counts = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
@@ -356,7 +356,6 @@ def grade_directory(a, cfg, runs, grader_cmd):
         else:
             skip_counts[reason] = skip_counts.get(reason, 0) + 1
 
-    res_files = sorted(glob.glob(os.path.join(runs, "results_*.jsonl")))
     att_rids = {x.get("rid") for x in atts}
     if a.regrade:
         # 先按所选套件指纹 + --prefix + --legacy-unhashed 精确确定重评范围，再备份并只替换范围内的成绩
@@ -425,15 +424,17 @@ def grade_directory(a, cfg, runs, grader_cmd):
             parts.append(f"无指纹旧作答跳过 {skip_counts['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
         print("评分范围过滤：" + "；".join(parts))
 
-    done = set()
+    latest = {}
     retry_paths = {}
     for fp in res_files:
         for r in _lines(fp):
             # work_missing 不占位：归档目录恢复后重新运行普通 grade 即可补评
             if selected(r) and needs_grade(r):
                 retry_paths.setdefault(r.get("rid"), set()).add(fp)
-            elif r.get("rid"):
-                done.add(r["rid"])
+            rid = r.get("rid")
+            if rid and selected(r) and (rid not in latest or outcomes.stamp(r) >= outcomes.stamp(latest[rid])):
+                latest[rid] = r
+    done = {rid for rid, row in latest.items() if not needs_grade(row)}
 
     if not a.regrade:
         for fp in res_files:
@@ -473,8 +474,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
         if fp in stale:
             _replace_failed_results(fp, r["rid"], r, needs_grade=needs_grade)
         else:
-            with open(fp, "a", encoding="utf-8") as f:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            integrity.append_jsonl(fp, r)
         for old_path in stale - {fp}:
             _replace_failed_results(old_path, r["rid"], needs_grade=needs_grade)
         if i % 25 == 0 or i == len(todo):

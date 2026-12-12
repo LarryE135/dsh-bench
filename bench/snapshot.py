@@ -26,7 +26,7 @@ ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import analyze  # noqa: E402
+import analyze, outcomes  # noqa: E402
 
 
 def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, platform=None, batch=None,
@@ -49,6 +49,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "task_id": tid,
             "task_sha": sha,
             "model": r.get("model"),
+            "served_models": r.get("served_models", []),
             "experiment": r.get("experiment"),
             "grading_id": r.get("grading_id"),
             "cluster": r.get("cluster"),
@@ -66,6 +67,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "detail": r.get("detail") or {},
             "host": r.get("host") or "unknown",
             "ts": r.get("ts", 0.0),
+            **{k: r[k] for k in ("unverified", "resampled") if k in r},
             "usage": r.get("usage") or {},
             "usage_missing": bool(r.get("usage_missing", False)),
             # 审计 S-02：事件级诊断（工具耗时、裁切返工、真实压缩）也要冻结，否则基线这几列在报告里全变成 0
@@ -100,7 +102,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "records": compact,
     }
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
-    tmp = out_path + ".tmp"
+    tmp = os.fspath(out_path) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(snap, f, ensure_ascii=False, indent=1)
     os.replace(tmp, out_path)
@@ -108,27 +110,32 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
 
 
 def load_snapshot(path):
-    snap = json.load(open(path, encoding="utf-8"))
-    if snap.get("schema_version") != 1 or not isinstance(snap.get("records"), list):
-        raise SystemExit(f"基线快照格式不合法：{path}")
-    arm_map = {}
-    for r in snap["records"]:
-        arm_map[(r["task_id"], r["rep"])] = r
-    return snap, arm_map
+    snap, records = load_snapshot_versioned(path)
+    return snap, {(tid, rep): r for (tid, _, rep), r in records.items()}
 
 
 def load_snapshot_versioned(path, expected_arm=None):
     """按 (task_id, task_sha, rep) 加载快照记录，保留完整题目指纹。"""
     snap = json.load(open(path, encoding="utf-8"))
-    if snap.get("schema_version") != 1 or not isinstance(snap.get("records"), list):
+    if not isinstance(snap, dict) or snap.get("schema_version") != 1 or not isinstance(snap.get("records"), list):
         raise SystemExit(f"基线快照格式不合法：{path}")
     if expected_arm is not None and snap.get("arm") != expected_arm:
         raise SystemExit(f"基线快照属于 {snap.get('arm')}，期望 {expected_arm}")
     ver_map = {}
+    if "n_records" in snap and snap["n_records"] != len(snap["records"]):
+        raise SystemExit("基线快照的记录数与声明不符")
     for r in snap["records"]:
+        if (not isinstance(r, dict) or not isinstance(r.get("task_id"), str) or not r["task_id"].strip()
+                or type(r.get("rep")) is not int or r["rep"] < 0 or not outcomes.usable(r)
+                or not isinstance(r.get("served_models", []), list)
+                or not all(isinstance(m, str) for m in r.get("served_models", []))):
+            raise SystemExit("基线快照含无效或未判分的记录")
         if expected_arm is not None and r.get("arm", expected_arm) != expected_arm:
             raise SystemExit(f"基线快照中的记录属于 {r.get('arm')}，期望 {expected_arm}")
-        ver_map[(r["task_id"], analyze.task_version(r), r["rep"])] = r
+        key = (r["task_id"], analyze.task_version(r), r["rep"])
+        if key in ver_map:
+            raise SystemExit(f"基线快照重复记录：{key}")
+        ver_map[key] = outcomes.normalize(r)
     return snap, ver_map
 
 

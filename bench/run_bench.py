@@ -16,7 +16,7 @@
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
 import argparse, glob, json, os, random, re, shutil, signal, subprocess, sys, time, traceback, urllib.request
-import events, external_suite, grade, integrity, isolation, leakcheck, prompting, provenance
+import events, external_suite, grade, integrity, isolation, leakcheck, outcomes, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -295,13 +295,18 @@ def stage_workspace(task, tdir, wdir, docker, cfg=None):
     return None
 
 
-def forgotten_counts(out_dir, arm_name):
-    """审计 R-07：retry/forget 移走过几次同一 (题, 遍) 的记录 = 这一格被重抽了几次（写进新记录的 resampled）。"""
+def forgotten_counts(out_dir, arm_name, experiment_id, want_sha):
+    """同一格的作答与评分只计一次；旧记录缺实验或指纹时保守保留重抽标记。"""
     c = {}
     for r in integrity.iter_jsonl(os.path.join(out_dir, "_forgotten.jsonl")):
-        if r.get("arm") == arm_name and r.get("rid"):
-            k = (r.get("task_id"), r.get("rep"))
-            c.setdefault(k, set()).add(r["rid"])
+        tid = r.get("task_id")
+        if r.get("arm") != arm_name or not r.get("rid") or tid not in want_sha:
+            continue
+        if provenance.experiment_id(r) not in ("legacy", experiment_id):
+            continue
+        if r.get("task_sha") and r["task_sha"] != want_sha[tid]:
+            continue
+        c.setdefault((tid, r.get("rep")), set()).add(r["rid"])
     return {k: len(v) for k, v in c.items()}
 
 
@@ -324,40 +329,39 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     is_ext = os.path.abspath(tasks_dir) != os.path.abspath(os.path.join(ROOT, "tasks"))
     want_sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tasks_dir, t["task_id"])) for t in tasks}
     want_src = {t["task_id"]: t.get("source") for t in tasks}
-    done = set()
+    latest = {}
     mismatch_warned = set()
     skipped_experiment = 0
-    for p in glob.glob(os.path.join(out_dir, f"results_{arm_name}_r*.jsonl")) + glob.glob(os.path.join(out_dir, f"attempts_{arm_name}_r*.jsonl")):
-        for r in integrity.iter_jsonl(p):  # 审计 R-06：截断在多字节字符中间的末行不能把续跑带崩
-            if r.get("graded", True) is False:  # 被拦下/没真正跑的不算“已完成”：修好原因后重跑会补上
-                continue
-            if provenance.experiment_id(r) != experiment["id"]:
-                skipped_experiment += 1
-                continue
-            if not deferred and "grader_error" in (r.get("detail") or {}):
-                continue
-            rtid = r.get("task_id")
-            if rtid not in want_sha:
-                continue
-            rsha = r.get("task_sha")
-            if rsha:
-                if rsha != want_sha[rtid]:
-                    if rtid not in mismatch_warned:
-                        mismatch_warned.add(rtid)
-                        log(f"  ! 续跑核对：{rtid} 已有旧记录但题面/输入指纹不同（{rsha} != {want_sha[rtid]}），将按当前题目重跑")
-                    continue
-            elif is_ext or (want_src.get(rtid) and r.get("source") and r.get("source") != want_src.get(rtid)):
+    for r in outcomes.ledger_rows(out_dir, prefer_attempt=True, arm=arm_name):
+        if provenance.experiment_id(r) != experiment["id"]:
+            skipped_experiment += 1
+            continue
+        rtid = r.get("task_id")
+        if rtid not in want_sha:
+            continue
+        rsha = r.get("task_sha")
+        if rsha:
+            if rsha != want_sha[rtid]:
                 if rtid not in mismatch_warned:
                     mismatch_warned.add(rtid)
-                    log(f"  ! 续跑核对：{rtid} 存在无指纹的旧记录（跨外部套件/不同题源），将按当前题目重跑")
+                    log(f"  ! 续跑核对：{rtid} 已有旧记录但题面/输入指纹不同（{rsha} != {want_sha[rtid]}），将按当前题目重跑")
                 continue
-            done.add((rtid, r["rep"]))
+        elif is_ext or (want_src.get(rtid) and r.get("source") and r.get("source") != want_src.get(rtid)):
+            if rtid not in mismatch_warned:
+                mismatch_warned.add(rtid)
+                log(f"  ! 续跑核对：{rtid} 存在无指纹的旧记录（跨外部套件/不同题源），将按当前题目重跑")
+            continue
+        key = (rtid, r["rep"])
+        if key not in latest or outcomes.stamp(r) >= outcomes.stamp(latest[key]):
+            latest[key] = r
+    # 补评不是重新作答；inline 也不能为修复判分故障再次抽样。
+    done = {k for k, r in latest.items() if outcomes.completed(r) or r.get("status") == "work_missing"}
     if skipped_experiment:
         log(f"  ! 续跑仅复用实验 {experiment['id']} 的记录，略过其它实验或归属未知的 {skipped_experiment} 条记录")
     prof = isolation.profile_of(cfg, arm_name); home = isolation.dsh_home(cfg, docker)
     env = isolation.clean_env(cfg, home, leakcheck.RX); dsh = None if docker else resolve_dsh(cfg)
     wroot, sroot = isolation.work_root(cfg), isolation.state_root(cfg); LEAK = leak_patterns(); n = 0
-    resampled = forgotten_counts(out_dir, arm_name)
+    resampled = forgotten_counts(out_dir, arm_name, experiment["id"], want_sha)
     unverified = bool(cfg.get("_unverified"))
     for rep in reps:
         order = tasks[:]; random.Random(f"{cfg['seed']}-order-{rep}").shuffle(order)  # 每轮题序随机，各臂用同一个随机序
@@ -505,7 +509,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                        "retried": retried, "provider_status": prov_code, "provider_msg": prov_msg,
                        "queue_s": round(queue_s, 1), "backoff_s": round(backoff_s, 1), "attempts_wall_s": attempts_wall,
                        "attempt_windows": attempt_windows, "resampled": resampled.get((tid, rep), 0),
+                       "max_parallel": max(1, int(cfg.get("max_parallel", 4))) if GATE is not None else 1,
+                       "slots_per_arm": cfg.get("_slots_per_arm", 1), "slot_shards": cfg.get("_active_shards", 1),
                        "unverified": unverified}
+                if not deferred:
+                    rec = outcomes.normalize(rec)
                 if suspect:
                     rec["leak_evidence"] = suspect
                 if kit_problems:
@@ -513,7 +521,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 integrity.append_jsonl(res_path, rec)
                 gate_note(status != "provider_error")  # 供应商错误率过高时熔断器会降并发
                 n += 1
-                mark = ("·" if graded else "✘") if deferred else ("✔" if g["pass"] else "✘")  # · = 已作答，待评分
+                mark = ("·" if graded else "✘") if deferred else ("·" if outcomes.structural(rec) else ("✔" if rec["pass"] else "✘"))  # · = 已作答，待评分
                 log(f"[{arm_name} r{rep}] {tid:40s} {mark} {wall:6.0f}s {status}")
             except Exception as ex:  # 单题异常：记一条 crash，继续跑下一题；不静默停机，也不假装成功
                 if wdir and os.path.isdir(wdir):
