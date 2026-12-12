@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
+import urllib.error
 import urllib.request
 
 import pytest
@@ -225,8 +226,9 @@ def test_probe_rejects_false_200_and_wrong_model(monkeypatch, protocol, body, ex
 
 @pytest.mark.parametrize('rc, err, expected', [(124, 'timeout', False), (1, 'ValidationError', False),
                                                (1, 'no such plugin', False), (0, 'ok', False),
-                                               (1, 'ConnectionRefusedError', True), (1, 'fetch failed', True)])
-def test_setup_requires_evidence_of_offline_connect(trial, monkeypatch, rc, err, expected):
+                                               (1, 'ConnectionRefusedError', False), (1, 'fetch failed', False),
+                                               (1, 'dsh: TRANSPORT: DeepSeek Messages transport failed', False)])
+def test_setup_rejects_exit_without_local_post(trial, monkeypatch, rc, err, expected):
     seen = []
     monkeypatch.setattr(bench, 'sh', lambda *a, **kw: (rc, '', err))
     monkeypatch.setattr(isolation, 'materialize_patches', lambda c, a, s, base, *rest: seen.append(base) or [])
@@ -320,3 +322,113 @@ def test_missing_model_proof_does_not_trigger_paid_repair(trial, traffic):
     trial.args.unverified = True
     trial.args.max_new = 0
     assert dispatch(trial) != 0 and not trial.calls
+
+
+@pytest.mark.parametrize('provider, path, match', [
+    ('deepseek', '/anthropic/v1/messages', True), ('openai', '/v1/chat/completions', True),
+    ('anthropic', '/v1/messages?beta=true', True), ('deepseek', '/other', False),
+    ('deepseek', '/anthropic/v1/messages', False),
+])
+def test_boot_probe_must_observe_a_local_model_post(trial, monkeypatch, provider, path, match):
+    trial.cfg['llm_provider'] = provider
+    ports = []
+    def launch(cmd, timeout, env):
+        from urllib.parse import urlsplit
+        url = urlsplit(ports[0])
+        assert url.hostname == '127.0.0.1'
+        req = urllib.request.Request('http://' + url.netloc + path, data=json.dumps({
+            'model': 'm' if match or path == '/other' else 'wrong', 'stream': True,
+            'messages': [{'role': 'user', 'content': cmd[-1]}]}).encode(),
+            headers={'Content-Type': 'application/json'})
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+            message = json.loads(exc.read())['error']['message']
+            return 1, json.dumps({'type': 'final', 'reason': {'kind': 'error', 'error': {
+                'message': message, 'code': 'INVALID_REQUEST', 'status': 400}}}), ''
+        except urllib.error.URLError:
+            return 1, '', 'dsh: TRANSPORT: DeepSeek Messages transport failed'
+        pytest.fail('offline boot endpoint unexpectedly succeeded')
+    monkeypatch.setattr(bench, 'sh', launch)
+    monkeypatch.setattr(isolation, 'materialize_patches', lambda c, a, s, base, *rest: ports.append(base) or [])
+    assert bench.boot_probe(trial.cfg, 'std', str(trial.root))[0] is match
+
+
+def test_smoke_only_counts_structured_tool_events(trial):
+    log = trial.out / '_logs' / 'rid'
+    (log / 'work').mkdir(parents=True)
+    (trial.out / '_map.jsonl').write_text('{"rid":"rid","arm":"std"}\n', encoding='utf-8')
+    (log / 'work' / 'answer.txt').write_text('{"toolName":"run_code"}', encoding='utf-8')
+    (log / 'stderr.txt').write_text('{"name":"bash"}', encoding='utf-8')
+    rows = [{'type': 'status', 'name': 'ignore'}, {'type': 'tool_use', 'toolName': 'read', 'callId': 'c'},
+            {'type': 'tool_result', 'toolName': 'read', 'callId': 'c'}, {'type': 'final', 'tool': 'write'}]
+    (log / 'events.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in rows), encoding='utf-8')
+    assert bench.tool_surface(str(trial.out), {'rid'}) == {'std': {'read': 1}}
+    (log / 'events.jsonl').unlink()
+    (log / 'session').mkdir()
+    (log / 'session' / 'x.jsonl').write_text('{"type":"tool/call","data":{"name":"ops_read"}}\n', encoding='utf-8')
+    assert bench.tool_surface(str(trial.out), {'rid'}) == {'std': {'ops_read': 1}}
+
+
+def test_setup_failure_before_profile_creation_revokes_previous_pass(trial, monkeypatch):
+    cfg = run_bench.prepare_experiment(dict(trial.cfg, _require_verified=True))
+    out = trial.out / '_setup'
+    out.mkdir(parents=True)
+    (out / 'std.dump.txt').write_text('ready', encoding='utf-8')
+    bench.write_verified(cfg, str(out), {'dsh_version': cfg['_experiment']['dsh_version']})
+    assert bench.check_verified(cfg)
+    monkeypatch.setattr(bench, 'copy_credentials', lambda *a: None)
+    monkeypatch.setattr(bench, 'sh', lambda *a, **k: (1, '', 'startup failed'))
+    with pytest.raises(SystemExit, match='version'):
+        bench.cmd_setup(trial.args)
+    assert not bench.check_verified(cfg)
+    assert not trial.calls
+
+
+@pytest.mark.parametrize('mode', ['auxiliary', 'no_echo', 'exit_zero', 'invalid_config'])
+def test_local_handshake_is_bound_to_primary_prompt_and_error(trial, monkeypatch, mode):
+    seen = []
+    def launch(cmd, timeout, env):
+        assert env['DEEPSEEK_API_KEY'] != 'not-for-probes'
+        text = 'title for the session' if mode == 'auxiliary' else cmd[-1]
+        req = urllib.request.Request(seen[0] + '/v1/messages', data=json.dumps({
+            'model': 'm', 'messages': [{'role': 'user', 'content': text}]}).encode())
+        with pytest.raises(urllib.error.HTTPError) as info:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3)
+        assert info.value.code == 400
+        marker = json.loads(info.value.read())['error']['message']
+        return (0 if mode == 'exit_zero' else 1, '' if mode == 'no_echo' else marker,
+                'ValidationError' if mode == 'invalid_config' else '')
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'not-for-probes')
+    monkeypatch.setattr(bench, 'sh', launch)
+    monkeypatch.setattr(isolation, 'materialize_patches', lambda c, a, s, base, *rest: seen.append(base) or [])
+    assert not bench.boot_probe(trial.cfg, 'std', str(trial.root))[0]
+
+
+@pytest.mark.parametrize('etype, code, ok', [('final', 'TRANSPORT', True), ('status', 'TRANSPORT', False),
+                                              ('final', 'INVALID_REQUEST', False)])
+def test_docker_offline_probe_only_accepts_terminal_transport_error(trial, monkeypatch, etype, code, ok):
+    trial.cfg['isolation'] = 'docker'
+    def launch(cmd, timeout, env):
+        assert cmd[cmd.index('--network') + 1] == 'none'
+        return 1, json.dumps({'type': etype, 'reason': {'kind': 'error', 'error': {
+            'code': code, 'message': 'DeepSeek Messages transport failed'}}}), ''
+    monkeypatch.setattr(bench, 'sh', launch)
+    assert bench.boot_probe(trial.cfg, 'std', str(trial.root))[0] is ok
+
+
+@pytest.mark.parametrize('mode', ['plan', 'pending', 'done'])
+def test_missing_js_cache_blocks_only_new_js_answers(trial, monkeypatch, mode, capsys):
+    path = trial.tasks / 'T' / 'task.json'
+    task = json.loads(path.read_text())
+    path.write_text(json.dumps(dict(task, grader='polyglot_javascript')))
+    monkeypatch.setenv('DSHB_NODEKIT', str(trial.root / 'absent'))
+    trial.args.unverified = True
+    trial.args.plan = mode == 'plan'
+    if mode == 'done':
+        seed(trial, 'timeout')
+    rc = dispatch(trial)
+    assert not trial.calls
+    assert (rc != 0) == (mode == 'pending')
+    assert ('Jest' in capsys.readouterr().out) == (mode != 'done')

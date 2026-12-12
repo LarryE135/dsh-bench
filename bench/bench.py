@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""DSH-Bench 一键入口。所有步骤都从这里跑，按顺序：
+"""DSH-Bench 一键入口。默认双臂示例（Windows / WSL）：
 
-    python bench/bench.py doctor      # 1. 体检：Python 包、Node、pytest、dsh 版本、API Key、端口
-    python bench/bench.py setup       # 2. 建各臂 profile、装插件、预设保真 + 金丝雀 + 启动探针
-    python bench/bench.py smoke       # 3. 冒烟：每个臂跑 2 道小题，确认记账、判分、模型版本都对（几分钟、几分钱）
-    python bench/bench.py pre         # 4. 预跑：标准臂把候选池跑 2 遍（选题用）
-    python bench/bench.py calibrate   # 5. 选题：剔除坏题/全错题、候补补位，并按真实数据重算重复次数
-    python bench/bench.py stage1      # 6. 正式第一段：两臂各跑 5 遍（并行）
-    python bench/bench.py interim     # 7. 期中看一眼：仅作诊断，不依据期中结果决定何时停止
-    python bench/bench.py stage2      # 8. 第二段：按预先确定的计划补到 8 遍
-    python bench/bench.py report      # 9. 出报告 report.md + 评分卡 scorecard.png
-其它：grade（单独评分/重评）、leakcheck（泄漏自检：扫描所有会交给模型的内容）、status（进度）、retry（清失败重跑）、forget（作废指定题）、gpqa（下载并生成 GPQA 题，需要 HF_TOKEN）、manifest（按题目目录重建题单）。
+    python bench/bench.py doctor      # 体检后核对 config.json：模型、版本、上游、臂、费用和 final_stage
+    python bench/bench.py setup       # 建 profile、装依赖、做预设保真和本机启动验证
+    python bench/bench.py smoke --plan       # 不探测上游、不作答、不评分
+    python bench/bench.py smoke --max-new 4  # 默认两臂各两题；这一步开始可能收费
+    python bench/bench.py stage1 --suite v1-core --plan  # 确认待作答数；确认预算后才去掉 --plan
+    python bench/bench.py report --suite v1-core         # 报告沿用开跑时的题单
 
-所有命令都可以中断后重跑：已经跑过的 (臂, 题, 第几次) 自动跳过。
+默认 final_stage=stage1；只有事先选择 stage2 才追加第二段。interim 只做诊断。
+pre / calibrate 为可选选题流程，不是固定套件的前置步骤；先用 pre --plan 查看规模。
+--max-new 限制新增作答格数，不限制请求次数或账单。各子命令加 --help 查看详情。
 """
 import argparse, atexit, collections, csv, glob, json, math, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time
 
@@ -405,28 +403,25 @@ PROBE_BAD = ("invalid config", "startup failed", "did not activate", "patch: ent
 
 
 def boot_probe(cfg, arm, sdir):
-    """启动探针：真的把这一臂的覆盖层组合拉起一次，只让它走到“要连模型”那一步就失败。
-
-    为什么需要它：--dump-config 只打印合成树，**不校验配置取值**。dsh 0.2.2-rc.1 对 tools.config.mode: ptc
-    这种失效键是在启动时才抛 ValidationError（退出码 1），金丝雀照样全 ✔ —— 冒烟前发现不了，
-    等于白跑。探针把 baseURL 指向没有服务在听的端口，因此不会真的调用模型、不花钱。
-    返回 (ok, 说明)。"""
+    """dump 不校验参数取值。启动真实 CLI，验证它能把指定模型的请求发到临时本机端点。"""
+    import launch_probe
     docker = cfg.get("isolation", "env") == "docker"
     prof = isolation.profile_of(cfg, arm)
-    # 占住但不监听随机本机端口，避免恰好把探针发给另一个进程的记账代理。
-    with socket.socket() as reserved:
-        reserved.bind(("127.0.0.1", 0))
-        base = isolation.base_url(cfg, reserved.getsockname()[1], False)
-        state = isolation.C_STATE if docker else sdir
-        patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(state, "s"), os.path.join(state, "t"))
-        env = isolation.clean_env(cfg, isolation.dsh_home(cfg, docker), leakcheck.RX)
-        if docker:
-            cmd = isolation.docker_cmd(cfg, "probe-" + isolation.new_id(), prof, sdir, sdir, patches, env, "ok", net="none")
-            env = isolation.docker_cli_env(cfg, env)
-        else:
+    env = isolation.clean_env(cfg, isolation.dsh_home(cfg, docker), leakcheck.RX)
+    env[isolation.provider_spec(cfg)["api_key_env"]] = "sk-local-probe-only"
+    if docker:
+        # 容器的回环与宿主隔离，不为探针开放容器网络。
+        base = isolation.base_url(cfg, 1, False)
+        state = isolation.C_STATE
+        patches = isolation.materialize_patches(cfg, arm, sdir, base, state + "/s", state + "/t")
+        cmd = isolation.docker_cmd(cfg, "probe-" + isolation.new_id(), prof, sdir, sdir, patches, env, "ok", net="none")
+        rc, out, err = sh(cmd, timeout=180, env=isolation.docker_cli_env(cfg, env))
+    else:
+        with launch_probe.endpoint(cfg) as (base, prompt, marker, received):
+            patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(sdir, "s"), os.path.join(sdir, "t"))
             cmd = (run_bench.resolve_dsh(cfg) + ["--profile", prof]
-                   + sum((["--patch", p] for p in patches), []) + ["--json", "ok"])
-        rc, out, err = sh(cmd, timeout=180, env=env)
+                   + sum((["--patch", p] for p in patches), []) + ["--json", prompt])
+            rc, out, err = sh(cmd, timeout=180, env=env)
     if rc in (124, 125, 126, 127) or rc < 0:
         return False, f"启动探针超时或未能启动（退出码 {rc}）"
     blob = (err or "") + "\n" + (out or "")
@@ -434,9 +429,14 @@ def boot_probe(cfg, arm, sdir):
     if bad:
         first = next((l.strip() for l in blob.splitlines() if any(k in l.lower() for k in bad)), "")
         return False, f"启动失败（{', '.join(bad)}）：{first[:300]}"
-    if rc == 0 or not re.search(r"refused|econnrefused|fetch failed|connect(?:ion)? (?:error|failed)|cannot connect|拒绝连接|无法连接|10061", blob, re.I):
-        return False, f"探针没有观察到预期的离线连接失败（退出码 {rc}），不能确认已到模型调用阶段，请核查 dsh 日志"
-    return True, "已启动到模型调用阶段（离线端口拒绝连接）"
+    if not docker:
+        if rc == 1 and received.is_set() and marker in blob:
+            return True, "已核实本机模型请求与离线响应，未转发上游"
+        return False, f"未确认本机模型请求及响应（退出码 {rc}，匹配请求：{received.is_set()}），请检查适配器、模型和路径"
+    if rc == 1 and (launch_probe.docker_transport_error(out) or re.search(
+            r"refused|econnrefused|fetch failed|connect(?:ion)? (?:error|failed)|cannot connect|拒绝连接|无法连接|10061", blob, re.I)):
+        return True, "容器断网启动已返回连接错误（未核实本机回包）"
+    return False, f"探针没有观察到预期的容器离线连接失败（退出码 {rc}）"
 
 
 def copy_credentials(home):
@@ -525,8 +525,18 @@ def verified_path(experiment_id):
     return os.path.join(ROOT, "runs", "_setup", f"verified_{experiment_id}.json")
 
 
+def begin_setup(out):
+    """先切换共享 profile 的验证批次。即使中断在建 profile 之前，旧通行证也不再有效。"""
+    path = os.path.join(out, "setup.id")
+    generation = isolation.new_id()
+    with open(path + ".tmp", "w", encoding="ascii") as f:
+        f.write(generation)
+    os.replace(path + ".tmp", path)
+    return generation
+
+
 def setup_policy(cfg):
-    return provenance.digest({arm: cfg["arms"][arm].get("expect", {}) for arm in active_arms(cfg)})
+    return provenance.digest(["local-probe-v1", {arm: cfg["arms"][arm].get("expect", {}) for arm in active_arms(cfg)}])
 
 
 def write_verified(cfg, out, info):
@@ -543,6 +553,7 @@ def write_verified(cfg, out, info):
         raise SystemExit("setup 的 DSH 版本发生变化或合成配置不完整")
     rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": exp["dsh_version"],
            "policy": setup_policy(cfg), "host": isolation.host_platform(cfg),
+           "setup_id": info.get("setup_id") or begin_setup(out),
            "dump_sha256": dumps, "fidelity": info.get("fidelity", {})}
     path = verified_path(exp["id"])
     with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -562,7 +573,10 @@ def check_verified(cfg):
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
             dumps = rec.get("dump_sha256")
-            if (rec.get("experiment_id") == exp and rec.get("policy") == setup_policy(cfg)
+            with open(os.path.join(os.path.dirname(path), "setup.id"), encoding="ascii") as f:
+                generation = f.read().strip()
+            if (generation and rec.get("setup_id") == generation
+                    and rec.get("experiment_id") == exp and rec.get("policy") == setup_policy(cfg)
                     and rec.get("host") == isolation.host_platform(cfg)
                     and rec.get("dsh_version") == cfg["_experiment"]["dsh_version"]
                     and set(dumps) == set(active_arms(cfg))
@@ -586,7 +600,8 @@ def cmd_setup(a):
     cfg = cfg_load()
     validate_launch(cfg)
     out = os.path.join(ROOT, "runs", "_setup"); os.makedirs(out, exist_ok=True)
-    docker = cfg.get("isolation", "env") == "docker"; info = {"isolation": "docker" if docker else "env", "profiles": {}, "arms": {}}
+    docker = cfg.get("isolation", "env") == "docker"
+    info = {"setup_id": begin_setup(out), "isolation": "docker" if docker else "env", "profiles": {}, "arms": {}}
     home = isolation.dsh_home(cfg, docker); os.makedirs(home, exist_ok=True)
     print(f"隔离模式：{info['isolation']}；专用 DSH_HOME：{home}")
     if docker:
@@ -625,15 +640,9 @@ def cmd_setup(a):
     has_js = any(t["grader"] == "polyglot_javascript" for t in run_bench.load_tasks(tdir, "all" if is_external_dir(tdir) else "pool"))
     if not docker and has_js and not os.environ.get("DSHBENCH_SKIP_JS_CACHE"):
         print("== 预装 JS 测试工具（断网跑题时给模型自测用，判分也用它）")
-        preinstall_js(os.path.join(HERE, "..", "docker", "nodekit-package.json"))
+        info["js_ready"] = preinstall_js(os.path.join(HERE, "..", "docker", "nodekit-package.json"))
     elif not has_js:
         print("== 题包里没有 JS 题，跳过 JS 测试工具预装")
-    # 同一实验重新验证失败时，不能继续沿用旧的全绿通行证。
-    exp = run_bench.prepare_experiment(cfg)["_experiment"]
-    try:
-        os.remove(verified_path(exp["id"]))
-    except FileNotFoundError:
-        pass
     print("== 合成配置金丝雀")
     allok = True; fid_skipped = False
     for arm in active_arms(cfg):
@@ -687,7 +696,12 @@ def cmd_setup(a):
         except (Exception, SystemExit) as ex:
             print(f" {BAD} 没能写 setup 通行证：{ex}"); allok = False
     json.dump(info, open(os.path.join(out, "setup.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=str)
-    print("\n" + ("设置完成。下一步：python bench/bench.py smoke" if allok else "有 ✘：先别跑正式评测，把上面的输出发给我。"))
+    if info.get("js_ready") is False:
+        print(f" {WARN} JS 依赖未就绪：含新增 JS 作答的批次会在访问上游前停止。")
+    if allok and fid_skipped:
+        print("预设保真未验证，不发通行证；仅供诊断：python bench/bench.py smoke --plan --unverified")
+    else:
+        print("\n" + ("设置完成。先预览：python bench/bench.py smoke --plan" if allok else "设置失败：先排除上面的错误，不要启动正式评测。"))
     return 0 if allok else 1
 
 
@@ -1102,6 +1116,13 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
     with integrity.ledger_lock(out_dir, "_grade.lock"):
         if cfg.get("_require_verified"):
             pending = pending_grid(cfg, plan, tasks, tdir, out_dir)
+            pending_ids = {tid for _, tid, _, _ in pending}
+            if not docker and any(t["grader"] == "polyglot_javascript" and t["task_id"] in pending_ids for t in tasks):
+                kit = os.environ.get("DSHB_NODEKIT") or os.path.expanduser("~/.cache/nodekit")
+                if not shutil.which("node") or not os.path.isfile(os.path.join(kit, "node_modules", "jest", "bin", "jest.js")):
+                    print(f" {WARN} 新增 JS 题需要 Node 和 Jest，请重新 setup 或检查 DSHB_NODEKIT。未请求上游。")
+                    if not cfg.get("_plan_only"):
+                        return False
             if cfg.get("_plan_only"):
                 print("仅核对计划：未探测上游、未作答、未评分。作答份数不是 API 请求数或金额上限。")
                 return True
@@ -1328,9 +1349,6 @@ def split_reps(reps, k):
     return [reps[i::k] for i in range(k)]
 
 
-TOOL_NAME_RX = re.compile(r'"(?:name|toolName|tool_name|tool)"\s*:\s*"([A-Za-z_][A-Za-z0-9_]{1,40})"')
-
-
 def tool_surface(out_dir, run_ids):
     """从会话记录里数每个臂**实际调到的工具名**。
     金丝雀只能证明配置树长得对；跑起来看到什么工具，才能证明这一臂真的是“原生 / ops_* / run_code”。
@@ -1345,17 +1363,11 @@ def tool_surface(out_dir, run_ids):
             continue
         arm = m.get("arm"); d = os.path.join(out_dir, "_logs", rid)
         c = surf.setdefault(arm, {})
-        for p in glob.glob(os.path.join(d, "**", "*"), recursive=True):
-            try:
-                if not os.path.isfile(p) or os.path.getsize(p) > 20_000_000:
-                    continue
-                text = open(p, encoding="utf-8", errors="replace").read()
-            except OSError:
-                continue
-            for n in TOOL_NAME_RX.findall(text):
-                if n.endswith("Error"):  # 会话里也会出现错误类名（如 ReplacementError），不是工具
-                    continue
-                c[n] = c.get(n, 0) + 1
+        # 只采信与正式统计相同的调用事件。工作目录、stderr 和普通 name 字段并非调用证据。
+        summary = run_bench.events_summary(os.path.join(d, "events.jsonl"), os.path.join(d, "session"))
+        for name, stats in summary["tool_stats"].items():
+            if stats["calls"]:
+                c[name] = c.get(name, 0) + stats["calls"]
     return surf
 
 
@@ -1467,7 +1479,10 @@ def cmd_smoke(a):
             print(f" {BAD} {crash} 次运行没跑成也没判分（看 runs_smoke/_logs/<ID>/stderr.txt，常见是配置/凭据问题）")
     if not any(res.get(arm) for arm in active_arms(cfg, a.arms)):
         bad += 1; print(f" {BAD} 一次都没跑成")
-    print("\n" + ("冒烟通过。下一步：python bench/bench.py pre" if not bad else
+    blank = [arm for arm, rows in smoke_rows.items() if rows and not any(r["pass"] for r in rows.values())]
+    if blank and not bad:
+        print(f" {WARN} {', '.join(blank)} 冒烟题全部判错。仅确认链路可用；先核查交付物和判分明细，不要直接扩跑。")
+    print("\n" + ("冒烟链路通过。正式作答前请先用 stage1 --plan（带目标套件参数）核对预算。" if not bad else
                   "有 ✘：常见原因是 API Key 没配、覆盖层没生效（代理记到 0 次请求）、DSH 报错。每次运行的日志在 runs_smoke/_logs/<随机ID>/ 下，ID 对应哪道题见 runs_smoke/_map.jsonl。"))
     return 1 if bad else 0
 

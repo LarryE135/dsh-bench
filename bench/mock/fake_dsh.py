@@ -10,7 +10,7 @@
 演练用环境变量（runner 会清洗环境变量，所以这些都通过命令行传）：
   --repo <演练根目录> --mode right|wrong|mixed
 """
-import hashlib, json, os, re, sys, urllib.request
+import hashlib, json, os, re, sys, urllib.error, urllib.request
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -136,7 +136,7 @@ def write_answer(repo, task, mode):
 def call_model(url, prompt):
     body = json.dumps({"model": "deepseek-flash", "max_tokens": 512, "stream": True,
                        "messages": [{"role": "user", "content": prompt}]}).encode()
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    req = urllib.request.Request(url.rstrip("/") + "/v1/messages", data=body, headers={"Content-Type": "application/json"}, method="POST")
     usage = {}
     with OPEN.open(req, timeout=120) as r:
         for line in r:
@@ -178,6 +178,8 @@ def main():
     if url:
         try:
             u = call_model(url, prompt)
+        except urllib.error.HTTPError as ex:
+            print(json.dumps({"type": "error", "error": ex.read(2048).decode("utf-8", "replace")})); return 1
         except Exception as ex:
             print(json.dumps({"type": "error", "error": repr(ex)[:200]})); return 1
         ptc = is_ptc_arm(a)
