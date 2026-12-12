@@ -409,7 +409,8 @@ def test_smoke_checks_each_served_model(tmp_path, monkeypatch):
 
 def test_nondefault_pilot_arm(tmp_path, monkeypatch):
     tasks = tmp_path / "tasks"
-    tasks.mkdir()
+    (tasks / "T").mkdir(parents=True)
+    write(tasks / "T" / "task.json", {"task_id": "T", "role": "main", "source": "audit"})
     cfg = {"base_arm": "alt", "arms": {"alt": {}}, "pre_repeats": 2}
     scheduled = []
     def schedule(cfg, plan, *args, **kwargs):

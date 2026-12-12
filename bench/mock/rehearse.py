@@ -6,9 +6,9 @@
 为什么要有它：真跑一次要几十小时和真金白银，而绝大多数“流程坏掉”都是接线问题（覆盖层没生效、
 代理没记到、判分崩了、选题把题全剔光、报告里区间是 NaN）。这些问题在一分钟内就能演练出来。
 
-用法：python bench/mock/rehearse.py [--keep] [--tasks 14]
+用法：python bench/mock/rehearse.py [--keep] [--tasks 14] [--three-arm]
 """
-import argparse, glob, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile, time
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -53,7 +53,7 @@ def pick_tasks(pkg, limit):
     return out[:limit]
 
 
-def build(pkg, root, tids, side):
+def build(pkg, root, tids, side, three_arm=False):
     """root = 演练用的测试包副本；side = 包外的运行目录（模拟 dsh、DSH_HOME、工作目录、状态目录）。
 
     运行路径放在包外，与真实部署的要求一致（审计 R-17：放在包目录下面会被事后筛查当成碰到 runner 侧，
@@ -82,11 +82,20 @@ def build(pkg, root, tids, side):
     cfg["work_root"] = os.path.join(side, "w")
     cfg["state_root"] = os.path.join(side, "st")
     cfg["smoke_tasks"] = [t for t in tids if "mmlu" in t][:1] + [t for t in tids if "needle" in t][:1]
+    if three_arm:
+        patch = "overlays/mock-empty.patch.yml"
+        with open(os.path.join(root, patch), "w", encoding="utf-8") as f:
+            f.write("- id: local-response\n  config:\n    mockResponse: empty\n")
+        cfg["arms"]["empty"] = dict(cfg["arms"]["std"], proxy_port=8703,
+                                    patches=cfg["arms"]["std"]["patches"] + [patch])
+        for stage in cfg["stages"].values():
+            stage["arms"].append("empty")
     cfg["stages"]["stage1"]["rep_to"] = 2
     cfg["stages"]["stage2"]["rep_from"] = 2
     cfg["stages"]["stage2"]["rep_to"] = 4
     cfg["stages"]["stage2"]["slots_per_arm"] = 2
     cfg["provider_health_probes"] = 1
+    cfg["model_version_expected"] = "DeepSeek-V4.1-Flash-1017"
     cfg["slot_shards"] = 1
     # mock dsh 提供不了 agent preset（它只合成几行配置），保真检查无法端到端跑；
     # 改成直接调用 compare() 验语义（见 setup 的「保真门禁」一条），所以这里把 preset 留空。
@@ -148,14 +157,26 @@ def prepare_root(arg_root):
     return root, True
 
 
+def exact_grid(rows, arms, tids, repeats):
+    expected = {(a, tid, rep) for a in arms for tid in tids for rep in range(repeats)}
+    actual = {(r["arm"], r["task_id"], r["rep"]) for r in rows}
+    return (bool(expected) and len(rows) == len(expected) and expected == actual
+            and all(r.get("status") == "ok" and r.get("graded") is True
+                    and isinstance(r.get("pass"), bool) and not r.get("leak_suspect")
+                    and "grader_error" not in (r.get("detail") or {}) for r in rows))
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--keep", action="store_true")
     ap.add_argument("--tasks", type=int, default=14); ap.add_argument("--root", default=None)
+    ap.add_argument("--three-arm", action="store_true", help="增加等费用、空答卷的负对照臂")
     a = ap.parse_args()
+    if a.tasks < 1:
+        ap.error("--tasks 必须为正整数")
     root, owned_root = prepare_root(a.root)
     tids = pick_tasks(PKG, a.tasks)
     side = tempfile.mkdtemp(prefix="rhenv_")  # 包外运行目录，演练结束一并删除（--keep 时保留）
-    cfg0 = build(PKG, root, tids, side)
+    cfg0 = build(PKG, root, tids, side, three_arm=a.three_arm)
     print(f"演练根目录 {root}（运行目录 {side}）\n题目 {len(tids)} 道：" + ", ".join(tids))
 
     os.environ["DSHB_MIN_PAIRS"] = "3"  # 演练只有十道题，放宽 interim 的配对题数门槛
@@ -175,7 +196,9 @@ def main():
         # 仓库里的 bench/fidelity_allow.yml 不为 mock 开口子。
         sys.path.insert(0, os.path.join(root, "bench"))
         import preset_fidelity as _pf
-        _mock_ver = subprocess.run(cfg0["dsh_command"] + ["--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+        child_env = dict(os.environ, PYTHONUTF8="1")
+        _mock_ver = subprocess.run(cfg0["dsh_command"] + ["--version"], capture_output=True,
+                                   encoding="utf-8", env=child_env, check=True, timeout=60).stdout.strip()
         try:
             _pf.load_policy(os.path.join(root, "bench", "fidelity_allow.yml"), _mock_ver)
             _closed = False
@@ -201,8 +224,8 @@ def main():
         # 不是「门禁放行」，所以把保真条目从「金丝雀全绿」里摘出来单独判（见下面两条 check）。
         def _is_fid(msg):
             return str(msg).startswith("保真检查")
-        canary_ok = bool(info.get("arms")) and all(
-            all(ok for ok, m in v if not _is_fid(m)) for v in info["arms"].values())
+        checks = {arm: [ok for ok, m in values if not _is_fid(m)] for arm, values in info.get("arms", {}).items()}
+        canary_ok = set(checks) == set(arm_names) and all(v and all(v) for v in checks.values())
         results.append(check(f"setup: {len(arm_names)} 个臂金丝雀全绿", p.returncode == 0 and canary_ok,
                              json.dumps({k: [ok for ok, _ in v] for k, v in info.get("arms", {}).items()})))
         # 覆盖层是不是真的进了合成配置：不再点名某个臂（原来写死内部 v3 臂与它的规则串，公开版没有那个臂），
@@ -221,14 +244,19 @@ def main():
         results.append(check("setup: 保真门禁（缺行判 mismatch、web 专用行才算 absent）",
                                "tool-workflow" in _mis and "time-context" in _abs,
                                "mismatch=%s absent=%s" % (_mis, _abs)))
-        _empty = os.path.join(root, "runs", "_setup", "empty.dump.txt")
+        _empty = os.path.join(root, "runs", "_setup", "invalid-empty.dump.txt")
         open(_empty, "w").close()
         _r3 = subprocess.run([PY, os.path.join(root, "bench", "preset_fidelity.py"), "--arm", arm_names[0],
                                   "--preset", "standard", "--preset-file", os.devnull, "--dump", _empty],
-                                 capture_output=True, text=True, timeout=120)
-        results.append(check("setup: 空 dump 被拒绝（rc=2，不是「全部一致」）", _r3.returncode == 2,
+                                 capture_output=True, encoding="utf-8", env=child_env, timeout=120)
+        results.append(check("setup: 空 dump 被拒绝（rc=2，不是「全部一致」）",
+                               _r3.returncode == 2 and "dump 只有 0 行" in _r3.stdout and "拒绝判定保真" in _r3.stdout,
                                "rc=%d %s" % (_r3.returncode, (_r3.stdout or "").strip()[-110:])))
-        uniq = len({hash(v) for v in dumps.values()})
+        # profile、路径、端口不同不代表覆盖层真的不同，比较时剔除这些噪声。
+        def treatment(dump):
+            rows = [s for s in dump.splitlines() if s.startswith((" ", "-"))]
+            return re.sub(r"127[.]0[.]0[.]1:\d+|(?:[A-Za-z]:)?[^\s]+[/\\](s|t)\b", "<runtime>", "\n".join(rows))
+        uniq = len({treatment(v) for v in dumps.values()})
         results.append(check("setup: 各臂的合成配置互不相同（覆盖层没被忽略）", uniq == len(dumps),
                              f"{uniq} 种 / {len(dumps)} 臂"))
 
@@ -242,13 +270,13 @@ def main():
         results.append(check("smoke: 服务端模型名是 V4.1-Flash-1017", any(u.get("resp_model") == "DeepSeek-V4.1-Flash-1017" for u in us)))
         results.append(check("smoke: token 三类都非零", any(u.get("cache_read_input_tokens", 0) > 0 and u.get("input_tokens", 0) > 0 and u.get("output_tokens", 0) > 0 for u in us)))
 
-        run(root, "pre")
+        results.append(check("pre: 命令成功", run(root, "pre").returncode == 0))
         p = run(root, "calibrate")
         fin = json.load(open(os.path.join(root, "manifest", "final_ids.json"), encoding="utf-8")) \
             if os.path.exists(os.path.join(root, "manifest", "final_ids.json")) else {}
         got = fin.get("final") or fin.get("ids") or []
         n_keep = len(got)
-        results.append(check("calibrate: 选出了正式题单", n_keep > 0, str(n_keep) + " 题"))
+        results.append(check("calibrate: 选出了正式题单", p.returncode == 0 and n_keep > 0, str(n_keep) + " 题"))
         pre = [json.loads(l) for f in glob.glob(os.path.join(root, "runs_pre", "results_std_r*.jsonl")) for l in open(f, encoding="utf-8")]
         by_task = {}
         for r in pre:
@@ -274,16 +302,13 @@ def main():
         p = run(root, "stage1")
         res = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
         arms = sorted({r["arm"] for r in res})
-        expected_runs = len(kept_ids) * 2 * len(arms)  # stage1：每题 2 次重复 × 臂数
-        done_runs = [r for r in res if r.get("status") != "crash"]  # crash 的不算“跑成了”
-        results.append(check("stage1: 运行数量对得上（不是悄悄少跑）", len(done_runs) >= 0.9 * expected_runs,
-                             str(len(done_runs)) + "/" + str(expected_runs)))
+        results.append(check("stage1: 臂×题×遍完整且不重复", p.returncode == 0 and
+                             exact_grid(res, arm_names, kept_ids, 2), f"{len(res)}/{len(kept_ids)*2*len(arm_names)}"))
         results.append(check("stage1: 没有 crash 记录", not [r for r in res if r.get("status") == "crash"]))
         results.append(check("stage1: 每个臂都有结果", len(arms) == len(arm_names), ",".join(arms)))
-        results.append(check("stage1: 每次运行都有 graded 字段且 ok 的确实判过分", all("graded" in r for r in res)))
+        results.append(check("stage1: 每次运行均已实际判分", all(r.get("graded") is True and isinstance(r.get("pass"), bool) for r in res)))
         results.append(check("stage1: 至少一次判对", any(r["pass"] for r in res)))
-        # 按预跑+正式合并算。只看正式题会偶发失败：calibrate 已剔除全错题，模拟器对“中等题”按 50% 随机，
-        # 留下的题少时有可能碰巧全对（演练 1/3 次遇到过），这不是流程问题
+        # 校准后可能只剩可解题，因此合并预跑与正式题检查正、负对照。
         both = res + pre
         pooled = sum(r["pass"] for r in both) / max(len(both), 1)
         results.append(check("pre+stage1: 正确率不是退化的 0 或 1（判分器既会给对也会给错）",
@@ -291,7 +316,7 @@ def main():
         # 测试与评分隔离
         att = [r for f in glob.glob(os.path.join(root, "runs", "attempts_*.jsonl")) for r in jl(f)]
         results.append(check("隔离: 作答记录里没有分数（作答阶段没判分）", att and all(r.get("pass") is None for r in att), f"{len(att)} 条作答"))
-        results.append(check("隔离: 每条结果都对得上一条作答记录", {r["rid"] for r in res} <= {r["rid"] for r in att}))
+        results.append(check("隔离: 每条结果都对得上一条作答记录", len(att) == len(res) == len({r["rid"] for r in res}) and {r["rid"] for r in res} == {r["rid"] for r in att}))
         last_run_end = max((r.get("ts") or 0) + (r.get("wall_s") or 0) for r in att)
         results.append(check("隔离: 评分全部发生在最后一题作答结束之后", all((r.get("graded_at") or 0) >= last_run_end for r in res)))
         ua = [u for f in glob.glob(os.path.join(root, "runs", "usage_*.jsonl")) for u in jl(f)]
@@ -301,14 +326,18 @@ def main():
                              len(ua) > 0 and all(u.get("tag") for u in ua), str(len(ua)) + " 条"))
         results.append(check("stage1: 费用算出来不是 0", tot_cost > 0, "¥%.4f" % tot_cost))
 
-        run(root, "interim")
+        interim = run(root, "interim")
         it = open(os.path.join(root, "interim.md"), encoding="utf-8").read() if os.path.exists(os.path.join(root, "interim.md")) else ""
-        results.append(check("interim: 出 99% 区间表", "Δ正确率" in it and "99%" in it))
+        results.append(check("interim: 出 99% 区间表，仅作诊断", interim.returncode == 0 and "Δ正确率" in it
+                             and "99%" in it and "期中诊断，不下结论" in it))
 
-        run(root, "stage2")
+        stage2 = run(root, "stage2")
+        final = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
+        results.append(check("stage2: 两阶段合并精确覆盖四遍", stage2.returncode == 0 and
+                             exact_grid(final, arm_names, kept_ids, 4)))
         p = run(root, "report")
         rep = open(os.path.join(root, "report.md"), encoding="utf-8").read() if os.path.exists(os.path.join(root, "report.md")) else ""
-        results.append(check("report: 有配对比较行", "非劣效" in rep and "Δ正确率" in rep))
+        results.append(check("report: 有配对比较行", p.returncode == 0 and "非劣效" in rep and "Δ正确率" in rep))
         results.append(check("report: 区间不是 NaN", "nan" not in rep.lower()))
         results.append(check("report: 事件级工具耗时与裁切归因表生成", "工具级耗时、裁切返工与真实压缩归因" in rep))
         results.append(check("report: 评分卡文件生成", os.path.exists(os.path.join(root, "scorecard.md"))))
@@ -317,26 +346,51 @@ def main():
         results.append(check("report: 零依赖交互式 report.html 生成",
                              bool(html_txt) and 'id="report-data"' in html_txt and '<script src=' not in html_txt,
                              f"{len(html_txt.encode('utf-8'))/1024:.1f} KB" if html_txt else "missing"))
-        results.append(check("report: 费用比接近 1（模拟接口对四臂一视同仁）",
-                             any(abs(float(x) - 1) < 0.05 for x in __import__("re").findall(r"\| ([0-9.]+) \[[0-9.]+, [0-9.]+\] \|", rep))))
+        with open(os.path.join(root, "runs", "_report_data.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        paired = {r["arm"]: r for r in data["paired"]}
+        candidates = set(arm_names) - {cfg["base_arm"]}
+        results.append(check("report: 核对正式题单、运行条件与服务端模型",
+                             data["meta"]["planned_n_items"] == data["meta"]["scorecard_n_items"] == n_keep
+                             and data["meta"]["same_runs"] and all(not r["design_issues"] for r in paired.values())
+                             and data["meta"]["served_models"] == {arm: ["DeepSeek-V4.1-Flash-1017"] for arm in arm_names}))
+        results.append(check("report: 逐臂费用与 token 均为基准的 1 倍，覆盖全部题",
+                             set(paired) == candidates and all(
+                                 r["cost_ratio"] == r["tok_ratio"] == 1 and r["cost_n_items"] == n_keep
+                                 for r in paired.values())))
+        if a.three_arm:
+            results.append(check("report: 空答卷落后、同解臂持平、两次比较校正至 97.5%",
+                                 paired.get("empty", {}).get("delta_pp") == -100 and
+                                 paired.get("ptc", {}).get("delta_pp") == 0 and
+                                 data["meta"]["decision_conf"] == .975))
 
-        # 重新评分（不重跑模型）结果应完全一致
-        before = {r["rid"]: r["pass"] for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)}
-        run(root, "grade", ["--runs", "runs", "--regrade"])
-        after = {r["rid"]: r["pass"] for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)}
-        results.append(check("重评: 不重跑模型，结果逐条一致", before == after and len(after) > 0, f"{len(after)} 条"))
+        # 重评不能只比总分或把重复 rid 折叠掉；同时核对格子、成绩、判分标准和请求数。
+        def grade_signatures(rows):
+            fields = ("rid", "arm", "task_id", "task_sha", "rep", "status", "pass", "frac", "grading_id")
+            return sorted(tuple(r.get(k) for k in fields) for r in rows)
+
+        def requests():
+            return sum(len(jl(f)) for f in glob.glob(os.path.join(root, "runs", "usage_*.jsonl")))
+
+        before = requests()
+        regraded = run(root, "grade", ["--runs", "runs", "--regrade"])
+        after = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
+        results.append(check("重评: 不重跑模型，结果逐条一致", regraded.returncode == 0
+                             and exact_grid(after, arm_names, kept_ids, 4)
+                             and grade_signatures(final) == grade_signatures(after) and requests() == before,
+                             f"{len(after)} 条"))
         # manual 模式——只作答不评分，之后单独 grade
         cfgp = os.path.join(root, "config.json"); cj = json.load(open(cfgp, encoding="utf-8"))
         cj["grading"] = "manual"; json.dump(cj, open(cfgp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        tid0 = sorted(before and {r["task_id"] for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)})[0]
-        run(root, "forget", [tid0])
+        tid0 = min(kept_ids)
+        forgot = run(root, "forget", [tid0])
         p1 = run(root, "stage1")
         r_mid = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f) if r["task_id"] == tid0]
         a_mid = [r for f in glob.glob(os.path.join(root, "runs", "attempts_*.jsonl")) for r in jl(f) if r["task_id"] == tid0]
-        run(root, "grade", ["--runs", "runs"])
+        manual = run(root, "grade", ["--runs", "runs"])
         r_end = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f) if r["task_id"] == tid0]
         _want = len(arm_names) * int(cfg["stages"]["stage1"]["rep_to"])  # 原来写死 8（内部 4 臂时代的数）
-        results.append(check("manual: 作答后没有分数、grade 之后才有", p1.returncode == 0 and len(a_mid) == _want and not r_mid and len(r_end) == _want,
+        results.append(check("manual: 作答后没有分数、grade 之后才有", forgot.returncode == p1.returncode == manual.returncode == 0 and len(a_mid) == _want and not r_mid and len(r_end) == _want,
                              f"作答 {len(a_mid)}、评分前 {len(r_mid)}、评分后 {len(r_end)}"))
         cj["grading"] = "after"; json.dump(cj, open(cfgp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
@@ -346,15 +400,19 @@ def main():
             f.write(json.dumps({"arm": "std", "task_id": "FAKE-BLOCKED", "rep": 0, "rid": "x", "dimension": "知识",
                                 "source": "x", "stratum": "x", "role": "main", "status": "leak_blocked",
                                 "wall_s": 0.1, "pass": False, "frac": 0.0, "detail": {}, "tag": "x",
-                                "graded": False}) + "\n")
-        _env = dict(os.environ); _env["PYTHONUTF8"] = "1"
+                                "experiment": final[0]["experiment"], "graded": False}) + "\n")
+        neg_path = os.path.join(root, "runs", "_negative_report.json")
         p = subprocess.run([PY, os.path.join(root, "bench", "analyze.py"), "--runs", os.path.join(root, "runs"),
-                            "--base", "std"], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", env=_env)
+                            "--base", "std", "--json-out", neg_path], cwd=root, capture_output=True, encoding="utf-8", env=child_env)
+        with open(neg_path, encoding="utf-8") as f:
+            neg = json.load(f)
         results.append(check("analyze: 被拦下的运行不计入正确率（只在健康度表里）",
-                             "FAKE-BLOCKED" not in (p.stdout or "") and "自检拦下" in (p.stdout or "")))
-        run(root, "status")
+                             p.returncode == 0 and any(h["arm"] == "std" and h["blocked"] == 1 for h in neg["health"])
+                             and any(o["arm"] == "std" and o["n"] == n_keep * 4 - 2 for o in neg["overview"])))
+        results.append(check("status: 命令成功", run(root, "status").returncode == 0))
     finally:
         api.terminate()
+        api.wait(timeout=10)
     print("\n======= 演练结论 =======")
     print(f"通过 {sum(results)}/{len(results)} 项")
     if a.keep:

@@ -10,7 +10,7 @@
 演练用环境变量（runner 会清洗环境变量，所以这些都通过命令行传）：
   --repo <演练根目录> --mode right|wrong|mixed
 """
-import hashlib, json, os, random, re, sys, urllib.request
+import hashlib, json, os, re, sys, urllib.request
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -80,21 +80,38 @@ def _repo_from_sidecar():
         return None
 
 
+def _inputs(root):
+    files = {}
+    for here, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", "__pycache__", ".git")]
+        for name in names:
+            p = os.path.join(here, name)
+            with open(p, "rb") as f:
+                files[os.path.relpath(p, root)] = hashlib.sha256(f.read()).digest()
+    return files
+
+
 def find_task(repo, prompt):
     sys.path.insert(0, os.path.join(repo, "bench"))
     import prompting
+    matches = []
     for tid in sorted(os.listdir(os.path.join(repo, "tasks"))):
         tp = os.path.join(repo, "tasks", tid, "task.json")
         if not os.path.isfile(tp):
             continue
         t = json.load(open(tp, encoding="utf-8"))
         if prompting.render(t) == prompt:
-            return t
-    return None
+            matches.append(t)
+    if len(matches) > 1:
+        inputs = _inputs(os.getcwd())
+        matches = [t for t in matches if _inputs(os.path.join(repo, "tasks", t["task_id"], "workspace")) == inputs]
+    if len(matches) != 1:
+        raise ValueError(f"模拟器按题面和输入应唯一匹配，实际匹配 {len(matches)} 题")
+    return matches[0]
 
 
 def write_answer(repo, task, mode):
-    """按模式伪造一份答卷：right 全对、wrong 全错、mixed 按题目哈希分成易/中/难三档。
+    """按模式伪造一份答卷：right 全对、wrong 全错、mixed 按题目哈希固定正负样本。
     标准答案由 selftest.oracle() 现造（和判分自检同一套逻辑），所以 mcq/整数/全部自建题型都能造出来。"""
     if task is None:
         return
@@ -105,8 +122,9 @@ def write_answer(repo, task, mode):
     elif mode == "right":
         right = True
     else:
-        b = h % 10  # 70% 稳定做对、20% 时对时错、10% 稳定做错（接近真实难度分布）
-        right = b < 7 or (b in (7, 8) and random.random() < 0.5)
+        b = h % 10  # 约 70% 直接做对，20% 再按哈希二选一，10% 直接做错
+        # 固定题级抽签，重跑不因进程时钟和启动顺序改变校准题单。
+        right = b < 7 or (b in (7, 8) and (h // 10) % 2 == 0)
     if not right:
         return
     sys.path.insert(0, os.path.join(repo, "bench"))
@@ -188,7 +206,9 @@ def main():
                                               "totalTokens": u.get("input_tokens", 0) + u.get("output_tokens", 0)}})
     for e in ev:
         print(json.dumps(e, ensure_ascii=False))
-    write_answer(repo, find_task(repo, prompt), a.get("mode") or "mixed")
+    # 只在三臂演练的临时覆盖层中出现。空答卷仍发相同模型请求，用来独立检查分差与费用。
+    empty = any("mockResponse: empty" in open(p, encoding="utf-8").read() for p in a["patches"])
+    write_answer(repo, find_task(repo, prompt), "wrong" if empty else a.get("mode") or "mixed")
     return 0
 
 

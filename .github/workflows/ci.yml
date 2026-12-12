@@ -74,7 +74,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: mock 端到端演练（doctor → report → regrade）
-        run: python bench/mock/rehearse.py --tasks 10
+        run: python bench/mock/rehearse.py --tasks 10 --three-arm
 
   selftest:
     name: 判分器回归

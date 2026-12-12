@@ -129,6 +129,7 @@ def test_r01_midstream_disconnect_is_still_logged(tmp_path, mode):
         srv.shutdown(); srv.server_close(); up.close()
     assert len(recs) == 1, recs
     rec = recs[0]
+    assert log.read_bytes().isascii()  # 本地化断流错误仍能由旧的系统默认编码工具读回
     assert rec["incomplete"] is True and rec["upstream_error"]
     assert rec["input_tokens"] == 1000 and rec["tag"] == "rid-x" and rec["status"] == 200
 
@@ -136,7 +137,7 @@ def test_r01_midstream_disconnect_is_still_logged(tmp_path, mode):
 # ---------------------------------------------------------------- R-08 /__tag 鉴权 + R-21 推导 miss
 class _OpenAIUp(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.request_body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         b = json.dumps({"model": "m", "choices": [], "usage": {"prompt_tokens": 10000, "completion_tokens": 200,
                                                                   "prompt_tokens_details": {"cached_tokens": 6000}}}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -151,6 +152,7 @@ def openai_proxy(tmp_path):
     threading.Thread(target=up.serve_forever, daemon=True).start()
     log = tmp_path / "usage.jsonl"
     srv = usage_proxy.start(free_port(), str(log), f"http://127.0.0.1:{up.server_address[1]}", tag_token="sekrit")
+    srv.test_upstream = up
     yield srv, log
     srv.shutdown(); srv.server_close(); up.shutdown(); up.server_close()
 
@@ -824,3 +826,71 @@ def test_r23_npm_success_prints_stages(tmp_path, capsys):
 def test_r23_setup_uses_preinstall():
     src = (BENCH / "bench.py").read_text(encoding="utf-8")
     assert 'preinstall_js(os.path.join(HERE, "..", "docker", "nodekit-package.json"))' in src
+
+
+def test_usage_keeps_stream_options_and_survives_torn_tail(openai_proxy, monkeypatch):
+    srv, log = openai_proxy
+    srv.inject_usage = True
+    log.write_bytes(b'{"broken":')
+    logged = threading.Event()
+    append = integrity.append_jsonl
+
+    def record(*args, **kwargs):
+        append(*args, **kwargs)
+        logged.set()
+
+    monkeypatch.setattr(integrity, "append_jsonl", record)
+    body = b'{"model":"m","stream":true,"stream_options":{"other":123}}'
+    assert _post(srv.server_address[1], "/v1/chat/completions", body) == 200
+    assert srv.test_upstream.request_body["stream_options"] == {"other": 123, "include_usage": True}
+    assert logged.wait(timeout=5)
+    assert [r["prompt_tokens"] for r in integrity.iter_jsonl(log)] == [10000]
+
+
+def test_missing_work_is_a_grading_failure_not_a_new_draw(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    out = tmp_path / "out"
+    cfg = slot_cfg(tmp_path, grading="after")
+    calls = []
+    monkeypatch.setattr(run_bench, "run_proc", lambda *a, **kw: calls.append(1) or "ok")
+    args = (cfg, "std", [0], "all", str(tasks), str(out), 1)
+    run_bench.run_slot(*args)
+    attempt = jl(next(out.glob("attempts_*.jsonl")))[0]
+    assert attempt["status"] == "ok"
+    error = dict(attempt, status="work_missing", graded=False, graded_at=attempt["ts"] + 1,
+                 detail={"grader_error": "work_missing"}, **{"pass": False})
+    integrity.append_jsonl(str(out / "results_std_r0.jsonl"), error)
+    run_bench.run_slot(*args)
+    assert calls == [1]
+    key = ("std", "T1", 0)
+    latest = bench.latest_records(str(out), prefer_attempt=True)
+    assert latest[key] == attempt
+    assert bench._verify_graded_results(str(out), [key], latest) == ([], [key])
+
+
+@pytest.mark.parametrize("status", ["timeout", "exit7"])
+def test_inline_grade_and_resume_keep_failed_attempt(tmp_path, quiet_slot, monkeypatch, status):
+    tasks = make_suite(tmp_path)
+    out = tmp_path / "out"
+    cfg = slot_cfg(tmp_path, grading="inline")
+    calls = []
+    monkeypatch.setattr(run_bench, "run_proc", lambda *a, **kw: calls.append(1) or status)
+    monkeypatch.setattr(run_bench.grade, "grade", lambda *a, **kw: {"pass": True, "frac": 1, "detail": {}})
+    for _ in range(2):
+        run_bench.run_slot(cfg, "std", [0], "all", str(tasks), str(out), 1)
+    result, = jl(next(out.glob("results_*.jsonl")))
+    assert calls == [1] and result["status"] == status
+    assert (result["pass"], result["frac"], result["detail"]["artifact_pass"]) == (False, 0, True)
+
+
+def test_resampling_cannot_cross_experiment_or_task_version(tmp_path, quiet_slot):
+    tasks = make_suite(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / "T1")))
+    record = dict(_rec("T1", "timeout", "one", sha=sha), experiment={"id": "exp-1"})
+    for item in (record, dict(record, graded_at=2), dict(record, rid="other", experiment={"id": "exp-2"}),
+                 dict(record, rid="previous", task_sha="old")):
+        integrity.append_jsonl(str(out / "_forgotten.jsonl"), item)
+    run_bench.run_slot(slot_cfg(tmp_path), "std", [0], "all", str(tasks), str(out), 1, dry_run=True)
+    assert jl(next(out.glob("attempts_*.jsonl")))[-1]["resampled"] == 1
