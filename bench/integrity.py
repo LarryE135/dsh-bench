@@ -126,8 +126,15 @@ def unresolved_runs(runs):
     return sorted(str(key[-1]) for key in pending)
 
 
-def require_intact(runs):
+def require_intact(runs, *, regrade=False):
     bad = list(damaged_ledgers(runs))
+    if regrade:
+        # 显式离线重评可抢救仍可读的结果，原始坏行保留；不能凭此恢复正式续跑或报告。
+        results = [line for line in bad if line.startswith("results_")]
+        if results:
+            print("注意：仅重评可读取的记录，以下结果文件有损坏行，原样保留；报告或续跑前必须修复："
+                  + "、".join(results[:6]), file=sys.stderr)
+            bad = [line for line in bad if not line.startswith("results_")]
     if bad:
         raise SystemExit("账本存在损坏行，先备份并核查，避免重抽或漏账：" + "、".join(bad[:6])
                          + f'。运行 python bench/integrity.py --runs "{runs}"')

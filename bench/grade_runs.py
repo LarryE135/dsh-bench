@@ -300,7 +300,7 @@ def main():
             raise SystemExit(str(ex))
     runs = os.path.abspath(a.runs)
     with grade_lock(runs):
-        integrity.require_intact(runs)
+        integrity.require_intact(runs, regrade=a.regrade)
         return grade_directory(a, cfg, runs, grader_cmd)
 
 

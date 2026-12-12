@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 B = ROOT / 'bench'
 sys.path.insert(0, str(B))
-import analyze, bench, external_suite, grade, grade_runs, provenance, scorecard, snapshot, suites  # noqa: E402
+import analyze, bench, external_suite, grade, grade_runs, integrity, provenance, scorecard, snapshot, suites  # noqa: E402
 
 
 def write(path, rows):
@@ -640,8 +640,14 @@ def test_recheck_regrade_keeps_unrelated_raw_lines(tmp_path):
     dest = tmp_path / 'results_std_r0.jsonl'
     raw = b'{"task_id": "unrelated"}\n[1,2]\n{"partial":"\xe4\xb8\n'
     dest.write_bytes(json.dumps(record).encode() + b'\n' + raw)
-    cli('grade_runs', '--tasks', task.parent, '--runs', tmp_path, '--regrade')
+    original = dest.read_bytes()
+    p = cli('grade_runs', '--tasks', task.parent, '--runs', tmp_path, '--regrade')
+    assert '损坏行' in p.stderr
     assert dest.read_bytes().startswith(raw)
+    assert next(tmp_path.glob('_regrade_backup_*/results_std_r0.jsonl')).read_bytes() == original
+    # 离线重评不会把坏行变成通过正式门槛的账本。
+    with pytest.raises(SystemExit, match='损坏'):
+        integrity.require_intact(str(tmp_path))
 
 
 def test_recheck_pending_repeat_is_not_billed_even_without_plan(tmp_path):
