@@ -363,3 +363,13 @@ def test_changelog_top_section_is_current_version_with_groups():
 def test_config_example_documents_grade_time_scale():
     cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
     assert "grade_time_scale" in cfg and cfg["grade_time_scale"] is None
+
+
+def test_mock_environment_does_not_copy_operator_credentials(tmp_path, monkeypatch):
+    import rehearse
+    monkeypatch.setenv('DSH_HOME', str(tmp_path / 'operator'))
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'not-for-mock')
+    monkeypatch.setenv('OPENAI_API_KEY', 'not-for-mock')
+    env = rehearse.mock_env(str(tmp_path / 'pkg'))
+    assert Path(env['DSH_HOME']) == tmp_path / 'pkg' / '_empty_home'
+    assert env['DEEPSEEK_API_KEY'] == 'offline-mock' and 'OPENAI_API_KEY' not in env

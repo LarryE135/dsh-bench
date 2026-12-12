@@ -4,7 +4,7 @@
 
 用法：python fake_api.py --port 8799 [--tools 2]
 """
-import argparse, json
+import argparse, json, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "DeepSeek-V4.1-Flash-1017"
@@ -12,7 +12,7 @@ MODEL = "DeepSeek-V4.1-Flash-1017"
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    # 健康探针只看状态码就关闭连接。小 JSON 和响应头一次发出；SSE 仍逐块 flush。
+    # 小 JSON 和响应头一次发出；SSE 仍逐块 flush。
     wbufsize = 8192
 
     def log_message(self, *a):
@@ -30,6 +30,9 @@ class H(BaseHTTPRequestHandler):
         self._json({"ok": True, "mock": "api"})
 
     def do_POST(self):
+        # 服务端计数能覆盖绕过记账代理的健康探测，只计次数，不记请求内容。
+        with self.server.count_lock:
+            self.server.post_count += 1
         n = int(self.headers.get("Content-Length", 0))
         req = json.loads(self.rfile.read(n) or b"{}")
         big = len(json.dumps(req))
@@ -69,6 +72,8 @@ class H(BaseHTTPRequestHandler):
 def serve(port=8799, tools=2):
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     srv.daemon_threads = True; srv.tools = tools
+    srv.count_lock = threading.Lock()
+    srv.post_count = 0
     return srv
 
 

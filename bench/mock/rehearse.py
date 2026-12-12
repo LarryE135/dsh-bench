@@ -59,13 +59,13 @@ def pick_tasks(pkg, limit):
 
 
 @contextmanager
-def mock_api():
+def mock_api(*, with_server=False):
     """由操作系统选端口，监听成功才返回，退出（含异常）时关闭本次演练的服务。"""
     with fake_api.serve(0) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
-            yield server.server_port
+            yield server if with_server else server.server_port
         finally:
             server.shutdown()
             thread.join()
@@ -126,6 +126,7 @@ def build(pkg, root, tids, side, three_arm=False, api_port=8799):
         for stage in cfg["stages"].values():
             stage["arms"].append("empty")
     _proxy_ports(cfg["arms"].values(), api_port)
+    cfg["final_stage"] = "stage2"
     cfg["stages"]["stage1"]["rep_to"] = 2
     cfg["stages"]["stage2"]["rep_from"] = 2
     cfg["stages"]["stage2"]["rep_to"] = 4
@@ -142,10 +143,18 @@ def build(pkg, root, tids, side, three_arm=False, api_port=8799):
     return cfg
 
 
+def mock_env(root):
+    # setup 会从 DSH_HOME 复制凭据。模拟服务只需要占位值，不能使用操作者的账号。
+    env = dict(os.environ, DSH_HOME=os.path.join(root, "_empty_home"), DEEPSEEK_API_KEY="offline-mock",
+               DSHBENCH_SKIP_JS_CACHE="1", PYTHONUTF8="1", DSHB_MIN_PAIRS="3")
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "WB_PROXY_API_KEY"):
+        env.pop(key, None)
+    return env
+
+
 def run(root, step, extra=(), timeout=3600):
     cmd = [PY, os.path.join(root, "bench", "bench.py"), step, *extra]
-    env = dict(os.environ); env["DSHBENCH_SKIP_JS_CACHE"] = "1"; env["PYTHONUTF8"] = "1"
-    env["DSHB_MIN_PAIRS"] = "3"  # 仅在演练子进程里放宽 interim 的配对题数门槛
+    env = mock_env(root)
     t0 = time.time()
     p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
     dt = time.time() - t0
@@ -237,9 +246,9 @@ def main():
         ap.error("--tasks 必须为正整数")
     tids = pick_tasks(PKG, a.tasks)
     results = []
-    with rehearsal_dirs(a.root, a.keep) as (root, side), mock_api() as api_port:
+    with rehearsal_dirs(a.root, a.keep) as (root, side), mock_api(with_server=True) as api:
         print(f"演练根目录 {root}（运行目录 {side}）\n题目 {len(tids)} 道：" + ", ".join(tids))
-        cfg0 = build(PKG, root, tids, side, three_arm=a.three_arm, api_port=api_port)
+        cfg0 = build(PKG, root, tids, side, three_arm=a.three_arm, api_port=api.server_port)
         p = run(root, "doctor")
         _doc = p.stdout or ""
         # 运行路径都在包外：doctor 不该有任何 ✘（唯一预期的提示是 GPQA 未下载，那是 !）
@@ -255,7 +264,7 @@ def main():
             import preset_fidelity as _pf
         finally:
             sys.path[:] = original_path
-        child_env = dict(os.environ, PYTHONUTF8="1")
+        child_env = mock_env(root)
         _mock_ver = subprocess.run(cfg0["dsh_command"] + ["--version"], capture_output=True,
                                    encoding="utf-8", env=child_env, check=True, timeout=60).stdout.strip()
         try:
@@ -319,7 +328,12 @@ def main():
         results.append(check("setup: 各臂的合成配置互不相同（覆盖层没被忽略）", uniq == len(dumps),
                              f"{uniq} 种 / {len(dumps)} 臂"))
 
-        p = run(root, "smoke")
+        plan = run(root, "smoke", ["--plan"])
+        capped = run(root, "smoke", ["--max-new", "0"])
+        results.append(check("预览和超限: 模拟上游收到 0 个请求（含探测）",
+                             plan.returncode == 0 and capped.returncode == 2 and "--max-new" in capped.stdout
+                             and api.post_count == 0 and not glob.glob(os.path.join(root, "runs_smoke", "*.jsonl"))))
+        p = run(root, "smoke", ["--max-new", str(len(arm_names) * len(cfg["smoke_tasks"]))])
         sm = [r for f in glob.glob(os.path.join(root, "runs_smoke", "results_*.jsonl")) for r in jl(f)]
         n_smoke = len(json.load(open(os.path.join(root, "config.json"), encoding="utf-8"))["smoke_tasks"])
         results.append(check("smoke: 返回码为 0（含工具面实测通过）", p.returncode == 0, f"rc={p.returncode}"))
@@ -358,7 +372,10 @@ def main():
             results.append(check("calibrate: 有 openpyxl 时表格题未因缺库报错",
                                  not any("grader_error" in (r.get("detail") or {}) for r in pre if r["task_id"] in ssb)))
 
-        p = run(root, "stage1")
+        before = api.post_count
+        plan = run(root, "stage1", ["--plan"])
+        results.append(check("stage1: 计划预览不请求上游", plan.returncode == 0 and api.post_count == before))
+        p = run(root, "stage1", ["--max-new", str(len(kept_ids) * 2 * len(arm_names))])
         res = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
         arms = sorted({r["arm"] for r in res})
         results.append(check("stage1: 臂×题×遍完整且不重复", p.returncode == 0 and
@@ -385,6 +402,11 @@ def main():
                              len(ua) > 0 and all(u.get("tag") for u in ua), str(len(ua)) + " 条"))
         results.append(check("stage1: 费用算出来不是 0", tot_cost > 0, "¥%.4f" % tot_cost))
 
+        before = api.post_count
+        resume = run(root, "stage1", ["--max-new", "0"])
+        subset = run(root, "stage1", ["--only", kept_ids[0], "--max-new", "0"])
+        results.append(check("stage1: 整段续跑和 --only 复核均无新增请求（含探测）",
+                             before > 0 and resume.returncode == subset.returncode == 0 and api.post_count == before))
         interim = run(root, "interim")
         it = open(os.path.join(root, "interim.md"), encoding="utf-8").read() if os.path.exists(os.path.join(root, "interim.md")) else ""
         results.append(check("interim: 出 99% 区间表，仅作诊断", interim.returncode == 0 and "Δ正确率" in it
@@ -431,19 +453,19 @@ def main():
         def requests():
             return sum(len(jl(f)) for f in glob.glob(os.path.join(root, "runs", "usage_*.jsonl")))
 
-        before = requests()
+        before = requests(), api.post_count
         regraded = run(root, "grade", ["--runs", "runs", "--regrade"])
         after = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
         results.append(check("重评: 不重跑模型，结果逐条一致", regraded.returncode == 0
                              and exact_grid(after, arm_names, kept_ids, 4)
-                             and grade_signatures(final) == grade_signatures(after) and requests() == before,
+                             and grade_signatures(final) == grade_signatures(after) and (requests(), api.post_count) == before,
                              f"{len(after)} 条"))
         # manual 模式——只作答不评分，之后单独 grade
         cfgp = os.path.join(root, "config.json"); cj = json.load(open(cfgp, encoding="utf-8"))
         cj["grading"] = "manual"; json.dump(cj, open(cfgp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         tid0 = min(kept_ids)
         forgot = run(root, "forget", [tid0])
-        p1 = run(root, "stage1")
+        p1 = run(root, "stage1", ["--only", tid0, "--max-new", str(len(arm_names) * 2)])
         r_mid = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f) if r["task_id"] == tid0]
         a_mid = [r for f in glob.glob(os.path.join(root, "runs", "attempts_*.jsonl")) for r in jl(f) if r["task_id"] == tid0]
         manual = run(root, "grade", ["--runs", "runs"])
