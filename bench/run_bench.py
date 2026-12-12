@@ -71,6 +71,33 @@ def read_tail(path, limit=2000):
         return ""
 
 
+def provider_failure(ev_path, err_path):
+    """仅用 CLI 终态错误和旧版 stderr 判断，不让题面、工具输出或回答触发重抽。"""
+    final = None
+    for e in events.iter_jsonl(ev_path):
+        if e.get("type") in ("final", "error"):
+            final = e
+    if final is not None:
+        reason = final.get("reason") if final.get("type") == "final" else final
+        if not isinstance(reason, dict) or (final.get("type") == "final" and reason.get("kind") != "error"):
+            return None
+        error = reason.get("error")
+        if isinstance(error, dict):
+            code = error.get("code")
+            status = error.get("status")
+            if code == "TRANSPORT" or code == "RATE_LIMITED" or str(status) == "429" or re.fullmatch(r"5\d\d", str(status)):
+                return f"{code or 'provider'} status={status or '-'}"
+            if status is not None:
+                return None  # 400 等非瞬时错误；不能凭错误说明中的数字/片段重试。
+            text = f"{code or ''}: {error.get('message') or ''}"
+        elif isinstance(error, str):
+            text = error
+        else:
+            return None
+        return text[:200] if PROV_RX.search(text) else None
+    return next((line.strip()[:200] for line in read_tail(err_path).splitlines() if PROV_RX.search(line)), None)
+
+
 def prov_code_of(text):
     m = re.search(r"\b(429|5\d\d)\b", text or "")
     return int(m.group(1)) if m else None
@@ -461,13 +488,13 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             break
                         if status != "exit1":
                             break
-                        ptext = read_tail(err_path, 2000) + read_tail(ev_path, 2000)
-                        if not PROV_RX.search(ptext):
+                        ptext = provider_failure(ev_path, err_path)
+                        if not ptext:
                             break
                         if retried >= max_retry:
                             status = "provider_error"
                             prov_code = prov_code_of(ptext)
-                            prov_msg = next((ln.strip() for ln in ptext.splitlines() if PROV_RX.search(ln)), "")[:200]
+                            prov_msg = ptext
                             break
                         retried += 1
                         wait_s = backoff[min(retried - 1, len(backoff) - 1)] * (0.8 + 0.4 * random.random())

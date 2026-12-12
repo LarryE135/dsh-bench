@@ -998,3 +998,26 @@ def test_recheck_pinned_stage_rejects_shared_tag_and_accepts_timeout_without_res
     assert bench.stage_summary(*args, split='all', tasks_dir=str(tasks))
     integrity.append_jsonl(str(results), dict(_rec('T1', 'ok', 'past', sha=sha), tag='cur', experiment={'id': 'other'}))
     assert not bench.stage_summary(*args, split='all', tasks_dir=str(tasks))
+
+
+@pytest.mark.parametrize('event, expected', [
+    ({'type': 'final', 'reason': {'kind': 'error', 'error': {
+        'code': 'TRANSPORT', 'message': 'DeepSeek Messages transport failed'}}}, 'provider_error'),
+    ({'type': 'final', 'reason': {'kind': 'error', 'error': {'code': 'INVALID_REQUEST', 'status': 400}}}, 'exit1'),
+    ({'type': 'tool_result', 'data': {'status': 503, 'output': 'too many requests'}}, 'exit1'),
+    ({'type': 'final', 'text': 'TRANSPORT: too many requests'}, 'exit1'),
+    ({'type': 'final', 'reason': {'kind': 'error', 'error': {'code': 'RATE_LIMITED', 'status': 429}}}, 'provider_error'),
+])
+def test_provider_errors_come_from_cli_not_answer_text(tmp_path, quiet_slot, monkeypatch, event, expected):
+    tasks = make_suite(tmp_path)
+
+    def fail(cmd, cwd, env, timeout, out_path, err_path, **kwargs):
+        Path(out_path).write_text(json.dumps(event) + '\n', encoding='utf-8')
+        Path(err_path).write_text('', encoding='utf-8')
+        return 'exit1'
+    monkeypatch.setattr(run_bench, 'run_proc', fail)
+    out = tmp_path / 'out'
+    run_bench.run_slot(slot_cfg(tmp_path, provider_retry=0), 'std', [0], 'all', str(tasks), str(out), 1)
+    rec = jl(next(out.glob('attempts_*.jsonl')))[-1]
+    assert rec['status'] == expected
+    assert rec['graded'] is (expected == 'exit1')
