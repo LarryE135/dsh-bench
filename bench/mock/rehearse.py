@@ -8,7 +8,13 @@
 
 用法：python bench/mock/rehearse.py [--keep] [--tasks 14] [--three-arm]
 """
-import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, glob, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+from contextlib import ExitStack, contextmanager
+
+if __package__:
+    from . import fake_api
+else:
+    import fake_api
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -19,7 +25,6 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(os.path.dirname(HERE))          # 包根目录
 PY = sys.executable
-API_PORT = 8799
 
 # 演练用的题目：覆盖各类判分器；ssb 那一道故意留着——本机缺 openpyxl 时它必然被判分器报错，
 # 正好用来验证 calibrate 的“坏题剔除 + 候补补位”路径。
@@ -53,7 +58,36 @@ def pick_tasks(pkg, limit):
     return out[:limit]
 
 
-def build(pkg, root, tids, side, three_arm=False):
+@contextmanager
+def mock_api():
+    """由操作系统选端口，监听成功才返回，退出（含异常）时关闭本次演练的服务。"""
+    with fake_api.serve(0) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _proxy_ports(arms, api_port):
+    # 同时占住所有候选端口，防止同一配置拿到重复值。交给子进程前必须释放；
+    # doctor 仍照常检查，运行槽仍可避让之后发生的占用。
+    with ExitStack() as stack:
+        for arm in arms:
+            while True:
+                sock = stack.enter_context(socket.socket())
+                if os.name == "nt":
+                    sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+                if port != api_port:
+                    arm["proxy_port"] = port
+                    break
+
+
+def build(pkg, root, tids, side, three_arm=False, api_port=8799):
     """root = 演练用的测试包副本；side = 包外的运行目录（模拟 dsh、DSH_HOME、工作目录、状态目录）。
 
     运行路径放在包外，与真实部署的要求一致（审计 R-17：放在包目录下面会被事后筛查当成碰到 runner 侧，
@@ -76,7 +110,8 @@ def build(pkg, root, tids, side, three_arm=False):
         f.write(root)  # 模拟 dsh 从这里找题目包（不进启动命令行）
     cfg = json.load(open(os.path.join(pkg, "config.example.json"), encoding="utf-8"))
     cfg["dsh_command"] = [PY, os.path.join(mk, "fake_dsh.py"), "--mode", "mixed"]
-    cfg["upstream"] = f"http://127.0.0.1:{API_PORT}"
+    cfg["upstream"] = f"http://127.0.0.1:{api_port}"
+    cfg["proxy_base_port"] = min(api_port, 65000)  # 增槽按 base + 50 + i 取端口，留出向上避让余量
     cfg["dsh_version_pin"] = ""
     cfg["dsh_home"] = os.path.join(side, "home")
     cfg["work_root"] = os.path.join(side, "w")
@@ -86,10 +121,11 @@ def build(pkg, root, tids, side, three_arm=False):
         patch = "overlays/mock-empty.patch.yml"
         with open(os.path.join(root, patch), "w", encoding="utf-8") as f:
             f.write("- id: local-response\n  config:\n    mockResponse: empty\n")
-        cfg["arms"]["empty"] = dict(cfg["arms"]["std"], proxy_port=8703,
+        cfg["arms"]["empty"] = dict(cfg["arms"]["std"],
                                     patches=cfg["arms"]["std"]["patches"] + [patch])
         for stage in cfg["stages"].values():
             stage["arms"].append("empty")
+    _proxy_ports(cfg["arms"].values(), api_port)
     cfg["stages"]["stage1"]["rep_to"] = 2
     cfg["stages"]["stage2"]["rep_from"] = 2
     cfg["stages"]["stage2"]["rep_to"] = 4
@@ -109,6 +145,7 @@ def build(pkg, root, tids, side, three_arm=False):
 def run(root, step, extra=(), timeout=3600):
     cmd = [PY, os.path.join(root, "bench", "bench.py"), step, *extra]
     env = dict(os.environ); env["DSHBENCH_SKIP_JS_CACHE"] = "1"; env["PYTHONUTF8"] = "1"
+    env["DSHB_MIN_PAIRS"] = "3"  # 仅在演练子进程里放宽 interim 的配对题数门槛
     t0 = time.time()
     p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
     dt = time.time() - t0
@@ -157,6 +194,31 @@ def prepare_root(arg_root):
     return root, True
 
 
+@contextmanager
+def rehearsal_dirs(arg_root, keep):
+    root, owned_root = prepare_root(arg_root)
+    with ExitStack() as cleanup:
+        if not keep and owned_root:
+            cleanup.callback(shutil.rmtree, root, ignore_errors=True)
+        side = tempfile.mkdtemp(prefix="rhenv_")
+        if not keep:
+            cleanup.callback(shutil.rmtree, side, ignore_errors=True)
+        else:
+            print(f"（--keep：演练目录保留在 {root}，运行目录 {side}）")
+        yield root, side
+        # 调用方提供的空目录只在正常完成后清理内容，异常时不递归删除调用方的文件。
+        if not keep and not owned_root:
+            for entry in os.listdir(root):
+                p = os.path.join(root, entry)
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+
+
 def exact_grid(rows, arms, tids, repeats):
     expected = {(a, tid, rep) for a in arms for tid in tids for rep in range(repeats)}
     actual = {(r["arm"], r["task_id"], r["rep"]) for r in rows}
@@ -173,18 +235,11 @@ def main():
     a = ap.parse_args()
     if a.tasks < 1:
         ap.error("--tasks 必须为正整数")
-    root, owned_root = prepare_root(a.root)
     tids = pick_tasks(PKG, a.tasks)
-    side = tempfile.mkdtemp(prefix="rhenv_")  # 包外运行目录，演练结束一并删除（--keep 时保留）
-    cfg0 = build(PKG, root, tids, side, three_arm=a.three_arm)
-    print(f"演练根目录 {root}（运行目录 {side}）\n题目 {len(tids)} 道：" + ", ".join(tids))
-
-    os.environ["DSHB_MIN_PAIRS"] = "3"  # 演练只有十道题，放宽 interim 的配对题数门槛
-    api = subprocess.Popen([PY, os.path.join(side, "mk", "fake_api.py"), "--port", str(API_PORT)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(0.6)
     results = []
-    try:
+    with rehearsal_dirs(a.root, a.keep) as (root, side), mock_api() as api_port:
+        print(f"演练根目录 {root}（运行目录 {side}）\n题目 {len(tids)} 道：" + ", ".join(tids))
+        cfg0 = build(PKG, root, tids, side, three_arm=a.three_arm, api_port=api_port)
         p = run(root, "doctor")
         _doc = p.stdout or ""
         # 运行路径都在包外：doctor 不该有任何 ✘（唯一预期的提示是 GPQA 未下载，那是 !）
@@ -194,8 +249,12 @@ def main():
         # 保真放行表按 DSH 版本选节、对不上就 fail-closed（审计 R-20）。模拟 dsh 报 0.2.1-rc.5：
         # 真实放行表里没有这个版本的节 → 必须拒绝判定；只有在演练自己的副本里注入 mock 专用节才放行。
         # 仓库里的 bench/fidelity_allow.yml 不为 mock 开口子。
-        sys.path.insert(0, os.path.join(root, "bench"))
-        import preset_fidelity as _pf
+        original_path = sys.path[:]
+        try:
+            sys.path.insert(0, os.path.join(root, "bench"))
+            import preset_fidelity as _pf
+        finally:
+            sys.path[:] = original_path
         child_env = dict(os.environ, PYTHONUTF8="1")
         _mock_ver = subprocess.run(cfg0["dsh_command"] + ["--version"], capture_output=True,
                                    encoding="utf-8", env=child_env, check=True, timeout=60).stdout.strip()
@@ -410,29 +469,8 @@ def main():
                              p.returncode == 0 and any(h["arm"] == "std" and h["blocked"] == 1 for h in neg["health"])
                              and any(o["arm"] == "std" and o["n"] == n_keep * 4 - 2 for o in neg["overview"])))
         results.append(check("status: 命令成功", run(root, "status").returncode == 0))
-    finally:
-        api.terminate()
-        api.wait(timeout=10)
     print("\n======= 演练结论 =======")
     print(f"通过 {sum(results)}/{len(results)} 项")
-    if a.keep:
-        print(f"（--keep：演练目录保留在 {root}，运行目录 {side}）")
-    else:
-        shutil.rmtree(side, ignore_errors=True)
-    if a.keep:
-        pass
-    elif owned_root:
-        shutil.rmtree(root, ignore_errors=True)
-    else:
-        for entry in os.listdir(root):
-            p = os.path.join(root, entry)
-            if os.path.isdir(p) and not os.path.islink(p):
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
     return 0 if all(results) else 1
 
 

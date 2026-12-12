@@ -218,6 +218,47 @@ def test_rehearse_runtime_paths_outside_package(tmp_path):
     assert (side / "mk" / "repo.txt").read_text(encoding="utf-8") == str(pkg_root)
 
 
+def test_rehearse_uses_independent_loopback_ports(tmp_path):
+    import rehearse
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with rehearse.mock_api() as first, rehearse.mock_api() as second:
+        assert first != second
+        pkg, side = tmp_path / "pkg", tmp_path / "env"
+        pkg.mkdir(); side.mkdir()
+        cfg = rehearse.build(str(ROOT), str(pkg), ["know-mmlupro-10359"], str(side),
+                             three_arm=True, api_port=second)
+        assert cfg["upstream"] == f"http://127.0.0.1:{second}"
+        ports = {arm["proxy_port"] for arm in cfg["arms"].values()}
+        assert len(ports) == 3 and not ports.intersection((first, second))
+        for port in (first, second):
+            with opener.open(f"http://127.0.0.1:{port}/", timeout=5) as response:
+                assert json.load(response) == {"ok": True, "mock": "api"}
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_rehearse_exception_releases_server_and_honors_keep(tmp_path, monkeypatch, keep):
+    import rehearse
+
+    root, side = tmp_path / "pkg", tmp_path / "env"
+    side.mkdir()
+    monkeypatch.setattr(sys, "argv", ["rehearse.py", "--root", str(root)] + (["--keep"] if keep else []))
+    monkeypatch.setattr(rehearse.tempfile, "mkdtemp", lambda prefix: str(side))
+    server = rehearse.fake_api.serve(0)
+    monkeypatch.setattr(rehearse.fake_api, "serve", lambda port: server)
+
+    def fail(*args, **kwargs):
+        assert server.fileno() != -1 and kwargs["api_port"] == server.server_port
+        raise RuntimeError("build interrupted")
+
+    monkeypatch.setattr(rehearse, "build", fail)
+    with pytest.raises(RuntimeError, match="build interrupted"):
+        rehearse.main()
+    assert server.fileno() == -1
+    assert root.exists() == side.exists() == keep
+
+
 def test_fidelity_policy_stays_fail_closed_for_mock_version():
     with pytest.raises(preset_fidelity.PolicyError):
         preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "mock-dsh 0.2.1-rc.5")
