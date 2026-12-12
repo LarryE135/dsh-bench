@@ -1,0 +1,188 @@
+{
+  "M4": {
+    "mutation": "CI 250th -> 251st",
+    "file": "scoring/bootstrap.py",
+    "mode": "fast",
+    "ran": 1,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v24_dual_impl.TestDualProperty.test_bootstrap_ci_ranks_nondegenerate"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "N04": {
+    "mutation": "bootstrap high rank 9750 -> 9751",
+    "file": "scoring/bootstrap.py",
+    "mode": "fast",
+    "ran": 1,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v24_dual_impl.TestDualProperty.test_bootstrap_ci_ranks_nondegenerate"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "X12": {
+    "mutation": "B whole-chunk support fallback reintroduced",
+    "file": "harness/context_tap.py",
+    "mode": "fast",
+    "ran": 8,
+    "skipped": 0,
+    "failed": 2,
+    "failure_ids": [
+      "tests.test_v26_fix3_core_b.TestSupportSpans.test_R03_dump_one_chunk_with_punctuation_changed",
+      "tests.test_v26_fix3_core_b.TestSupportSpans.test_paraphrase_packed_with_padding_is_not_whole_chunk"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "X16": {
+    "mutation": "harness unit id not assigned per fragment",
+    "file": "harness/context_tap.py",
+    "mode": "fast",
+    "ran": 8,
+    "skipped": 0,
+    "failed": 3,
+    "failure_ids": [
+      "tests.test_v26_fix3_core_b.TestSupportSpans.test_R03_dump_one_chunk_with_punctuation_changed",
+      "tests.test_v26_fix3_core_b.TestSupportSpans.test_restatements_count_once_even_in_other_chunks",
+      "tests.test_v26_fix3_core_b.TestSupportSpans.test_two_necessary_fragments_of_one_group_both_count"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "X23": {
+    "mutation": "window audit answerable-only again",
+    "file": "harness/dataset_audit.py",
+    "mode": "fast",
+    "ran": 2,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v26_fix3_core_sealed.TestAuditHandcrafted.test_window_checked_for_all_types"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "X28": {
+    "mutation": "dual: partial rit=0 counted 1",
+    "file": "scoring/dual_impl.py",
+    "mode": "fast",
+    "ran": 3,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v26_fix3_core_exact.TestAuditFieldsAndInfra.test_N12_partial_without_required_info_scores_zero"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "I01": {
+    "mutation": "budget_tokens dropped at harness-side B re-derivation",
+    "file": "harness/pipeline.py",
+    "mode": "fast",
+    "ran": 1,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v27_v023_integration.TestBudgetTokensWired.test_both_call_sites_pass_budget"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "I02": {
+    "mutation": "budget_tokens dropped at live retrieve site",
+    "file": "harness/pipeline.py",
+    "mode": "fast",
+    "ran": 1,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v27_v023_integration.TestBudgetTokensWired.test_both_call_sites_pass_budget"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "I06": {
+    "mutation": "paraphrase split by '_para' suffix again",
+    "file": "harness/diagnostics.py",
+    "mode": "fast",
+    "ran": 1,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v27_v023_integration.TestFormalGateAndBootstrap.test_paraphrase_by_flag_not_suffix"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "A01": {
+    "mutation": "skip the reader stream for split values",
+    "file": "harness/probe_evidence.py",
+    "mode": "fast",
+    "ran": 14,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v028_modules.Evidence.test_ignored_body_cannot_hide_a_split_in_reader_stream"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "A02": {
+    "mutation": "ignore expanded instability",
+    "file": "harness/lab_stability.py",
+    "mode": "fast",
+    "ran": 14,
+    "skipped": 0,
+    "failed": 2,
+    "failure_ids": [
+      "tests.test_v028_modules.Stability.test_new_evidence_field_in_same_round_is_blocked",
+      "tests.test_v028_modules.Stability.test_new_round_at_existing_unstable_point_is_blocked"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "A03": {
+    "mutation": "pool both wording variants for run spread",
+    "file": "judges/calibration.py",
+    "mode": "fast",
+    "ran": 14,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v028_modules.Judges.test_wording_effect_is_not_run_to_run_fluctuation"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "A04": {
+    "mutation": "credit unsupported partial response",
+    "file": "tools/recheck_public_results.py",
+    "mode": "fast",
+    "ran": 14,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v028_modules.Scoring.test_independent_verifier_matches_strict_judgments"
+    ],
+    "error_ids": [],
+    "killed": true
+  },
+  "A05": {
+    "mutation": "treat missing context as observed",
+    "file": "harness/diagnostics.py",
+    "mode": "fast",
+    "ran": 14,
+    "skipped": 0,
+    "failed": 1,
+    "failure_ids": [
+      "tests.test_v028_modules.Judges.test_incomplete_run_or_misaligned_log_cannot_drop_out"
+    ],
+    "error_ids": [],
+    "killed": true
+  }
+}
