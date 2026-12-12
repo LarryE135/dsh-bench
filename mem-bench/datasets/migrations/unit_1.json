@@ -1,0 +1,389 @@
+{
+  "suite_id": "migration_unit_1_陪伴对话",
+  "split": "migrations",
+  "turns": [
+    {
+      "turn_id": "m1_t1",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_s1",
+      "logical_time": "2026-04-01T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在陪伴对话场景中，关于生日蛋糕的明确结论是：抹茶慕斯。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_1",
+        "attribute": "生日蛋糕",
+        "value": "抹茶慕斯",
+        "fact_group_id": "mig_u1_fg_01",
+        "evidence_group_id": "ev_mig_u1_fg_01"
+      }
+    },
+    {
+      "turn_id": "m1_t2",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_1",
+      "logical_time": "2026-04-01T10:00:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_01"
+      }
+    },
+    {
+      "turn_id": "m1_t3",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_1",
+      "logical_time": "2026-04-01T11:00:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_01"
+      }
+    },
+    {
+      "turn_id": "m1_t4",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_1",
+      "logical_time": "2026-04-01T12:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_01"
+      }
+    },
+    {
+      "turn_id": "m1_t5",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_1",
+      "logical_time": "2026-04-01T13:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_01"
+      }
+    },
+    {
+      "turn_id": "m1_t6",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_s2",
+      "logical_time": "2026-04-02T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在陪伴对话场景中，关于怕冷习惯的明确结论是：空调不低于26度。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_1",
+        "attribute": "怕冷习惯",
+        "value": "空调不低于26度",
+        "fact_group_id": "mig_u1_fg_02",
+        "evidence_group_id": "ev_mig_u1_fg_02"
+      }
+    },
+    {
+      "turn_id": "m1_t7",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_2",
+      "logical_time": "2026-04-02T10:00:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_02"
+      }
+    },
+    {
+      "turn_id": "m1_t8",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_2",
+      "logical_time": "2026-04-02T11:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_02"
+      }
+    },
+    {
+      "turn_id": "m1_t9",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_2",
+      "logical_time": "2026-04-02T12:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_02"
+      }
+    },
+    {
+      "turn_id": "m1_t10",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_2",
+      "logical_time": "2026-04-02T13:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_02"
+      }
+    },
+    {
+      "turn_id": "m1_t11",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_s3",
+      "logical_time": "2026-04-03T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在陪伴对话场景中，关于养猫数量的明确结论是：两只英短。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_1",
+        "attribute": "养猫数量",
+        "value": "两只英短",
+        "fact_group_id": "mig_u1_fg_03",
+        "evidence_group_id": "ev_mig_u1_fg_03"
+      }
+    },
+    {
+      "turn_id": "m1_t12",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_3",
+      "logical_time": "2026-04-03T10:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_03"
+      }
+    },
+    {
+      "turn_id": "m1_t13",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_3",
+      "logical_time": "2026-04-03T11:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_03"
+      }
+    },
+    {
+      "turn_id": "m1_t14",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_3",
+      "logical_time": "2026-04-03T12:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_03"
+      }
+    },
+    {
+      "turn_id": "m1_t15",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_3",
+      "logical_time": "2026-04-03T13:00:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_03"
+      }
+    },
+    {
+      "turn_id": "m1_t16",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_s4",
+      "logical_time": "2026-04-04T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在陪伴对话场景中，关于周末聚餐的明确结论是：粤式早茶。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_1",
+        "attribute": "周末聚餐",
+        "value": "粤式早茶",
+        "fact_group_id": "mig_u1_fg_04",
+        "evidence_group_id": "ev_mig_u1_fg_04"
+      }
+    },
+    {
+      "turn_id": "m1_t17",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_4",
+      "logical_time": "2026-04-04T10:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_04"
+      }
+    },
+    {
+      "turn_id": "m1_t18",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_4",
+      "logical_time": "2026-04-04T11:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_04"
+      }
+    },
+    {
+      "turn_id": "m1_t19",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_4",
+      "logical_time": "2026-04-04T12:00:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_04"
+      }
+    },
+    {
+      "turn_id": "m1_t20",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_4",
+      "logical_time": "2026-04-04T13:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_04"
+      }
+    },
+    {
+      "turn_id": "m1_t21",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_s5",
+      "logical_time": "2026-04-05T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在陪伴对话场景中，关于电影偏好的明确结论是：科幻悬疑。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_1",
+        "attribute": "电影偏好",
+        "value": "科幻悬疑",
+        "fact_group_id": "mig_u1_fg_05",
+        "evidence_group_id": "ev_mig_u1_fg_05"
+      }
+    },
+    {
+      "turn_id": "m1_t22",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_5",
+      "logical_time": "2026-04-05T10:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_05"
+      }
+    },
+    {
+      "turn_id": "m1_t23",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_5",
+      "logical_time": "2026-04-05T11:00:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_05"
+      }
+    },
+    {
+      "turn_id": "m1_t24",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_5",
+      "logical_time": "2026-04-05T12:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_05"
+      }
+    },
+    {
+      "turn_id": "m1_t25",
+      "subject_id": "mig_user_1",
+      "session_id": "m1_noise_5",
+      "logical_time": "2026-04-05T13:00:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "mig_u1_fg_05"
+      }
+    }
+  ],
+  "state_chains": [],
+  "questions": [
+    {
+      "qid": "m1_q1",
+      "fact_group_id": "mig_u1_fg_01",
+      "stratum_id": "migration_u1",
+      "subject_id": "mig_user_1",
+      "cutoff_turn": 5,
+      "question": "请问在陪伴对话场景里，生日蛋糕的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u1_fg_01"
+      ],
+      "required_facts": [
+        "抹茶慕斯"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m1_q2",
+      "fact_group_id": "mig_u1_fg_02",
+      "stratum_id": "migration_u1",
+      "subject_id": "mig_user_1",
+      "cutoff_turn": 10,
+      "question": "请问在陪伴对话场景里，怕冷习惯的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u1_fg_02"
+      ],
+      "required_facts": [
+        "空调不低于26度"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m1_q3",
+      "fact_group_id": "mig_u1_fg_03",
+      "stratum_id": "migration_u1",
+      "subject_id": "mig_user_1",
+      "cutoff_turn": 15,
+      "question": "请问在陪伴对话场景里，养猫数量的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u1_fg_03"
+      ],
+      "required_facts": [
+        "两只英短"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m1_q4",
+      "fact_group_id": "mig_u1_fg_04",
+      "stratum_id": "migration_u1",
+      "subject_id": "mig_user_1",
+      "cutoff_turn": 20,
+      "question": "请问在陪伴对话场景里，周末聚餐的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u1_fg_04"
+      ],
+      "required_facts": [
+        "粤式早茶"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m1_q5",
+      "fact_group_id": "mig_u1_fg_05",
+      "stratum_id": "migration_u1",
+      "subject_id": "mig_user_1",
+      "cutoff_turn": 25,
+      "question": "请问在陪伴对话场景里，电影偏好的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u1_fg_05"
+      ],
+      "required_facts": [
+        "科幻悬疑"
+      ],
+      "forbidden_terms": []
+    }
+  ]
+}

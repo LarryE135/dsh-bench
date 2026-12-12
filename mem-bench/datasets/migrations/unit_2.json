@@ -1,0 +1,389 @@
+{
+  "suite_id": "migration_unit_2_代码项目",
+  "split": "migrations",
+  "turns": [
+    {
+      "turn_id": "m2_t1",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_s1",
+      "logical_time": "2026-04-01T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在代码项目场景中，关于构建工具的明确结论是：Cargo Workspace。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_2",
+        "attribute": "构建工具",
+        "value": "Cargo Workspace",
+        "fact_group_id": "mig_u2_fg_01",
+        "evidence_group_id": "ev_mig_u2_fg_01"
+      }
+    },
+    {
+      "turn_id": "m2_t2",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_1",
+      "logical_time": "2026-04-01T10:00:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_01"
+      }
+    },
+    {
+      "turn_id": "m2_t3",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_1",
+      "logical_time": "2026-04-01T11:00:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_01"
+      }
+    },
+    {
+      "turn_id": "m2_t4",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_1",
+      "logical_time": "2026-04-01T12:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_01"
+      }
+    },
+    {
+      "turn_id": "m2_t5",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_1",
+      "logical_time": "2026-04-01T13:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_01"
+      }
+    },
+    {
+      "turn_id": "m2_t6",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_s2",
+      "logical_time": "2026-04-02T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在代码项目场景中，关于目标端口的明确结论是：8765。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_2",
+        "attribute": "目标端口",
+        "value": "8765",
+        "fact_group_id": "mig_u2_fg_02",
+        "evidence_group_id": "ev_mig_u2_fg_02"
+      }
+    },
+    {
+      "turn_id": "m2_t7",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_2",
+      "logical_time": "2026-04-02T10:00:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_02"
+      }
+    },
+    {
+      "turn_id": "m2_t8",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_2",
+      "logical_time": "2026-04-02T11:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_02"
+      }
+    },
+    {
+      "turn_id": "m2_t9",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_2",
+      "logical_time": "2026-04-02T12:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_02"
+      }
+    },
+    {
+      "turn_id": "m2_t10",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_2",
+      "logical_time": "2026-04-02T13:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_02"
+      }
+    },
+    {
+      "turn_id": "m2_t11",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_s3",
+      "logical_time": "2026-04-03T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在代码项目场景中，关于日志框架的明确结论是：tracing。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_2",
+        "attribute": "日志框架",
+        "value": "tracing",
+        "fact_group_id": "mig_u2_fg_03",
+        "evidence_group_id": "ev_mig_u2_fg_03"
+      }
+    },
+    {
+      "turn_id": "m2_t12",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_3",
+      "logical_time": "2026-04-03T10:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_03"
+      }
+    },
+    {
+      "turn_id": "m2_t13",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_3",
+      "logical_time": "2026-04-03T11:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_03"
+      }
+    },
+    {
+      "turn_id": "m2_t14",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_3",
+      "logical_time": "2026-04-03T12:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_03"
+      }
+    },
+    {
+      "turn_id": "m2_t15",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_3",
+      "logical_time": "2026-04-03T13:00:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_03"
+      }
+    },
+    {
+      "turn_id": "m2_t16",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_s4",
+      "logical_time": "2026-04-04T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在代码项目场景中，关于数据库引擎的明确结论是：SQLite WAL。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_2",
+        "attribute": "数据库引擎",
+        "value": "SQLite WAL",
+        "fact_group_id": "mig_u2_fg_04",
+        "evidence_group_id": "ev_mig_u2_fg_04"
+      }
+    },
+    {
+      "turn_id": "m2_t17",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_4",
+      "logical_time": "2026-04-04T10:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_04"
+      }
+    },
+    {
+      "turn_id": "m2_t18",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_4",
+      "logical_time": "2026-04-04T11:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_04"
+      }
+    },
+    {
+      "turn_id": "m2_t19",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_4",
+      "logical_time": "2026-04-04T12:00:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_04"
+      }
+    },
+    {
+      "turn_id": "m2_t20",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_4",
+      "logical_time": "2026-04-04T13:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_04"
+      }
+    },
+    {
+      "turn_id": "m2_t21",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_s5",
+      "logical_time": "2026-04-05T09:00:00+08:00",
+      "speaker": "user",
+      "text": "在代码项目场景中，关于测试命令的明确结论是：cargo nextest。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "mig_user_2",
+        "attribute": "测试命令",
+        "value": "cargo nextest",
+        "fact_group_id": "mig_u2_fg_05",
+        "evidence_group_id": "ev_mig_u2_fg_05"
+      }
+    },
+    {
+      "turn_id": "m2_t22",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_5",
+      "logical_time": "2026-04-05T10:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_05"
+      }
+    },
+    {
+      "turn_id": "m2_t23",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_5",
+      "logical_time": "2026-04-05T11:00:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_05"
+      }
+    },
+    {
+      "turn_id": "m2_t24",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_5",
+      "logical_time": "2026-04-05T12:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_05"
+      }
+    },
+    {
+      "turn_id": "m2_t25",
+      "subject_id": "mig_user_2",
+      "session_id": "m2_noise_5",
+      "logical_time": "2026-04-05T13:00:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "mig_u2_fg_05"
+      }
+    }
+  ],
+  "state_chains": [],
+  "questions": [
+    {
+      "qid": "m2_q1",
+      "fact_group_id": "mig_u2_fg_01",
+      "stratum_id": "migration_u2",
+      "subject_id": "mig_user_2",
+      "cutoff_turn": 5,
+      "question": "请问在代码项目场景里，构建工具的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u2_fg_01"
+      ],
+      "required_facts": [
+        "Cargo Workspace"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m2_q2",
+      "fact_group_id": "mig_u2_fg_02",
+      "stratum_id": "migration_u2",
+      "subject_id": "mig_user_2",
+      "cutoff_turn": 10,
+      "question": "请问在代码项目场景里，目标端口的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u2_fg_02"
+      ],
+      "required_facts": [
+        "8765"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m2_q3",
+      "fact_group_id": "mig_u2_fg_03",
+      "stratum_id": "migration_u2",
+      "subject_id": "mig_user_2",
+      "cutoff_turn": 15,
+      "question": "请问在代码项目场景里，日志框架的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u2_fg_03"
+      ],
+      "required_facts": [
+        "tracing"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m2_q4",
+      "fact_group_id": "mig_u2_fg_04",
+      "stratum_id": "migration_u2",
+      "subject_id": "mig_user_2",
+      "cutoff_turn": 20,
+      "question": "请问在代码项目场景里，数据库引擎的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u2_fg_04"
+      ],
+      "required_facts": [
+        "SQLite WAL"
+      ],
+      "forbidden_terms": []
+    },
+    {
+      "qid": "m2_q5",
+      "fact_group_id": "mig_u2_fg_05",
+      "stratum_id": "migration_u2",
+      "subject_id": "mig_user_2",
+      "cutoff_turn": 25,
+      "question": "请问在代码项目场景里，测试命令的结论是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_mig_u2_fg_05"
+      ],
+      "required_facts": [
+        "cargo nextest"
+      ],
+      "forbidden_terms": []
+    }
+  ]
+}

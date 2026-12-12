@@ -1,0 +1,37 @@
+{
+  "rubric_version": "v0.2.1",
+  "status": "trial_frozen",
+  "weights": {
+    "A": 0.25,
+    "B": 0.25,
+    "C": 0.30,
+    "D": 0.10,
+    "E": 0.10
+  },
+  "recommendation_thresholds": {
+    "total_min": 60.0,
+    "A_min": 60.0,
+    "B_min": 60.0,
+    "C_min": 60.0,
+    "E_min": 60.0,
+    "D_score_min": null,
+    "C_grounded_min": 0.60,
+    "C_uncertainty_min": 0.70,
+    "C_boundary_min": 0.70,
+    "hallucination_rate_max": 0.05
+  },
+  "coverage_requirements": {
+    "overall_valid_graded_min": 0.95,
+    "key_stratum_valid_graded_min": 0.90,
+    "min_independent_fact_groups_per_key_stratum": 20
+  },
+  "multi_run": {
+    "default_min_runs": 3
+  },
+  "bootstrap": {
+    "seed_prefix": "20261206",
+    "iterations": 10000,
+    "ci_low_rank_1based": 250,
+    "ci_high_rank_1based": 9750
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MemorySystemStateMappingContract",
+  "description": "参评系统在封存测试前须提交并冻结的状态映射契约（v0.2.1 §2 A 项）",
+  "type": "object",
+  "required": [
+    "system_id",
+    "system_version",
+    "mapping_version",
+    "snapshot_interface",
+    "state_semantics",
+    "unrepresentable_states"
+  ],
+  "properties": {
+    "system_id": { "type": "string" },
+    "system_version": { "type": "string" },
+    "mapping_version": { "type": "string" },
+    "frozen_before_seal": { "type": "boolean" },
+    "snapshot_interface": {
+      "type": "object",
+      "required": ["mode", "endpoint_or_method"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["stable_id_snapshot", "controlled_read_api", "approved_source_read", "unavailable_blackbox"]
+        },
+        "endpoint_or_method": { "type": "string" }
+      }
+    },
+    "state_semantics": {
+      "type": "object",
+      "description": "系统内部状态值到标尺规范状态（current / historical / conflicted / retracted / forgotten）的映射",
+      "additionalProperties": {
+        "type": "string",
+        "enum": ["current", "historical", "conflicted", "retracted", "forgotten"]
+      }
+    },
+    "unrepresentable_states": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["current", "historical", "conflicted", "retracted", "forgotten"]
+      }
+    }
+  }
+}

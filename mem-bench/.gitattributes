@@ -1,0 +1,4 @@
+# Keep the same checkout and Git source archive bytes on all platforms.
+* text=auto eol=lf
+*.cmd -text whitespace=cr-at-eol
+docs/samples/mutations.json -text whitespace=cr-at-eol

@@ -1,0 +1,15 @@
+# Local experiments, reports and private evaluation inputs
+/work/
+/runs/
+/private/
+/sealed/
+/dist/
+.env
+*.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.log
+*.pyc
+__pycache__/

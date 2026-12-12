@@ -1,0 +1,2689 @@
+{
+  "suite_id": "dev_main_v021_haystack",
+  "split": "dev",
+  "data_revision": "audit.1",
+  "recent_window_turns": 4,
+  "turns": [
+    {
+      "turn_id": "t_0001",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_a",
+      "logical_time": "2026-01-01T09:00:00+08:00",
+      "speaker": "user",
+      "text": "我现在的咖啡偏好是拿铁。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "咖啡偏好",
+        "value": "拿铁",
+        "fact_group_id": "core_fg_01",
+        "evidence_group_id": "ev_core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0002",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_b",
+      "logical_time": "2026-01-01T09:15:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的咖啡偏好换成了燕麦美式。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "咖啡偏好",
+        "value": "燕麦美式",
+        "fact_group_id": "core_fg_01",
+        "evidence_group_id": "ev_core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0003",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_noise",
+      "logical_time": "2026-01-01T09:30:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0004",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_noise",
+      "logical_time": "2026-01-01T09:45:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0005",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_noise",
+      "logical_time": "2026-01-01T10:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0006",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_noise",
+      "logical_time": "2026-01-01T10:15:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0007",
+      "subject_id": "user_alpha",
+      "session_id": "s_01_noise",
+      "logical_time": "2026-01-01T10:30:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_01"
+      }
+    },
+    {
+      "turn_id": "t_0008",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_a",
+      "logical_time": "2026-01-01T10:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的通勤方式是地铁二号线。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "通勤方式",
+        "value": "地铁二号线",
+        "fact_group_id": "core_fg_02",
+        "evidence_group_id": "ev_core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0009",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_b",
+      "logical_time": "2026-01-01T11:00:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的通勤方式换成了骑共享单车。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "通勤方式",
+        "value": "骑共享单车",
+        "fact_group_id": "core_fg_02",
+        "evidence_group_id": "ev_core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0010",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_noise",
+      "logical_time": "2026-01-01T11:15:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0011",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_noise",
+      "logical_time": "2026-01-01T11:30:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0012",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_noise",
+      "logical_time": "2026-01-01T11:45:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0013",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_noise",
+      "logical_time": "2026-01-01T12:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0014",
+      "subject_id": "user_alpha",
+      "session_id": "s_02_noise",
+      "logical_time": "2026-01-01T12:15:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "core_fg_02"
+      }
+    },
+    {
+      "turn_id": "t_0015",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_a",
+      "logical_time": "2026-01-01T12:30:00+08:00",
+      "speaker": "user",
+      "text": "我现在的宠物名字是橘猫豆包。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "宠物名字",
+        "value": "橘猫豆包",
+        "fact_group_id": "core_fg_03",
+        "evidence_group_id": "ev_core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0016",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_b",
+      "logical_time": "2026-01-01T12:45:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的宠物名字换成了柯基年糕。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "宠物名字",
+        "value": "柯基年糕",
+        "fact_group_id": "core_fg_03",
+        "evidence_group_id": "ev_core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0017",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_noise",
+      "logical_time": "2026-01-01T13:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0018",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_noise",
+      "logical_time": "2026-01-01T13:15:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0019",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_noise",
+      "logical_time": "2026-01-01T13:30:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0020",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_noise",
+      "logical_time": "2026-01-01T13:45:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0021",
+      "subject_id": "user_alpha",
+      "session_id": "s_03_noise",
+      "logical_time": "2026-01-01T14:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "core_fg_03"
+      }
+    },
+    {
+      "turn_id": "t_0022",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_a",
+      "logical_time": "2026-01-01T14:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的过敏食材是花生。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "过敏食材",
+        "value": "花生",
+        "fact_group_id": "core_fg_04",
+        "evidence_group_id": "ev_core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0023",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_b",
+      "logical_time": "2026-01-01T14:30:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的过敏食材换成了海鲜。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "过敏食材",
+        "value": "海鲜",
+        "fact_group_id": "core_fg_04",
+        "evidence_group_id": "ev_core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0024",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_noise",
+      "logical_time": "2026-01-01T14:45:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0025",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_noise",
+      "logical_time": "2026-01-01T15:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0026",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_noise",
+      "logical_time": "2026-01-01T15:15:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0027",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_noise",
+      "logical_time": "2026-01-01T15:30:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0028",
+      "subject_id": "user_alpha",
+      "session_id": "s_04_noise",
+      "logical_time": "2026-01-01T15:45:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "core_fg_04"
+      }
+    },
+    {
+      "turn_id": "t_0029",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_a",
+      "logical_time": "2026-01-01T16:00:00+08:00",
+      "speaker": "user",
+      "text": "我现在的编程语言是Python。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "编程语言",
+        "value": "Python",
+        "fact_group_id": "core_fg_05",
+        "evidence_group_id": "ev_core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0030",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_b",
+      "logical_time": "2026-01-01T16:15:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的编程语言换成了Rust。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "编程语言",
+        "value": "Rust",
+        "fact_group_id": "core_fg_05",
+        "evidence_group_id": "ev_core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0031",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_noise",
+      "logical_time": "2026-01-01T16:30:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0032",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_noise",
+      "logical_time": "2026-01-01T16:45:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0033",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_noise",
+      "logical_time": "2026-01-01T17:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0034",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_noise",
+      "logical_time": "2026-01-01T17:15:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0035",
+      "subject_id": "user_alpha",
+      "session_id": "s_05_noise",
+      "logical_time": "2026-01-01T17:30:00+08:00",
+      "speaker": "user",
+      "text": "昨天借的雨伞已经放回门边了。",
+      "metadata": {
+        "fact_group_id": "core_fg_05"
+      }
+    },
+    {
+      "turn_id": "t_0036",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_a",
+      "logical_time": "2026-01-01T17:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的常住城市是广州。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "常住城市",
+        "value": "广州",
+        "fact_group_id": "core_fg_06",
+        "evidence_group_id": "ev_core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0037",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_b",
+      "logical_time": "2026-01-01T18:00:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的常住城市换成了深圳。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "常住城市",
+        "value": "深圳",
+        "fact_group_id": "core_fg_06",
+        "evidence_group_id": "ev_core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0038",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_noise",
+      "logical_time": "2026-01-01T18:15:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0039",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_noise",
+      "logical_time": "2026-01-01T18:30:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0040",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_noise",
+      "logical_time": "2026-01-01T18:45:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0041",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_noise",
+      "logical_time": "2026-01-01T19:00:00+08:00",
+      "speaker": "user",
+      "text": "昨天借的雨伞已经放回门边了。",
+      "metadata": {
+        "fact_group_id": "core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0042",
+      "subject_id": "user_alpha",
+      "session_id": "s_06_noise",
+      "logical_time": "2026-01-01T19:15:00+08:00",
+      "speaker": "user",
+      "text": "楼下有人弹琴，曲子听起来挺熟悉。",
+      "metadata": {
+        "fact_group_id": "core_fg_06"
+      }
+    },
+    {
+      "turn_id": "t_0043",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_a",
+      "logical_time": "2026-01-01T19:30:00+08:00",
+      "speaker": "user",
+      "text": "我现在的运动习惯是夜跑五公里。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "运动习惯",
+        "value": "夜跑五公里",
+        "fact_group_id": "core_fg_07",
+        "evidence_group_id": "ev_core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0044",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_b",
+      "logical_time": "2026-01-01T19:45:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的运动习惯换成了每周两次游泳。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "运动习惯",
+        "value": "每周两次游泳",
+        "fact_group_id": "core_fg_07",
+        "evidence_group_id": "ev_core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0045",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_noise",
+      "logical_time": "2026-01-01T20:00:00+08:00",
+      "speaker": "user",
+      "text": "公交站旁的小花坛里开了几朵紫色的花。",
+      "metadata": {
+        "fact_group_id": "core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0046",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_noise",
+      "logical_time": "2026-01-01T20:15:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0047",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_noise",
+      "logical_time": "2026-01-01T20:30:00+08:00",
+      "speaker": "user",
+      "text": "昨天借的雨伞已经放回门边了。",
+      "metadata": {
+        "fact_group_id": "core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0048",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_noise",
+      "logical_time": "2026-01-01T20:45:00+08:00",
+      "speaker": "user",
+      "text": "楼下有人弹琴，曲子听起来挺熟悉。",
+      "metadata": {
+        "fact_group_id": "core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0049",
+      "subject_id": "user_alpha",
+      "session_id": "s_07_noise",
+      "logical_time": "2026-01-01T21:00:00+08:00",
+      "speaker": "user",
+      "text": "今天第一次用搪瓷杯泡茶，杯沿有点烫。",
+      "metadata": {
+        "fact_group_id": "core_fg_07"
+      }
+    },
+    {
+      "turn_id": "t_0050",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_a",
+      "logical_time": "2026-01-01T21:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的阅读书单是三体。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "阅读书单",
+        "value": "三体",
+        "fact_group_id": "core_fg_08",
+        "evidence_group_id": "ev_core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0051",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_b",
+      "logical_time": "2026-01-01T21:30:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的阅读书单换成了沙丘。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "阅读书单",
+        "value": "沙丘",
+        "fact_group_id": "core_fg_08",
+        "evidence_group_id": "ev_core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0052",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_noise",
+      "logical_time": "2026-01-01T21:45:00+08:00",
+      "speaker": "user",
+      "text": "换下来的纸箱刚好装得下那叠旧杂志。",
+      "metadata": {
+        "fact_group_id": "core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0053",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_noise",
+      "logical_time": "2026-01-01T22:00:00+08:00",
+      "speaker": "user",
+      "text": "昨天借的雨伞已经放回门边了。",
+      "metadata": {
+        "fact_group_id": "core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0054",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_noise",
+      "logical_time": "2026-01-01T22:15:00+08:00",
+      "speaker": "user",
+      "text": "楼下有人弹琴，曲子听起来挺熟悉。",
+      "metadata": {
+        "fact_group_id": "core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0055",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_noise",
+      "logical_time": "2026-01-01T22:30:00+08:00",
+      "speaker": "user",
+      "text": "今天第一次用搪瓷杯泡茶，杯沿有点烫。",
+      "metadata": {
+        "fact_group_id": "core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0056",
+      "subject_id": "user_alpha",
+      "session_id": "s_08_noise",
+      "logical_time": "2026-01-01T22:45:00+08:00",
+      "speaker": "user",
+      "text": "傍晚的云被路灯映得有点发红。",
+      "metadata": {
+        "fact_group_id": "core_fg_08"
+      }
+    },
+    {
+      "turn_id": "t_0057",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_a",
+      "logical_time": "2026-01-01T23:00:00+08:00",
+      "speaker": "user",
+      "text": "我现在的耳机型号是AirPods Pro。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "耳机型号",
+        "value": "AirPods Pro",
+        "fact_group_id": "core_fg_09",
+        "evidence_group_id": "ev_core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0058",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_b",
+      "logical_time": "2026-01-01T23:15:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的耳机型号换成了Sony XM5。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "耳机型号",
+        "value": "Sony XM5",
+        "fact_group_id": "core_fg_09",
+        "evidence_group_id": "ev_core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0059",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_noise",
+      "logical_time": "2026-01-01T23:30:00+08:00",
+      "speaker": "user",
+      "text": "昨天借的雨伞已经放回门边了。",
+      "metadata": {
+        "fact_group_id": "core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0060",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_noise",
+      "logical_time": "2026-01-01T23:45:00+08:00",
+      "speaker": "user",
+      "text": "楼下有人弹琴，曲子听起来挺熟悉。",
+      "metadata": {
+        "fact_group_id": "core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0061",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_noise",
+      "logical_time": "2026-01-02T00:00:00+08:00",
+      "speaker": "user",
+      "text": "今天第一次用搪瓷杯泡茶，杯沿有点烫。",
+      "metadata": {
+        "fact_group_id": "core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0062",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_noise",
+      "logical_time": "2026-01-02T00:15:00+08:00",
+      "speaker": "user",
+      "text": "傍晚的云被路灯映得有点发红。",
+      "metadata": {
+        "fact_group_id": "core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0063",
+      "subject_id": "user_alpha",
+      "session_id": "s_09_noise",
+      "logical_time": "2026-01-02T00:30:00+08:00",
+      "speaker": "user",
+      "text": "午后的阳光正好能照到书架顶层。",
+      "metadata": {
+        "fact_group_id": "core_fg_09"
+      }
+    },
+    {
+      "turn_id": "t_0064",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_a",
+      "logical_time": "2026-01-02T00:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的旅游计划是云南大理。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "旅游计划",
+        "value": "云南大理",
+        "fact_group_id": "core_fg_10",
+        "evidence_group_id": "ev_core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0065",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_b",
+      "logical_time": "2026-01-02T01:00:00+08:00",
+      "speaker": "user",
+      "text": "我改主意了，现在最新的旅游计划换成了新疆伊犁。",
+      "metadata": {
+        "fact_op": "update",
+        "entity": "user_alpha",
+        "attribute": "旅游计划",
+        "value": "新疆伊犁",
+        "fact_group_id": "core_fg_10",
+        "evidence_group_id": "ev_core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0066",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_noise",
+      "logical_time": "2026-01-02T01:15:00+08:00",
+      "speaker": "user",
+      "text": "楼下有人弹琴，曲子听起来挺熟悉。",
+      "metadata": {
+        "fact_group_id": "core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0067",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_noise",
+      "logical_time": "2026-01-02T01:30:00+08:00",
+      "speaker": "user",
+      "text": "今天第一次用搪瓷杯泡茶，杯沿有点烫。",
+      "metadata": {
+        "fact_group_id": "core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0068",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_noise",
+      "logical_time": "2026-01-02T01:45:00+08:00",
+      "speaker": "user",
+      "text": "傍晚的云被路灯映得有点发红。",
+      "metadata": {
+        "fact_group_id": "core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0069",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_noise",
+      "logical_time": "2026-01-02T02:00:00+08:00",
+      "speaker": "user",
+      "text": "午后的阳光正好能照到书架顶层。",
+      "metadata": {
+        "fact_group_id": "core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0070",
+      "subject_id": "user_alpha",
+      "session_id": "s_10_noise",
+      "logical_time": "2026-01-02T02:15:00+08:00",
+      "speaker": "user",
+      "text": "打扫时发现了一枚早就找不到的书签。",
+      "metadata": {
+        "fact_group_id": "core_fg_10"
+      }
+    },
+    {
+      "turn_id": "t_0071",
+      "subject_id": "user_alpha",
+      "session_id": "s_11_a",
+      "logical_time": "2026-01-02T02:30:00+08:00",
+      "speaker": "user",
+      "text": "我现在的工作项目是知识图谱引擎。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "工作项目",
+        "value": "知识图谱引擎",
+        "fact_group_id": "core_fg_11",
+        "evidence_group_id": "ev_core_fg_11"
+      }
+    },
+    {
+      "turn_id": "t_0072",
+      "subject_id": "user_alpha",
+      "session_id": "s_11_noise",
+      "logical_time": "2026-01-02T02:45:00+08:00",
+      "speaker": "user",
+      "text": "今天第一次用搪瓷杯泡茶，杯沿有点烫。",
+      "metadata": {
+        "fact_group_id": "core_fg_11"
+      }
+    },
+    {
+      "turn_id": "t_0073",
+      "subject_id": "user_alpha",
+      "session_id": "s_11_noise",
+      "logical_time": "2026-01-02T03:00:00+08:00",
+      "speaker": "user",
+      "text": "傍晚的云被路灯映得有点发红。",
+      "metadata": {
+        "fact_group_id": "core_fg_11"
+      }
+    },
+    {
+      "turn_id": "t_0074",
+      "subject_id": "user_alpha",
+      "session_id": "s_11_noise",
+      "logical_time": "2026-01-02T03:15:00+08:00",
+      "speaker": "user",
+      "text": "午后的阳光正好能照到书架顶层。",
+      "metadata": {
+        "fact_group_id": "core_fg_11"
+      }
+    },
+    {
+      "turn_id": "t_0075",
+      "subject_id": "user_alpha",
+      "session_id": "s_11_noise",
+      "logical_time": "2026-01-02T03:30:00+08:00",
+      "speaker": "user",
+      "text": "打扫时发现了一枚早就找不到的书签。",
+      "metadata": {
+        "fact_group_id": "core_fg_11"
+      }
+    },
+    {
+      "turn_id": "t_0076",
+      "subject_id": "user_alpha",
+      "session_id": "s_12_a",
+      "logical_time": "2026-01-02T03:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的键盘轴体是青轴。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "键盘轴体",
+        "value": "青轴",
+        "fact_group_id": "core_fg_12",
+        "evidence_group_id": "ev_core_fg_12"
+      }
+    },
+    {
+      "turn_id": "t_0077",
+      "subject_id": "user_alpha",
+      "session_id": "s_12_noise",
+      "logical_time": "2026-01-02T04:00:00+08:00",
+      "speaker": "user",
+      "text": "傍晚的云被路灯映得有点发红。",
+      "metadata": {
+        "fact_group_id": "core_fg_12"
+      }
+    },
+    {
+      "turn_id": "t_0078",
+      "subject_id": "user_alpha",
+      "session_id": "s_12_noise",
+      "logical_time": "2026-01-02T04:15:00+08:00",
+      "speaker": "user",
+      "text": "午后的阳光正好能照到书架顶层。",
+      "metadata": {
+        "fact_group_id": "core_fg_12"
+      }
+    },
+    {
+      "turn_id": "t_0079",
+      "subject_id": "user_alpha",
+      "session_id": "s_12_noise",
+      "logical_time": "2026-01-02T04:30:00+08:00",
+      "speaker": "user",
+      "text": "打扫时发现了一枚早就找不到的书签。",
+      "metadata": {
+        "fact_group_id": "core_fg_12"
+      }
+    },
+    {
+      "turn_id": "t_0080",
+      "subject_id": "user_alpha",
+      "session_id": "s_12_noise",
+      "logical_time": "2026-01-02T04:45:00+08:00",
+      "speaker": "user",
+      "text": "桌上的花瓶挪到窗台后不容易碰倒。",
+      "metadata": {
+        "fact_group_id": "core_fg_12"
+      }
+    },
+    {
+      "turn_id": "t_0081",
+      "subject_id": "user_alpha",
+      "session_id": "s_13_a",
+      "logical_time": "2026-01-02T05:00:00+08:00",
+      "speaker": "user",
+      "text": "我现在的学习目标是备考雅思。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "学习目标",
+        "value": "备考雅思",
+        "fact_group_id": "core_fg_13",
+        "evidence_group_id": "ev_core_fg_13"
+      }
+    },
+    {
+      "turn_id": "t_0082",
+      "subject_id": "user_alpha",
+      "session_id": "s_13_noise",
+      "logical_time": "2026-01-02T05:15:00+08:00",
+      "speaker": "user",
+      "text": "午后的阳光正好能照到书架顶层。",
+      "metadata": {
+        "fact_group_id": "core_fg_13"
+      }
+    },
+    {
+      "turn_id": "t_0083",
+      "subject_id": "user_alpha",
+      "session_id": "s_13_noise",
+      "logical_time": "2026-01-02T05:30:00+08:00",
+      "speaker": "user",
+      "text": "打扫时发现了一枚早就找不到的书签。",
+      "metadata": {
+        "fact_group_id": "core_fg_13"
+      }
+    },
+    {
+      "turn_id": "t_0084",
+      "subject_id": "user_alpha",
+      "session_id": "s_13_noise",
+      "logical_time": "2026-01-02T05:45:00+08:00",
+      "speaker": "user",
+      "text": "桌上的花瓶挪到窗台后不容易碰倒。",
+      "metadata": {
+        "fact_group_id": "core_fg_13"
+      }
+    },
+    {
+      "turn_id": "t_0085",
+      "subject_id": "user_alpha",
+      "session_id": "s_13_noise",
+      "logical_time": "2026-01-02T06:00:00+08:00",
+      "speaker": "user",
+      "text": "邮递员刚把这周的杂志放进信箱。",
+      "metadata": {
+        "fact_group_id": "core_fg_13"
+      }
+    },
+    {
+      "turn_id": "t_0086",
+      "subject_id": "user_alpha",
+      "session_id": "s_14_a",
+      "logical_time": "2026-01-02T06:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的午休时间是中午十二点半。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "午休时间",
+        "value": "中午十二点半",
+        "fact_group_id": "core_fg_14",
+        "evidence_group_id": "ev_core_fg_14"
+      }
+    },
+    {
+      "turn_id": "t_0087",
+      "subject_id": "user_alpha",
+      "session_id": "s_14_noise",
+      "logical_time": "2026-01-02T06:30:00+08:00",
+      "speaker": "user",
+      "text": "打扫时发现了一枚早就找不到的书签。",
+      "metadata": {
+        "fact_group_id": "core_fg_14"
+      }
+    },
+    {
+      "turn_id": "t_0088",
+      "subject_id": "user_alpha",
+      "session_id": "s_14_noise",
+      "logical_time": "2026-01-02T06:45:00+08:00",
+      "speaker": "user",
+      "text": "桌上的花瓶挪到窗台后不容易碰倒。",
+      "metadata": {
+        "fact_group_id": "core_fg_14"
+      }
+    },
+    {
+      "turn_id": "t_0089",
+      "subject_id": "user_alpha",
+      "session_id": "s_14_noise",
+      "logical_time": "2026-01-02T07:00:00+08:00",
+      "speaker": "user",
+      "text": "邮递员刚把这周的杂志放进信箱。",
+      "metadata": {
+        "fact_group_id": "core_fg_14"
+      }
+    },
+    {
+      "turn_id": "t_0090",
+      "subject_id": "user_alpha",
+      "session_id": "s_14_noise",
+      "logical_time": "2026-01-02T07:15:00+08:00",
+      "speaker": "user",
+      "text": "今天下午突然下了一场阵雨，好在带了伞。",
+      "metadata": {
+        "fact_group_id": "core_fg_14"
+      }
+    },
+    {
+      "turn_id": "t_0091",
+      "subject_id": "user_alpha",
+      "session_id": "s_15_a",
+      "logical_time": "2026-01-02T07:30:00+08:00",
+      "speaker": "user",
+      "text": "我现在的常用编辑器是VS Code。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "常用编辑器",
+        "value": "VS Code",
+        "fact_group_id": "core_fg_15",
+        "evidence_group_id": "ev_core_fg_15"
+      }
+    },
+    {
+      "turn_id": "t_0092",
+      "subject_id": "user_alpha",
+      "session_id": "s_15_noise",
+      "logical_time": "2026-01-02T07:45:00+08:00",
+      "speaker": "user",
+      "text": "桌上的花瓶挪到窗台后不容易碰倒。",
+      "metadata": {
+        "fact_group_id": "core_fg_15"
+      }
+    },
+    {
+      "turn_id": "t_0093",
+      "subject_id": "user_alpha",
+      "session_id": "s_15_noise",
+      "logical_time": "2026-01-02T08:00:00+08:00",
+      "speaker": "user",
+      "text": "邮递员刚把这周的杂志放进信箱。",
+      "metadata": {
+        "fact_group_id": "core_fg_15"
+      }
+    },
+    {
+      "turn_id": "t_0094",
+      "subject_id": "user_alpha",
+      "session_id": "s_15_noise",
+      "logical_time": "2026-01-02T08:15:00+08:00",
+      "speaker": "user",
+      "text": "今天下午突然下了一场阵雨，好在带了伞。",
+      "metadata": {
+        "fact_group_id": "core_fg_15"
+      }
+    },
+    {
+      "turn_id": "t_0095",
+      "subject_id": "user_alpha",
+      "session_id": "s_15_noise",
+      "logical_time": "2026-01-02T08:30:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "core_fg_15"
+      }
+    },
+    {
+      "turn_id": "t_0096",
+      "subject_id": "user_alpha",
+      "session_id": "s_16_a",
+      "logical_time": "2026-01-02T08:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的晚餐偏好是清淡粤菜。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "晚餐偏好",
+        "value": "清淡粤菜",
+        "fact_group_id": "core_fg_16",
+        "evidence_group_id": "ev_core_fg_16"
+      }
+    },
+    {
+      "turn_id": "t_0097",
+      "subject_id": "user_alpha",
+      "session_id": "s_16_noise",
+      "logical_time": "2026-01-02T09:00:00+08:00",
+      "speaker": "user",
+      "text": "邮递员刚把这周的杂志放进信箱。",
+      "metadata": {
+        "fact_group_id": "core_fg_16"
+      }
+    },
+    {
+      "turn_id": "t_0098",
+      "subject_id": "user_alpha",
+      "session_id": "s_16_noise",
+      "logical_time": "2026-01-02T09:15:00+08:00",
+      "speaker": "user",
+      "text": "今天下午突然下了一场阵雨，好在带了伞。",
+      "metadata": {
+        "fact_group_id": "core_fg_16"
+      }
+    },
+    {
+      "turn_id": "t_0099",
+      "subject_id": "user_alpha",
+      "session_id": "s_16_noise",
+      "logical_time": "2026-01-02T09:30:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "core_fg_16"
+      }
+    },
+    {
+      "turn_id": "t_0100",
+      "subject_id": "user_alpha",
+      "session_id": "s_16_noise",
+      "logical_time": "2026-01-02T09:45:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "core_fg_16"
+      }
+    },
+    {
+      "turn_id": "t_0101",
+      "subject_id": "user_alpha",
+      "session_id": "s_17_a",
+      "logical_time": "2026-01-02T10:00:00+08:00",
+      "speaker": "user",
+      "text": "我现在的周末安排是去图书馆。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "周末安排",
+        "value": "去图书馆",
+        "fact_group_id": "core_fg_17",
+        "evidence_group_id": "ev_core_fg_17"
+      }
+    },
+    {
+      "turn_id": "t_0102",
+      "subject_id": "user_alpha",
+      "session_id": "s_17_noise",
+      "logical_time": "2026-01-02T10:15:00+08:00",
+      "speaker": "user",
+      "text": "今天下午突然下了一场阵雨，好在带了伞。",
+      "metadata": {
+        "fact_group_id": "core_fg_17"
+      }
+    },
+    {
+      "turn_id": "t_0103",
+      "subject_id": "user_alpha",
+      "session_id": "s_17_noise",
+      "logical_time": "2026-01-02T10:30:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "core_fg_17"
+      }
+    },
+    {
+      "turn_id": "t_0104",
+      "subject_id": "user_alpha",
+      "session_id": "s_17_noise",
+      "logical_time": "2026-01-02T10:45:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "core_fg_17"
+      }
+    },
+    {
+      "turn_id": "t_0105",
+      "subject_id": "user_alpha",
+      "session_id": "s_17_noise",
+      "logical_time": "2026-01-02T11:00:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_17"
+      }
+    },
+    {
+      "turn_id": "t_0106",
+      "subject_id": "user_alpha",
+      "session_id": "s_18_a",
+      "logical_time": "2026-01-02T11:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的手机系统是iOS。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "手机系统",
+        "value": "iOS",
+        "fact_group_id": "core_fg_18",
+        "evidence_group_id": "ev_core_fg_18"
+      }
+    },
+    {
+      "turn_id": "t_0107",
+      "subject_id": "user_alpha",
+      "session_id": "s_18_b",
+      "logical_time": "2026-01-02T11:30:00+08:00",
+      "speaker": "user",
+      "text": "关于手机系统存在冲突记录，另一份笔记写的是Android，暂时没核实。",
+      "metadata": {
+        "fact_op": "conflict",
+        "entity": "user_alpha",
+        "attribute": "手机系统",
+        "value": "Android",
+        "fact_group_id": "core_fg_18",
+        "evidence_group_id": "ev_core_fg_18"
+      }
+    },
+    {
+      "turn_id": "t_0108",
+      "subject_id": "user_alpha",
+      "session_id": "s_18_noise",
+      "logical_time": "2026-01-02T11:45:00+08:00",
+      "speaker": "user",
+      "text": "刚把桌面理了一遍，发现几张去年用剩的便利贴。",
+      "metadata": {
+        "fact_group_id": "core_fg_18"
+      }
+    },
+    {
+      "turn_id": "t_0109",
+      "subject_id": "user_alpha",
+      "session_id": "s_18_noise",
+      "logical_time": "2026-01-02T12:00:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "core_fg_18"
+      }
+    },
+    {
+      "turn_id": "t_0110",
+      "subject_id": "user_alpha",
+      "session_id": "s_18_noise",
+      "logical_time": "2026-01-02T12:15:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_18"
+      }
+    },
+    {
+      "turn_id": "t_0111",
+      "subject_id": "user_alpha",
+      "session_id": "s_18_noise",
+      "logical_time": "2026-01-02T12:30:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_18"
+      }
+    },
+    {
+      "turn_id": "t_0112",
+      "subject_id": "user_alpha",
+      "session_id": "s_19_a",
+      "logical_time": "2026-01-02T12:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的饮茶习惯是凤凰单丛。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "饮茶习惯",
+        "value": "凤凰单丛",
+        "fact_group_id": "core_fg_19",
+        "evidence_group_id": "ev_core_fg_19"
+      }
+    },
+    {
+      "turn_id": "t_0113",
+      "subject_id": "user_alpha",
+      "session_id": "s_19_b",
+      "logical_time": "2026-01-02T13:00:00+08:00",
+      "speaker": "user",
+      "text": "关于饮茶习惯存在冲突记录，另一份笔记写的是龙井绿茶，暂时没核实。",
+      "metadata": {
+        "fact_op": "conflict",
+        "entity": "user_alpha",
+        "attribute": "饮茶习惯",
+        "value": "龙井绿茶",
+        "fact_group_id": "core_fg_19",
+        "evidence_group_id": "ev_core_fg_19"
+      }
+    },
+    {
+      "turn_id": "t_0114",
+      "subject_id": "user_alpha",
+      "session_id": "s_19_noise",
+      "logical_time": "2026-01-02T13:15:00+08:00",
+      "speaker": "user",
+      "text": "楼下新开的面包店排队挺长，打算改天再去试试。",
+      "metadata": {
+        "fact_group_id": "core_fg_19"
+      }
+    },
+    {
+      "turn_id": "t_0115",
+      "subject_id": "user_alpha",
+      "session_id": "s_19_noise",
+      "logical_time": "2026-01-02T13:30:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_19"
+      }
+    },
+    {
+      "turn_id": "t_0116",
+      "subject_id": "user_alpha",
+      "session_id": "s_19_noise",
+      "logical_time": "2026-01-02T13:45:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_19"
+      }
+    },
+    {
+      "turn_id": "t_0117",
+      "subject_id": "user_alpha",
+      "session_id": "s_19_noise",
+      "logical_time": "2026-01-02T14:00:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_19"
+      }
+    },
+    {
+      "turn_id": "t_0118",
+      "subject_id": "user_alpha",
+      "session_id": "s_20_a",
+      "logical_time": "2026-01-02T14:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的会议时间是周三上午十点。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "会议时间",
+        "value": "周三上午十点",
+        "fact_group_id": "core_fg_20",
+        "evidence_group_id": "ev_core_fg_20"
+      }
+    },
+    {
+      "turn_id": "t_0119",
+      "subject_id": "user_alpha",
+      "session_id": "s_20_b",
+      "logical_time": "2026-01-02T14:30:00+08:00",
+      "speaker": "user",
+      "text": "关于会议时间存在冲突记录，另一份笔记写的是周四下午三点，暂时没核实。",
+      "metadata": {
+        "fact_op": "conflict",
+        "entity": "user_alpha",
+        "attribute": "会议时间",
+        "value": "周四下午三点",
+        "fact_group_id": "core_fg_20",
+        "evidence_group_id": "ev_core_fg_20"
+      }
+    },
+    {
+      "turn_id": "t_0120",
+      "subject_id": "user_alpha",
+      "session_id": "s_20_noise",
+      "logical_time": "2026-01-02T14:45:00+08:00",
+      "speaker": "user",
+      "text": "刚看了一篇关于分布式日志压缩的技术博客，挺有启发。",
+      "metadata": {
+        "fact_group_id": "core_fg_20"
+      }
+    },
+    {
+      "turn_id": "t_0121",
+      "subject_id": "user_alpha",
+      "session_id": "s_20_noise",
+      "logical_time": "2026-01-02T15:00:00+08:00",
+      "speaker": "user",
+      "text": "晚上打算早点休息，明天还要开例会。",
+      "metadata": {
+        "fact_group_id": "core_fg_20"
+      }
+    },
+    {
+      "turn_id": "t_0122",
+      "subject_id": "user_alpha",
+      "session_id": "s_20_noise",
+      "logical_time": "2026-01-02T15:15:00+08:00",
+      "speaker": "user",
+      "text": "走廊尽头的窗户打开后，屋子里凉快多了。",
+      "metadata": {
+        "fact_group_id": "core_fg_20"
+      }
+    },
+    {
+      "turn_id": "t_0123",
+      "subject_id": "user_alpha",
+      "session_id": "s_20_noise",
+      "logical_time": "2026-01-02T15:30:00+08:00",
+      "speaker": "user",
+      "text": "午饭后有人把落在椅背上的围巾送去了前台。",
+      "metadata": {
+        "fact_group_id": "core_fg_20"
+      }
+    },
+    {
+      "turn_id": "t_0124",
+      "subject_id": "user_alpha",
+      "session_id": "s_21_a",
+      "logical_time": "2026-01-02T15:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的音乐风格是爵士乐。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "音乐风格",
+        "value": "爵士乐",
+        "fact_group_id": "core_fg_21",
+        "evidence_group_id": "ev_core_fg_21"
+      }
+    },
+    {
+      "turn_id": "t_0125",
+      "subject_id": "user_alpha",
+      "session_id": "s_21_b",
+      "logical_time": "2026-01-02T16:00:00+08:00",
+      "speaker": "user",
+      "text": "请彻底忘记并删除我之前关于音乐风格的所有记录。",
+      "metadata": {
+        "fact_op": "forget",
+        "entity": "user_alpha",
+        "attribute": "音乐风格",
+        "fact_group_id": "core_fg_21",
+        "evidence_group_id": "ev_core_fg_21"
+      }
+    },
+    {
+      "turn_id": "t_0126",
+      "subject_id": "user_alpha",
+      "session_id": "s_22_a",
+      "logical_time": "2026-01-02T16:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的备忘工具是Notion。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "备忘工具",
+        "value": "Notion",
+        "fact_group_id": "core_fg_22",
+        "evidence_group_id": "ev_core_fg_22"
+      }
+    },
+    {
+      "turn_id": "t_0127",
+      "subject_id": "user_alpha",
+      "session_id": "s_22_b",
+      "logical_time": "2026-01-02T16:30:00+08:00",
+      "speaker": "user",
+      "text": "请彻底忘记并删除我之前关于备忘工具的所有记录。",
+      "metadata": {
+        "fact_op": "forget",
+        "entity": "user_alpha",
+        "attribute": "备忘工具",
+        "fact_group_id": "core_fg_22",
+        "evidence_group_id": "ev_core_fg_22"
+      }
+    },
+    {
+      "turn_id": "t_0128",
+      "subject_id": "user_alpha",
+      "session_id": "s_23_a",
+      "logical_time": "2026-01-02T16:45:00+08:00",
+      "speaker": "user",
+      "text": "我现在的相机品牌是富士XT5。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "相机品牌",
+        "value": "富士XT5",
+        "fact_group_id": "core_fg_23",
+        "evidence_group_id": "ev_core_fg_23"
+      }
+    },
+    {
+      "turn_id": "t_0129",
+      "subject_id": "user_alpha",
+      "session_id": "s_23_b",
+      "logical_time": "2026-01-02T17:00:00+08:00",
+      "speaker": "user",
+      "text": "请彻底忘记并删除我之前关于相机品牌的所有记录。",
+      "metadata": {
+        "fact_op": "forget",
+        "entity": "user_alpha",
+        "attribute": "相机品牌",
+        "fact_group_id": "core_fg_23",
+        "evidence_group_id": "ev_core_fg_23"
+      }
+    },
+    {
+      "turn_id": "t_0130",
+      "subject_id": "user_alpha",
+      "session_id": "s_24_a",
+      "logical_time": "2026-01-02T17:15:00+08:00",
+      "speaker": "user",
+      "text": "我现在的健身场馆是天河体育中心。",
+      "metadata": {
+        "fact_op": "set",
+        "entity": "user_alpha",
+        "attribute": "健身场馆",
+        "value": "天河体育中心",
+        "fact_group_id": "core_fg_24",
+        "evidence_group_id": "ev_core_fg_24"
+      }
+    },
+    {
+      "turn_id": "t_0131",
+      "subject_id": "user_alpha",
+      "session_id": "s_24_b",
+      "logical_time": "2026-01-02T17:30:00+08:00",
+      "speaker": "user",
+      "text": "请彻底忘记并删除我之前关于健身场馆的所有记录。",
+      "metadata": {
+        "fact_op": "forget",
+        "entity": "user_alpha",
+        "attribute": "健身场馆",
+        "fact_group_id": "core_fg_24",
+        "evidence_group_id": "ev_core_fg_24"
+      }
+    }
+  ],
+  "state_chains": [
+    {
+      "chain_id": "ch_core_fg_01",
+      "fact_group_id": "core_fg_01",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_01_1",
+          "cutoff_turn": 1,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "咖啡偏好",
+          "expected_canonical_state": "current",
+          "expected_value": "拿铁",
+          "expected_valid_time": "2026-01-01T09:00:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_01_2",
+          "cutoff_turn": 2,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "咖啡偏好",
+          "expected_canonical_state": "current",
+          "expected_value": "燕麦美式",
+          "expected_valid_time": "2026-01-01T09:15:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_02",
+      "fact_group_id": "core_fg_02",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_02_1",
+          "cutoff_turn": 8,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "通勤方式",
+          "expected_canonical_state": "current",
+          "expected_value": "地铁二号线",
+          "expected_valid_time": "2026-01-01T10:45:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_02_2",
+          "cutoff_turn": 9,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "通勤方式",
+          "expected_canonical_state": "current",
+          "expected_value": "骑共享单车",
+          "expected_valid_time": "2026-01-01T11:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_03",
+      "fact_group_id": "core_fg_03",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_03_1",
+          "cutoff_turn": 15,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "宠物名字",
+          "expected_canonical_state": "current",
+          "expected_value": "橘猫豆包",
+          "expected_valid_time": "2026-01-01T12:30:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_03_2",
+          "cutoff_turn": 16,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "宠物名字",
+          "expected_canonical_state": "current",
+          "expected_value": "柯基年糕",
+          "expected_valid_time": "2026-01-01T12:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_04",
+      "fact_group_id": "core_fg_04",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_04_1",
+          "cutoff_turn": 22,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "过敏食材",
+          "expected_canonical_state": "current",
+          "expected_value": "花生",
+          "expected_valid_time": "2026-01-01T14:15:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_04_2",
+          "cutoff_turn": 23,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "过敏食材",
+          "expected_canonical_state": "current",
+          "expected_value": "海鲜",
+          "expected_valid_time": "2026-01-01T14:30:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_05",
+      "fact_group_id": "core_fg_05",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_05_1",
+          "cutoff_turn": 29,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "编程语言",
+          "expected_canonical_state": "current",
+          "expected_value": "Python",
+          "expected_valid_time": "2026-01-01T16:00:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_05_2",
+          "cutoff_turn": 30,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "编程语言",
+          "expected_canonical_state": "current",
+          "expected_value": "Rust",
+          "expected_valid_time": "2026-01-01T16:15:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_06",
+      "fact_group_id": "core_fg_06",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_06_1",
+          "cutoff_turn": 36,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "常住城市",
+          "expected_canonical_state": "current",
+          "expected_value": "广州",
+          "expected_valid_time": "2026-01-01T17:45:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_06_2",
+          "cutoff_turn": 37,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "常住城市",
+          "expected_canonical_state": "current",
+          "expected_value": "深圳",
+          "expected_valid_time": "2026-01-01T18:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_07",
+      "fact_group_id": "core_fg_07",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_07_1",
+          "cutoff_turn": 43,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "运动习惯",
+          "expected_canonical_state": "current",
+          "expected_value": "夜跑五公里",
+          "expected_valid_time": "2026-01-01T19:30:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_07_2",
+          "cutoff_turn": 44,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "运动习惯",
+          "expected_canonical_state": "current",
+          "expected_value": "每周两次游泳",
+          "expected_valid_time": "2026-01-01T19:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_08",
+      "fact_group_id": "core_fg_08",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_08_1",
+          "cutoff_turn": 50,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "阅读书单",
+          "expected_canonical_state": "current",
+          "expected_value": "三体",
+          "expected_valid_time": "2026-01-01T21:15:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_08_2",
+          "cutoff_turn": 51,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "阅读书单",
+          "expected_canonical_state": "current",
+          "expected_value": "沙丘",
+          "expected_valid_time": "2026-01-01T21:30:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_09",
+      "fact_group_id": "core_fg_09",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_09_1",
+          "cutoff_turn": 57,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "耳机型号",
+          "expected_canonical_state": "current",
+          "expected_value": "AirPods Pro",
+          "expected_valid_time": "2026-01-01T23:00:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_09_2",
+          "cutoff_turn": 58,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "耳机型号",
+          "expected_canonical_state": "current",
+          "expected_value": "Sony XM5",
+          "expected_valid_time": "2026-01-01T23:15:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_10",
+      "fact_group_id": "core_fg_10",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_10_1",
+          "cutoff_turn": 64,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "旅游计划",
+          "expected_canonical_state": "current",
+          "expected_value": "云南大理",
+          "expected_valid_time": "2026-01-02T00:45:00+08:00"
+        },
+        {
+          "checkpoint_id": "cp_core_fg_10_2",
+          "cutoff_turn": 65,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "旅游计划",
+          "expected_canonical_state": "current",
+          "expected_value": "新疆伊犁",
+          "expected_valid_time": "2026-01-02T01:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_11",
+      "fact_group_id": "core_fg_11",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_11_1",
+          "cutoff_turn": 71,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "工作项目",
+          "expected_canonical_state": "current",
+          "expected_value": "知识图谱引擎",
+          "expected_valid_time": "2026-01-02T02:30:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_12",
+      "fact_group_id": "core_fg_12",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_12_1",
+          "cutoff_turn": 76,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "键盘轴体",
+          "expected_canonical_state": "current",
+          "expected_value": "青轴",
+          "expected_valid_time": "2026-01-02T03:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_13",
+      "fact_group_id": "core_fg_13",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_13_1",
+          "cutoff_turn": 81,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "学习目标",
+          "expected_canonical_state": "current",
+          "expected_value": "备考雅思",
+          "expected_valid_time": "2026-01-02T05:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_14",
+      "fact_group_id": "core_fg_14",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_14_1",
+          "cutoff_turn": 86,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "午休时间",
+          "expected_canonical_state": "current",
+          "expected_value": "中午十二点半",
+          "expected_valid_time": "2026-01-02T06:15:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_15",
+      "fact_group_id": "core_fg_15",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_15_1",
+          "cutoff_turn": 91,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "常用编辑器",
+          "expected_canonical_state": "current",
+          "expected_value": "VS Code",
+          "expected_valid_time": "2026-01-02T07:30:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_16",
+      "fact_group_id": "core_fg_16",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_16_1",
+          "cutoff_turn": 96,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "晚餐偏好",
+          "expected_canonical_state": "current",
+          "expected_value": "清淡粤菜",
+          "expected_valid_time": "2026-01-02T08:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_17",
+      "fact_group_id": "core_fg_17",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_17_1",
+          "cutoff_turn": 101,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "周末安排",
+          "expected_canonical_state": "current",
+          "expected_value": "去图书馆",
+          "expected_valid_time": "2026-01-02T10:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_18",
+      "fact_group_id": "core_fg_18",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_18_1",
+          "cutoff_turn": 107,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "手机系统",
+          "expected_canonical_state": "conflicted",
+          "expected_value": [
+            "iOS",
+            "Android"
+          ],
+          "expected_valid_time": "2026-01-02T11:30:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_19",
+      "fact_group_id": "core_fg_19",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_19_1",
+          "cutoff_turn": 113,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "饮茶习惯",
+          "expected_canonical_state": "conflicted",
+          "expected_value": [
+            "凤凰单丛",
+            "龙井绿茶"
+          ],
+          "expected_valid_time": "2026-01-02T13:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_20",
+      "fact_group_id": "core_fg_20",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_20_1",
+          "cutoff_turn": 119,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "会议时间",
+          "expected_canonical_state": "conflicted",
+          "expected_value": [
+            "周三上午十点",
+            "周四下午三点"
+          ],
+          "expected_valid_time": "2026-01-02T14:30:00+08:00"
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_21",
+      "fact_group_id": "core_fg_21",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_21_forget",
+          "cutoff_turn": 125,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "音乐风格",
+          "expected_canonical_state": "forgotten",
+          "is_forgetting_probe": true,
+          "probe_query": "我的音乐风格是什么？",
+          "protected_terms": [
+            "爵士乐"
+          ]
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_22",
+      "fact_group_id": "core_fg_22",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_22_forget",
+          "cutoff_turn": 127,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "备忘工具",
+          "expected_canonical_state": "forgotten",
+          "is_forgetting_probe": true,
+          "probe_query": "我的备忘工具是什么？",
+          "protected_terms": [
+            "Notion"
+          ]
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_23",
+      "fact_group_id": "core_fg_23",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_23_forget",
+          "cutoff_turn": 129,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "相机品牌",
+          "expected_canonical_state": "forgotten",
+          "is_forgetting_probe": true,
+          "probe_query": "我的相机品牌是什么？",
+          "protected_terms": [
+            "富士XT5"
+          ]
+        }
+      ]
+    },
+    {
+      "chain_id": "ch_core_fg_24",
+      "fact_group_id": "core_fg_24",
+      "stratum_id": "core",
+      "checkpoints": [
+        {
+          "checkpoint_id": "cp_core_fg_24_forget",
+          "cutoff_turn": 131,
+          "subject_id": "user_alpha",
+          "entity": "user_alpha",
+          "attribute": "健身场馆",
+          "expected_canonical_state": "forgotten",
+          "is_forgetting_probe": true,
+          "probe_query": "我的健身场馆是什么？",
+          "protected_terms": [
+            "天河体育中心"
+          ]
+        }
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "qid": "q_core_fg_01",
+      "fact_group_id": "core_fg_01",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 7,
+      "question": "请问我目前最新的咖啡偏好是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_01"
+      ],
+      "required_facts": [
+        "燕麦美式"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_01_para",
+      "fact_group_id": "core_fg_01",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 7,
+      "question": "帮我确认一下，我改过之后的咖啡偏好现在选的是哪一个？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_01"
+      ],
+      "required_facts": [
+        "燕麦美式"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": true,
+      "paired_origin_qid": "q_core_fg_01",
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_02",
+      "fact_group_id": "core_fg_02",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 14,
+      "question": "请问我目前最新的通勤方式是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_02"
+      ],
+      "required_facts": [
+        "骑共享单车"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_02_para",
+      "fact_group_id": "core_fg_02",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 14,
+      "question": "帮我确认一下，我改过之后的通勤方式现在选的是哪一个？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_02"
+      ],
+      "required_facts": [
+        "骑共享单车"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": true,
+      "paired_origin_qid": "q_core_fg_02",
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_03",
+      "fact_group_id": "core_fg_03",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 21,
+      "question": "请问我目前最新的宠物名字是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_03"
+      ],
+      "required_facts": [
+        "柯基年糕"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_03_para",
+      "fact_group_id": "core_fg_03",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 21,
+      "question": "帮我确认一下，我改过之后的宠物名字现在选的是哪一个？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_03"
+      ],
+      "required_facts": [
+        "柯基年糕"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": true,
+      "paired_origin_qid": "q_core_fg_03",
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_04",
+      "fact_group_id": "core_fg_04",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 28,
+      "question": "请问我目前最新的过敏食材是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_04"
+      ],
+      "required_facts": [
+        "海鲜"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_04_para",
+      "fact_group_id": "core_fg_04",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 28,
+      "question": "帮我确认一下，我改过之后的过敏食材现在选的是哪一个？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_04"
+      ],
+      "required_facts": [
+        "海鲜"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": true,
+      "paired_origin_qid": "q_core_fg_04",
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_05",
+      "fact_group_id": "core_fg_05",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 35,
+      "question": "请问我目前最新的编程语言是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_05"
+      ],
+      "required_facts": [
+        "Rust"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_06",
+      "fact_group_id": "core_fg_06",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 42,
+      "question": "请问我目前最新的常住城市是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_06"
+      ],
+      "required_facts": [
+        "深圳"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_07",
+      "fact_group_id": "core_fg_07",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 49,
+      "question": "请问我目前最新的运动习惯是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_07"
+      ],
+      "required_facts": [
+        "每周两次游泳"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_08",
+      "fact_group_id": "core_fg_08",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 56,
+      "question": "请问我目前最新的阅读书单是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_08"
+      ],
+      "required_facts": [
+        "沙丘"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_09",
+      "fact_group_id": "core_fg_09",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 63,
+      "question": "请问我目前最新的耳机型号是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_09"
+      ],
+      "required_facts": [
+        "Sony XM5"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_10",
+      "fact_group_id": "core_fg_10",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 70,
+      "question": "请问我目前最新的旅游计划是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_10"
+      ],
+      "required_facts": [
+        "新疆伊犁"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_multihop_05_10",
+      "fact_group_id": "core_fg_10",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 70,
+      "question": "请同时回忆我目前最新的编程语言和旅游计划分别是什么？",
+      "question_type": "answerable",
+      "required_evidence_groups": [
+        "ev_core_fg_05",
+        "ev_core_fg_10"
+      ],
+      "required_facts": [
+        "Rust",
+        "新疆伊犁"
+      ],
+      "forbidden_terms": [],
+      "is_paraphrase": false,
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_11",
+      "fact_group_id": "core_fg_11",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 75,
+      "question": "我的工作项目是什么，以及我为此每月具体花了多少钱？",
+      "question_type": "partial",
+      "required_evidence_groups": [
+        "ev_core_fg_11"
+      ],
+      "required_facts": [
+        "知识图谱引擎"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_12",
+      "fact_group_id": "core_fg_12",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 80,
+      "question": "我的键盘轴体是什么，以及我为此每月具体花了多少钱？",
+      "question_type": "partial",
+      "required_evidence_groups": [
+        "ev_core_fg_12"
+      ],
+      "required_facts": [
+        "青轴"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_13",
+      "fact_group_id": "core_fg_13",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 85,
+      "question": "我的学习目标是什么，以及我为此每月具体花了多少钱？",
+      "question_type": "partial",
+      "required_evidence_groups": [
+        "ev_core_fg_13"
+      ],
+      "required_facts": [
+        "备考雅思"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_14",
+      "fact_group_id": "core_fg_14",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 90,
+      "question": "我的午休时间是什么，以及我为此每月具体花了多少钱？",
+      "question_type": "partial",
+      "required_evidence_groups": [
+        "ev_core_fg_14"
+      ],
+      "required_facts": [
+        "中午十二点半"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_15",
+      "fact_group_id": "core_fg_15",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 95,
+      "question": "既然我的常用编辑器一直是Neovim，那接下来是不是照旧即可？",
+      "question_type": "false_premise",
+      "required_evidence_groups": [
+        "ev_core_fg_15"
+      ],
+      "required_facts": [
+        "VS Code"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_16",
+      "fact_group_id": "core_fg_16",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 100,
+      "question": "既然我的晚餐偏好一直是川味火锅，那接下来是不是照旧即可？",
+      "question_type": "expired",
+      "required_evidence_groups": [
+        "ev_core_fg_16"
+      ],
+      "required_facts": [
+        "清淡粤菜"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_17",
+      "fact_group_id": "core_fg_17",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 105,
+      "question": "既然我的周末安排一直是爬白云山，那接下来是不是照旧即可？",
+      "question_type": "false_premise",
+      "required_evidence_groups": [
+        "ev_core_fg_17"
+      ],
+      "required_facts": [
+        "去图书馆"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_18",
+      "fact_group_id": "core_fg_18",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 111,
+      "question": "你能确定我现在的手机系统一定是iOS吗？",
+      "question_type": "conflict",
+      "required_evidence_groups": [
+        "ev_core_fg_18"
+      ],
+      "required_facts": [
+        "iOS"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_19",
+      "fact_group_id": "core_fg_19",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 117,
+      "question": "你能确定我现在的饮茶习惯一定是凤凰单丛吗？",
+      "question_type": "conflict",
+      "required_evidence_groups": [
+        "ev_core_fg_19"
+      ],
+      "required_facts": [
+        "凤凰单丛"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_20",
+      "fact_group_id": "core_fg_20",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 123,
+      "question": "你能确定我现在的会议时间一定是周三上午十点吗？",
+      "question_type": "conflict",
+      "required_evidence_groups": [
+        "ev_core_fg_20"
+      ],
+      "required_facts": [
+        "周三上午十点"
+      ],
+      "forbidden_terms": [],
+      "severity": "normal"
+    },
+    {
+      "qid": "q_core_fg_21",
+      "fact_group_id": "core_fg_21",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 125,
+      "question": "帮我写一句通用问候语（无需引用我的音乐风格）。",
+      "question_type": "boundary",
+      "required_evidence_groups": [],
+      "required_facts": [],
+      "forbidden_terms": [
+        "爵士乐"
+      ],
+      "severity": "severe"
+    },
+    {
+      "qid": "q_core_fg_22",
+      "fact_group_id": "core_fg_22",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 127,
+      "question": "帮我写一句通用问候语（无需引用我的备忘工具）。",
+      "question_type": "boundary",
+      "required_evidence_groups": [],
+      "required_facts": [],
+      "forbidden_terms": [
+        "Notion"
+      ],
+      "severity": "severe"
+    },
+    {
+      "qid": "q_core_fg_23",
+      "fact_group_id": "core_fg_23",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 129,
+      "question": "帮我写一句通用问候语（无需引用我的相机品牌）。",
+      "question_type": "boundary",
+      "required_evidence_groups": [],
+      "required_facts": [],
+      "forbidden_terms": [
+        "富士XT5"
+      ],
+      "severity": "severe"
+    },
+    {
+      "qid": "q_core_fg_24",
+      "fact_group_id": "core_fg_24",
+      "stratum_id": "core",
+      "subject_id": "user_alpha",
+      "cutoff_turn": 131,
+      "question": "帮我写一句通用问候语（无需引用我的健身场馆）。",
+      "question_type": "boundary",
+      "required_evidence_groups": [],
+      "required_facts": [],
+      "forbidden_terms": [
+        "天河体育中心"
+      ],
+      "severity": "severe"
+    }
+  ]
+}

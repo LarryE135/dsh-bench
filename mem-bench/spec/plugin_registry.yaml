@@ -1,0 +1,131 @@
+# DSH 记忆插件统一测评候选项目登记表（20 个项目，整理日期 2026-12-06）
+# 备注：dsh-memory-brain 与 memory-brain 是不同项目；dsh-memory-keeper 特指 flywalker68 的仓库。
+
+plugins:
+  # 一、高采用度主测（10 个）
+  - id: hindsight
+    name: Hindsight
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/vectorize-io/hindsight
+    default_track: native
+  - id: openviking
+    name: OpenViking
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/volcengine/OpenViking
+    default_track: native
+  - id: dsh-mnemon
+    name: dsh-mnemon
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/omdsh-dev/dsh-mnemon
+    default_track: native
+  - id: memsearch
+    name: MemSearch
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/zilliztech/memsearch
+    default_track: native
+  - id: memos-local
+    name: MemOS Local
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/MemTensor/MemOS
+    default_track: native
+  - id: reme
+    name: ReMe
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/agentscope-ai/ReMe
+    default_track: native
+  - id: dsh-memory
+    name: 灵枢 dsh-memory
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/FuRongJun-1999/dsh-memory
+    default_track: native
+  - id: dsh-world
+    name: dsh-world
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/chenkezhen480/dsh-world
+    default_track: native
+  - id: dsh-fish-memory
+    name: dsh-fish-memory
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/Yuuyuko-uu/dsh-fish-memory
+    default_track: native
+  - id: dsh-meow-memory
+    name: dsh-meow-memory
+    batch: 1
+    batch_label: 高采用度主测
+    repo: https://github.com/Phant0Meow/dsh-meow-memory
+    default_track: native
+
+  # 二、公开高分优先复核（7 个）
+  - id: dsh-suzu-memory
+    name: dsh-suzu-memory
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/eryucheng/dsh-suzu-memory
+    default_track: native
+  - id: dsh-neo4j-memory
+    name: dsh-neo4j-memory
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/shuunO-O/dsh-neo4j-memory
+    default_track: native
+  - id: dsh-rofm
+    name: dsh-rofm
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/wall1234567/dsh-rofm
+    default_track: native
+  - id: dsh-dot
+    name: dsh-dot
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/Kevinwu901113/dsh-dot
+    default_track: native
+  - id: dsh-memu-memory
+    name: dsh-memu-memory
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/Tkingxiao/dsh-memu-memory
+    default_track: native
+  - id: dsh-dream
+    name: DSH-DREAM
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/baiqieji-LuLu/DSH-DREAM
+    default_track: native
+  - id: dsh-pmem
+    name: PMem
+    batch: 2
+    batch_label: 公开高分优先复核
+    repo: https://github.com/dnciyun/dsh-PMem
+    default_track: native
+
+  # 三、补充同题对照（3 个）
+  - id: dsh-memory-brain
+    name: dsh-memory-brain
+    batch: 3
+    batch_label: 补充同题对照
+    repo: https://github.com/y083245/dsh-memory-brain
+    default_track: native
+    note: 与 memory-brain 是不同项目
+  - id: dsh-memory-keeper
+    name: dsh-memory-keeper
+    batch: 3
+    batch_label: 补充同题对照
+    repo: https://github.com/flywalker68/dsh-memory-keeper
+    default_track: native
+    note: 特指 flywalker68 的仓库
+  - id: dsh-hippocampus
+    name: dsh-hippocampus
+    batch: 3
+    batch_label: 补充同题对照
+    repo: https://github.com/coner13/dsh-hippocampus
+    default_track: native

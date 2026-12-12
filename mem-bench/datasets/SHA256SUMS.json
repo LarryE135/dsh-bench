@@ -1,0 +1,12 @@
+{
+  "format": "mem-bench-sha256/1",
+  "files": {
+    "audit/cross_subject_audit.json": "1addedd837cb1c2decabf96d3386117652e61655383cf0d3f4903f3955c827fc",
+    "calibration/judge_calib_50.json": "c3ef3f36e7cbdfc37f7df97f9bf657d8b0afd7c9aadfcb0916a7f16dc0671d47",
+    "dev/main_suite.json": "9faeb73b82aeaf3399342b371960371bf6597e6ccac101f86e9e51b6e958db28",
+    "migrations/unit_1.json": "b9098c4fa2e719d2b45309bffe877b635a224e1082e88cc6b27f22b3fcf5efaf",
+    "migrations/unit_2.json": "7d857d73de22e65078659eb22519ba669523fa47d741f26fa59952558e5b644f",
+    "migrations/unit_3.json": "dfe1219ed78af6e6c24de4b8e68556f0c6392a295f83e9749b36ad858759717f",
+    "migrations/unit_4.json": "2f432506aa3b80cc7dcf7af6c888fad12655da36abf233f5eef6ff555883bddd"
+  }
+}

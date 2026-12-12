@@ -1,0 +1,33 @@
+{
+  "price_table_version": "v0.2.1-cny-20261206",
+  "currency": "CNY",
+  "fx_source": "PBOC midpoint reference",
+  "fx_timestamp": "2026-12-06T00:00:00+08:00",
+  "usd_to_cny": 7.20,
+  "models": {
+    "frozen-answer-model-v1": {
+      "input_per_1m_tokens": 10.0,
+      "cached_input_per_1m_tokens": 2.5,
+      "output_per_1m_tokens": 30.0
+    },
+    "frozen-embed-model-v1": {
+      "input_per_1m_tokens": 0.7,
+      "cached_input_per_1m_tokens": 0.7,
+      "output_per_1m_tokens": 0.0
+    },
+    "frozen-rerank-model-v1": {
+      "per_1k_requests": 1.0
+    }
+  },
+  "local_resources": {
+    "cpu_core_hour_cny": 0.12,
+    "ram_gb_hour_cny": 0.03,
+    "gpu_hour_cny": 4.50,
+    "storage_gb_month_cny": 0.15
+  },
+  "amortization_rules": {
+    "shared_infra_allocation": "proportional_to_planned_questions",
+    "fixed_init_cost": "counted_once_per_run_never_replicated_in_bootstrap",
+    "discounts_and_free_tier": "excluded_from_D_score_disclosed_separately"
+  }
+}
