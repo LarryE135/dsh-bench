@@ -69,6 +69,8 @@
     "long-needle-single-S-0"
   ],
   "pre_repeats": 2,
+  "final_stage": "stage1",
+  "_final_stage说明": "开跑前固定停止点：stage1 跑 5 遍；若预定跑 8 遍，首次正式作答前改为 stage2 并完成两阶段。",
   "stages": {
     "stage1": {
       "arms": ["std", "ptc"],

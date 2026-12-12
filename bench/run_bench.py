@@ -99,7 +99,7 @@ def load_cfg(path):
             cfg = json.load(f, object_pairs_hook=unique)
     except (OSError, ValueError) as ex:
         raise SystemExit(f"不能读取配置 {path}：{ex}") from ex
-    if not isinstance(cfg, dict) or any(k in cfg for k in ("_experiment", "_docker_image", "_pending")):
+    if not isinstance(cfg, dict) or any(k in cfg for k in ("_experiment", "_docker_image", "_pending", "_plan")):
         raise SystemExit("配置必须是 JSON 对象，不得填写 runner 的内部运行字段")
     cfg["_dir"] = os.path.dirname(os.path.abspath(path))
     return cfg
@@ -538,7 +538,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                        "attempt_windows": attempt_windows, "resampled": resampled.get((tid, rep), 0),
                        "max_parallel": max(1, int(cfg.get("max_parallel", 4))) if GATE is not None else 1,
                        "slots_per_arm": cfg.get("_slots_per_arm", 1), "slot_shards": cfg.get("_active_shards", 1),
-                       "unverified": unverified}
+                       "unverified": unverified, "plan": cfg.get("_plan")}
                 if not deferred:
                     rec = outcomes.normalize(rec)
                 if suspect:
@@ -578,7 +578,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                        "status": "crash", "wall_s": 0.0, "graded": False, "pass": False, "frac": 0.0,
                        "detail": {"error": repr(ex)[:300], "traceback": traceback.format_exc()[-1500:]},
                        "tag": rid, "ts": time.time(), "isolation": mode, "host": isolation.host_platform(cfg), "events": {}, "leak_suspect": False,
-                       "retried": retried, "provider_status": None, "provider_msg": ""}
+                       "retried": retried, "provider_status": None, "provider_msg": "",
+                       "unverified": unverified, "plan": cfg.get("_plan"), "resampled": resampled.get((tid, rep), 0)}
                 try:
                     integrity.append_jsonl(res_path, rec)
                 except OSError:

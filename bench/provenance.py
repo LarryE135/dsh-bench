@@ -20,6 +20,36 @@ def file_digest(path):
         return h.hexdigest()
 
 
+def plan_stamp(cfg, tids):
+    """记录作答前的完整设计，不把 --only 补题子集、文件路径或凭据写入计划。"""
+    ids = sorted(set(tids))
+    stop = cfg.get("final_stage")
+    arms = cfg.get("arms") or {}
+    schedule = {}
+    for name in ("stage1", "stage2"):
+        stage = (cfg.get("stages") or {}).get(name)
+        if stage:
+            for arm in stage.get("arms", arms):
+                if arm in arms and arms[arm].get("enabled", True):
+                    schedule.setdefault(arm, []).append([name, stage.get("rep_from"), stage.get("rep_to")])
+        if name == stop:
+            break
+    return {
+        "schema": 1, "n_items": len(ids), "items_digest": digest(ids), "final_stage": stop,
+        "base": cfg.get("base_arm") or "std", "schedule": schedule, "margin": float(cfg.get("margin", 5)),
+        "model": cfg.get("model") or isolation.provider_spec(cfg)["default_model"],
+        "model_version_expected": cfg.get("model_version_expected") or None,
+    }
+
+
+def matches_baseline(stamp, plan, arm):
+    """冻结后可更换候选臂，但不能改变基准、题单、界限或该对照的遍次。"""
+    if not isinstance(stamp, dict) or not isinstance(stamp.get("schedule"), dict):
+        return False
+    return (dict(stamp, schedule=None) == dict(plan, schedule=None)
+            and stamp["schedule"].get(plan["base"]) == plan["schedule"].get(arm))
+
+
 def experiment(cfg, dsh_version, launcher_id):
     spec = isolation.provider_spec(cfg)
     upstream = cfg.get("upstream") or spec["default_upstream"]

@@ -73,7 +73,8 @@ def seed(t, status='ok'):
     cfg = run_bench.prepare_experiment(t.cfg)
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(t.tasks / 'T')))
     r = {'arm': 'std', 'task_id': 'T', 'task_sha': sha, 'rep': 0, 'rid': 'A', 'ts': 1, 'status': status,
-         'host': isolation.host_platform(t.cfg), 'experiment': cfg['_experiment'], 'graded': status != 'provider_error'}
+         'host': isolation.host_platform(t.cfg), 'experiment': cfg['_experiment'], 'graded': status != 'provider_error',
+         'plan': provenance.plan_stamp(cfg, ['T'])}
     integrity.append_jsonl(str(t.out / 'attempts_x.jsonl'), r)
     return r
 
@@ -97,6 +98,8 @@ def test_no_probe_when_locked(trial):
 @pytest.mark.parametrize('status', ['ok', 'timeout', 'exit1', 'work_missing'])
 def test_resume_needs_no_probe_or_worker(trial, status):
     seed(trial, status)
+    if status == 'ok':
+        integrity.append_jsonl(str(trial.out / 'usage_x.jsonl'), {'tag': 'A', 'status': 200, 'resp_model': 'm'})
     trial.args.unverified = True
     rc = dispatch(trial)
     assert not trial.calls
@@ -256,3 +259,64 @@ def test_no_gate_still_limits_slots_but_has_no_probe_thread(tmp_path):
         assert g.sem.acquire(blocking=False)
     finally:
         g.close()
+
+
+@pytest.mark.parametrize('change', ['old', 'margin', 'stop', 'repeats', 'no_stop'])
+def test_changed_plan_refuses_paid_resume(trial, change):
+    seed(trial)
+    trial.args.unverified = True
+    if change == 'margin':
+        trial.cfg['margin'] = 8
+    elif change == 'old':
+        path = trial.out / 'attempts_x.jsonl'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        del data['plan']
+        path.write_text(json.dumps(data), encoding='utf-8')
+    elif change == 'no_stop':
+        del trial.cfg['final_stage']
+    elif change == 'repeats':
+        trial.cfg['stages']['stage1']['rep_to'] = 2
+    else:
+        trial.cfg['final_stage'] = 'stage2'
+        trial.cfg['stages']['stage2'] = {'rep_from': 1, 'rep_to': 2}
+    assert dispatch(trial, 'stage2' if change == 'stop' else 'stage1') != 0
+    assert not trial.calls
+
+
+def test_subset_does_not_redefine_plan(trial, monkeypatch):
+    other = trial.tasks / 'U'
+    (other / 'workspace').mkdir(parents=True)
+    task = json.loads((trial.tasks / 'T' / 'task.json').read_text())
+    (other / 'task.json').write_text(json.dumps(dict(task, task_id='U')))
+    captured = []
+    monkeypatch.setattr(bench, 'run_slots', lambda cfg, *a, **kw: captured.append((cfg['_plan'], kw['only'])) or True)
+    trial.args.plan = True
+    trial.args.only = ['T']
+    assert dispatch(trial) == 0
+    assert captured == [(provenance.plan_stamp(trial.cfg, ['T', 'U']), {'T'})]
+
+
+def test_changed_task_is_not_a_new_paid_slot(trial):
+    seed(trial)
+    trial.args.unverified = True
+    (trial.tasks / 'T' / 'workspace' / 'change.txt').write_text('changed', encoding='utf-8')
+    assert dispatch(trial) != 0 and not trial.calls
+
+
+def test_mixed_platform_blocks_new_stage_before_gate(trial):
+    trial.cfg['final_stage'] = 'stage2'
+    trial.cfg['stages']['stage2'] = {'rep_from': 1, 'rep_to': 2}
+    row = dict(seed(trial), host='elsewhere')
+    (trial.out / 'attempts_x.jsonl').write_text(json.dumps(row), encoding='utf-8')
+    trial.args.unverified = True
+    assert dispatch(trial, 'stage2') != 0 and not trial.calls
+
+
+@pytest.mark.parametrize('traffic', [[], [{'tag': 'A', 'status': 200}]])
+def test_missing_model_proof_does_not_trigger_paid_repair(trial, traffic):
+    seed(trial)
+    for row in traffic:
+        integrity.append_jsonl(str(trial.out / 'usage_x.jsonl'), row)
+    trial.args.unverified = True
+    trial.args.max_new = 0
+    assert dispatch(trial) != 0 and not trial.calls

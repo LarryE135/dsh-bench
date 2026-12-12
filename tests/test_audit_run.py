@@ -975,7 +975,7 @@ def test_recheck_overlapping_stages_refused_before_start(monkeypatch):
 
 @pytest.mark.parametrize('second, start', [('std', 3), ('B', 2)])
 def test_recheck_adjacent_or_different_arms_are_schedulable(monkeypatch, second, start):
-    cfg = {'arms': {'std': {}, 'B': {}}, 'stages': {
+    cfg = {'arms': {'std': {}, 'B': {}}, 'final_stage': 'stage2', 'stages': {
         'stage1': {'arms': ['std'], 'rep_from': 0, 'rep_to': 3},
         'stage2': {'arms': [second], 'rep_from': start, 'rep_to': 5}}}
     monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)

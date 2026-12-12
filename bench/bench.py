@@ -1053,8 +1053,23 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
     sources = {t["task_id"]: t.get("source") for t in tasks}
     exp = cfg["_experiment"]["id"]
     ext = is_external_dir(tdir)
-    latest = latest_records(out_dir, prefer_attempt=True, predicate=lambda r: (
-        provenance.experiment_id(r) == exp and _rec_matches_suite(r, sha, sources, ext)))
+    host = isolation.host_platform(cfg)
+
+    def matches(r):
+        if provenance.experiment_id(r) != exp:
+            return False
+        # 检查同一实验所有阶段（而非只检查本次 --only 选中的格），避免改终点后付费续跑。
+        if cfg.get("_plan") and r.get("status") != "dry":
+            if r.get("plan") != cfg["_plan"]:
+                raise SystemExit("已有答卷与当前正式计划不一致或缺少计划记录。请恢复原配置和题单，或改用独立副本。")
+            if r.get("host") != host:
+                raise SystemExit("已有正式作答的平台未知或不同，请分目录运行。")
+            tid = r.get("task_id")
+            if tid in sha and r.get("task_sha") != sha[tid]:
+                raise SystemExit(f"{tid} 的题目指纹缺失或已改变。请恢复原题库或改用独立副本，不自动重新付费作答。")
+        return _rec_matches_suite(r, sha, sources, ext)
+
+    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches)
     want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
     if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
         raise SystemExit("运行计划有重复的臂、题或遍次")
@@ -1062,7 +1077,7 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
     for k in want:
         old = latest.get(k)
         if old and (outcomes.completed(old) or old.get("status") == "work_missing"):
-            if old.get("host") and old["host"] != isolation.host_platform(cfg):
+            if old.get("host") and old["host"] != host:
                 raise SystemExit(f"{k} 已存在另一平台 {old['host']} 的答卷，请分目录测试，不能跨平台续跑")
             continue
         pending.add((*k, sha[k[1]]))
@@ -1419,6 +1434,9 @@ def cmd_smoke(a):
         print(f" {arm} 服务端模型：{sorted(m or '（未返回）' for m in observed)}；期望 {want_model}")
         if want_model and observed != {want_model}:
             bad += 1
+    if len(set().union(*observed_models.values())) > 1:
+        print(f" {BAD} 各臂返回的服务端模型不一致，请先核实路由。")
+        bad += 1
     surf = tool_surface(out, {r["rid"] for rs in smoke_rows.values() for r in rs.values() if r.get("rid")})
     print("\n== 工具面实测（会话里真正调到的工具；这是各臂“处理”是否真的生效的直接证据）")
     for arm in active_arms(cfg, a.arms):
@@ -1701,15 +1719,17 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
                 if type(code) is int and 200 <= code < 300:
                     responded.add(u["tag"])
                     model = u.get("resp_model")
-                    observed_models.add(model if isinstance(model, str) and model else None)
+                    observed_models.add(model if isinstance(model, str) and model.strip() else None)
     expected = cfg.get("model_version_expected")
-    if expected:
+    # 实际启动的正式阶段即使未锁别名，也不能拿没有服务端响应的正常退出作为成功。
+    if expected or cfg.get("_plan"):
         unconfirmed = sum(1 for k in want_keys if k in recs and recs[k].get("status") == "ok"
                           and outcomes.usage_tag(recs[k]) not in responded)
         if unconfirmed:
-            print(f" {BAD} {unconfirmed} 份正常作答缺少可归属的成功响应，无法核实模型 {expected}。")
+            print(f" {BAD} {unconfirmed} 份正常作答缺少可归属的成功响应，无法核实模型 {expected or '版本'}。")
             ok = False
-    if len(observed_models - {None}) > 1 or (expected and observed_models and observed_models != {expected}):
+    if (len(observed_models - {None}) > 1 or (cfg.get("_plan") and None in observed_models)
+            or (expected and observed_models and observed_models != {expected})):
         print(f" {BAD} 服务端模型未通过核对：本轮 {sorted(m or '未返回' for m in observed_models)}；期望 {expected or '同一版本'}")
         ok = False
 
@@ -1878,18 +1898,10 @@ def cmd_stage(a, which):
     for arm in arms:
         for r in split_reps(list(range(start, end)), slots):
             plan.append((arm, r))
-    only = set(a.only) if getattr(a, "only", None) is not None else None
-    split = "all" if is_external_dir(tdir) else "main"
-    if getattr(a, "suite", None):
-        s_ids = suites.load_suite(a.suite)["task_set"]
-        only = s_ids if only is None else (only & s_ids)
-        split = "all"
+    only = suites.load_suite(a.suite)["task_set"] if getattr(a, "suite", None) else None
+    split = "all" if only is not None or is_external_dir(tdir) else "main"
     # --only 拼错题号时原来会「✔ ok 0/0」退出 0（审计 P2-2）：空集合 / 未知题号都要报错（无论是否带 --batch）
     split, only = batch_selection(cfg, tdir, split, getattr(a, "batch", None), only)
-    explicit = getattr(a, "only", None)
-    if explicit is not None and (len(explicit) != len(set(explicit)) or set(explicit) != only):
-        print(f" {BAD} --only 含重复题号或不属于所选套件/批次，拒绝部分执行")
-        return 2
     _pool_tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
     if not _pool_tasks:
         print(f" {BAD} 题单为空：{tdir}（{split}）")
@@ -1903,13 +1915,26 @@ def cmd_stage(a, which):
         if _miss:
             print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
             return 2
+    full_ids = only if only is not None else {t["task_id"] for t in _pool_tasks}
+    explicit = getattr(a, "only", None)
+    if explicit is not None:
+        if not explicit or len(explicit) != len(set(explicit)) or not set(explicit) <= full_ids:
+            print(f" {BAD} --only 为空、含重复题号或不属于所选套件/批次，拒绝部分执行")
+            return 2
+        only = set(explicit)
     n_tasks = len(only) if only is not None else len(_pool_tasks)
     print(f"计划 {len(plan)} 组槽（共 {sum(len(r) for _, r in plan)} 个臂×遍）× {n_tasks} 题；"
           f"全局并发上限 {cfg.get('max_parallel', 4)}"
           + (f"（外部套件：{tdir}）" if is_external_dir(tdir) else ""))
     cfg = gated(cfg, a)
+    if not cfg.get("final_stage") or "stage1" not in stages:
+        print(f" {BAD} 请配置 stage1，并在首次正式作答前设置 final_stage 为 stage1 或 stage2，明确预定停止点。")
+        return 2
+    stamp = provenance.plan_stamp(cfg, full_ids)
+    print(f"正式计划 {provenance.digest(stamp)}：共 {len(full_ids)} 题，终点 {stamp['final_stage']}，"
+          f"基准 {stamp['base']}，非劣界 {stamp['margin']:g} 分。")
     out_dir = os.path.join(ROOT, "runs")
-    cfg = run_bench.prepare_experiment(cfg)
+    cfg = run_bench.prepare_experiment(dict(cfg, _plan=stamp))
     ok = run_slots(cfg, plan, split, out_dir, only=only, tasks_dir=tdir)
     if not ok or cfg.get("_plan_only"):
         return 0 if ok else 1
