@@ -237,6 +237,28 @@ def test_rehearse_uses_independent_loopback_ports(tmp_path):
                 assert json.load(response) == {"ok": True, "mock": "api"}
 
 
+def test_rehearse_probe_gets_json_and_answers_get_sse():
+    import rehearse
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with rehearse.mock_api() as port:
+        url = f"http://127.0.0.1:{port}/v1/messages"
+        probe = {"model": "mock", "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
+        for body in (probe, dict(probe, stream=False)):
+            with opener.open(url, json.dumps(body).encode(), timeout=5) as response:
+                content = response.read()
+                assert response.headers.get_content_type() == "application/json"
+                assert int(response.headers["Content-Length"]) == len(content)
+                data = json.loads(content)
+                assert data["model"] == rehearse.fake_api.MODEL and data["usage"]["output_tokens"] == 1
+        with opener.open(url, json.dumps(dict(probe, stream=True, max_tokens=512)).encode(), timeout=5) as response:
+            assert response.headers.get_content_type() == "text/event-stream"
+            events = [json.loads(line[5:]) for line in response if line.startswith(b"data:")]
+            assert events[0]["message"]["model"] == rehearse.fake_api.MODEL
+            assert events[-2]["usage"]["output_tokens"] > 1 and events[-1]["type"] == "message_stop"
+
+
 @pytest.mark.parametrize("keep", [False, True])
 def test_rehearse_exception_releases_server_and_honors_keep(tmp_path, monkeypatch, keep):
     import rehearse

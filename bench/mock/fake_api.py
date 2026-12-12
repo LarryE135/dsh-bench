@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""模拟 DeepSeek Anthropic 接口（只在演练里用）：按 Anthropic Messages 的 SSE 格式回包，
+"""模拟 DeepSeek Anthropic 接口（只在演练里用）：非流式探测返回 JSON，流式作答按 SSE 格式回包，
 带 message_start.usage（输入 + 缓存命中）与 message_delta.usage（输出），让使用量代理能记账。
 
-用法：python fake_api.py --port 8799 [--model DeepSeek-V4.1-Flash-1017] [--tools 2]
+用法：python fake_api.py --port 8799 [--tools 2]
 """
-import argparse, json, time
+import argparse, json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "DeepSeek-V4.1-Flash-1017"
@@ -12,14 +12,22 @@ MODEL = "DeepSeek-V4.1-Flash-1017"
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # 健康探针只看状态码就关闭连接。小 JSON 和响应头一次发出；SSE 仍逐块 flush。
+    wbufsize = 8192
 
     def log_message(self, *a):
         pass
 
+    def _json(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        b = json.dumps({"ok": True, "mock": "api"}).encode()
-        self.send_response(200); self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        self._json({"ok": True, "mock": "api"})
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
@@ -28,6 +36,12 @@ class H(BaseHTTPRequestHandler):
         hit = min(40000, big // 3)          # 假装大部分输入命中缓存
         miss = max(1, big // 200)
         out = 220 + (big % 180)
+        if not req.get("stream"):
+            self._json({"id": "msg_mock", "type": "message", "role": "assistant", "model": MODEL,
+                        "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+                        "usage": {"input_tokens": miss, "cache_read_input_tokens": hit,
+                                  "cache_creation_input_tokens": 0, "output_tokens": 1}})
+            return
         n_tools = self.server.tools
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
