@@ -361,7 +361,8 @@ def demo_data():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", default="runs"); ap.add_argument("--base", default="std"); ap.add_argument("--out", default="scorecard")
+    ap.add_argument("--runs", default="runs"); ap.add_argument("--base", help="默认读配置的 base_arm，否则 std")
+    ap.add_argument("--out", default="scorecard")
     ap.add_argument("--weighting", choices=["none", "difficulty"], default="none"); ap.add_argument("--pre", default=None)
     ap.add_argument("--pre-experiment", help="难度加权所用的独立预跑实验标识")
     ap.add_argument("--font", default=None); ap.add_argument("--demo", action="store_true")
@@ -381,12 +382,13 @@ def main():
         ap.error("--conf 必须在 0 和 1 之间")
     if a.weighting == "difficulty" and not a.pre:
         ap.error("--weighting difficulty 需要 --pre <预跑结果目录>（用标准臂预跑的每题答对率算难度权重）")
+    import analyze, integrity
+    config = {} if a.demo else analyze.read_config(a.config)
+    if a.base is None:
+        a.base = config.get("base_arm") or "std"
     if a.margin is None:
-        try:
-            a.margin = float(json.load(open(a.config, encoding="utf-8")).get("margin", 5)) if os.path.isfile(a.config) else 5.0
-        except (OSError, ValueError, TypeError):
-            a.margin = 5.0
-    if not math.isfinite(a.margin) or not 0 <= a.margin <= 100:
+        a.margin = config.get("margin", 5)
+    if not analyze._nonnegative_number(a.margin) or a.margin > 100:
         ap.error("--margin 必须是 0 到 100 之间的有限百分点数")
     clusters = None
     external = False
@@ -397,10 +399,10 @@ def main():
         recs, cost_ratio = demo_data()
         use_versioned = False
     else:
-        import analyze
         price = analyze.load_price(a.config)
-        external = bool(a.suite_dir or analyze.read_config(a.config).get("suite_dir"))
+        external = bool(a.suite_dir or config.get("suite_dir"))
         scope = analyze.report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
+        integrity.require_intact(a.runs)
         analyze.load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
         if a.baseline:
@@ -429,7 +431,6 @@ def main():
         models = {r.get("model") for records in loaded.values() for r in records.values()}
         if len(models - {None}) > 1:
             raise SystemExit("评分卡包含多个模型，请分批生成")
-        config = analyze.read_config(a.config)
         requested = analyze.requested_items(a.suite, a.batch, a.suite_dir, a.config)
         excluded = defaultdict(list)
         if a.baseline:

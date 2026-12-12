@@ -709,10 +709,12 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   }
   // 运行链路标注：--unverified 开跑、retry/forget 后重抽
   for (const [arm, n] of Object.entries(META.unverified || {})) {
-    if (n) metaItems.push([`${arm} 未核实`, `${n} 条 --unverified`]);
+    if (n === null) metaItems.push([`${arm} 验证状态`, "记录不完整"]);
+    else if (n) metaItems.push([`${arm} 未核实`, `${n} 条 --unverified`]);
   }
   for (const [arm, r] of Object.entries(META.resampled || {})) {
-    if (r && r.rows) metaItems.push([`${arm} 重抽`, `${r.rows} 格（清掉 ${r.cleared} 次）`]);
+    if (r === null) metaItems.push([`${arm} 重抽`, "记录不完整"]);
+    else if (r && r.rows) metaItems.push([`${arm} 重抽`, `${r.rows} 格（清掉 ${r.cleared} 次）`]);
   }
   for (const [arm, names] of Object.entries(META.served_models || {})) {
     metaItems.push([arm + " 返回模型", names.join("、") || "未记录"]);

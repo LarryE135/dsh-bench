@@ -84,8 +84,11 @@ def test_analyze_reads_truncated_results_usage_and_pre(tmp_path):
     _rows(tmp_path / "results_all.jsonl", recs, tail=TRUNCATED_TAIL)
     _rows(tmp_path / "usage_std_r0.jsonl", [{"tag": recs[0]["tag"], "status": 200, "dur_s": 1.0,
                                              "prompt_tokens": 100, "completion_tokens": 5}], tail=TRUNCATED_TAIL)
-    data, md = _report(tmp_path)
-    assert {o["arm"] for o in data["overview"]} == {"std", "ptc"}
+    # 低层读取仍能救回完整行；正式报告不得无提示忽略尾行。
+    p = subprocess.run([sys.executable, '-X', 'utf8', str(BENCH / 'analyze.py'), '--runs', str(tmp_path),
+                        '--config', str(tmp_path / 'none')], capture_output=True, encoding='utf-8')
+    assert p.returncode != 0 and '损坏' in p.stderr and 'Traceback' not in p.stderr
+    assert set(analyze.load(str(tmp_path), analyze.PRICE_DEFAULT)) == {'std', 'ptc'}
     pre = analyze.pre_pass_rates([str(tmp_path / "results_all.jsonl")], arm="std")
     assert len(pre) == 3 and all(v[1] == [True] for v in pre.values())
 
@@ -136,7 +139,8 @@ def test_report_header_reads_reasoning_label_unverified_resampled(tmp_path):
     conds = data["meta"]["run_conditions"]
     # 没固定档位：reasoning_effort 是 null，但 label/mode 明确记了 provider 默认档，不是“未记录”
     assert conds["std"]["reasoning_effort"] == {"value": "provider 默认档", "source": "运行记录"}
-    assert data["meta"]["unverified"] == {"std": 3, "ptc": 0}
+    assert data["meta"]["unverified"] == {"std": 3, "ptc": None}
+    assert data["meta"]["resampled"]["ptc"] is None
     assert data["meta"]["resampled"]["std"] == {"rows": 1, "cleared": 2}
     assert "--unverified" in md and "重抽" in md
 

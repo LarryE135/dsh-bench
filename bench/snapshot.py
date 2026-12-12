@@ -26,7 +26,7 @@ ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import analyze, outcomes  # noqa: E402
+import analyze, integrity, outcomes  # noqa: E402
 
 
 def _suite_digest(records):
@@ -46,6 +46,7 @@ def _omission(row):
 
 def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, platform=None, batch=None,
                     tasks_dir=None, experiment=None):
+    integrity.require_intact(runs_dir)
     price = analyze.load_price(cfg_path)
     scope = analyze.report_scope(cfg_path, tasks_dir, suite_name, batch, platform)
     analyze.load(runs_dir, price, scope=lambda r: scope(r) if r.get("arm") == arm else None, experiment=experiment)
@@ -85,7 +86,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "host": r.get("host") or "unknown",
             "ts": r.get("ts", 0.0),
             **{k: r[k] for k in ("unverified", "resampled", "attempts_wall_s", "queue_s", "backoff_s",
-                                   "usage_ambiguous") if k in r},
+                                   "usage_ambiguous", "plan", "multiple_answers") if k in r},
             "usage": r.get("usage") or {},
             "usage_missing": bool(r.get("usage_missing", False)),
             # 审计 S-02：事件级诊断（工具耗时、裁切返工、真实压缩）也要冻结，否则基线这几列在报告里全变成 0

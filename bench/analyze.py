@@ -404,16 +404,15 @@ def served_models(records):
 
 def model_unconfirmed(row, config):
     expected = (row.get("experiment") or {}).get("model_version_expected") or config.get("model_version_expected")
-    if not expected:
-        return False
     observed = set(row.get("served_models", ()))
-    # 没有收到响应的超时/非零退出仍是有效失败，不能因没有返回模型名就丢弃。
+    # 正常作答即使不锁版本，也应有可归属的服务端模型。单个超时无响应仍按失败计。
     return (bool((row.get("usage") or {}).get("model_missing_requests"))
-            or (observed != {expected} and (bool(observed) or row.get("status") == "ok")))
+            or (row.get("status", "ok") == "ok" and not observed)
+            or len(observed) > 1 or (bool(expected and observed) and observed != {expected}))
 
 
 def complete_repeats(common, A, B, config, arm, base, requested, baseline=None, excluded=None):
-    """只比较遍次对齐且按计划跑完的题。第二阶段可选，一旦启动则须跑满。
+    """只比较遍次对齐且按计划跑完的题。即使第二阶段整段缺失也要核对预定终点。
 
     只看两臂的交集会漏掉双方同时缺失的格。冻结基线可不在当前配置中，
     但仍须和当前候选臂逐格对齐。没有计划的旧账本只核对观察到的遍次。
@@ -432,6 +431,8 @@ def complete_repeats(common, A, B, config, arm, base, requested, baseline=None, 
             continue
         planned = []
         for stage in ("stage1", "stage2"):
+            if stage == "stage2" and config.get("final_stage") == "stage1":
+                break
             st = stages.get(stage)
             if not st or (st.get("arms") is not None and name not in st["arms"]):
                 continue
@@ -446,7 +447,8 @@ def complete_repeats(common, A, B, config, arm, base, requested, baseline=None, 
                 invalid.update(common)
             planned.append(reps)
             counts = Counter(k[:2] for k in rows if k[2] in reps and k[0] in requested)
-            if stage == "stage1" or counts or any(r["task_id"] in requested and r.get("rep") in reps for r in pending):
+            if (stage == "stage1" or config.get("final_stage") == "stage2" or counts
+                    or any(r["task_id"] in requested and r.get("rep") in reps for r in pending)):
                 missing = {k for k in scheduled if counts[k] != end - start}
                 if missing:
                     issues.append(f"{name} 未完成 {stage} 计划遍次")
@@ -467,6 +469,8 @@ def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, 
     """描述性分差保留；不把不完整的设计当作可下结论的公平对照。"""
     issues = []
     tids = {tid for tid, _ in common}
+    if common and not any(r.get("pass") is True for k, r in B.items() if k[:2] in common):
+        issues.append("共同题上基准臂无正确作答，无法验证对照的区分能力")
     if len(tids) < len(common):
         issues.append("同一题号有多个共同版本")
     if any(sha is None for _, sha in common):
@@ -475,26 +479,46 @@ def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, 
         issues.append(f"计划题单有 {len(requested - tids)} 题未能配对")
     if requested and tids - requested:
         issues.append(f"含 {len(tids - requested)} 道计划外题目")
+    plan = provenance.plan_stamp(config, requested)
+    stop = plan["final_stage"]
+    if not requested or stop not in ("stage1", "stage2") or stop not in (config.get("stages") or {}):
+        issues.append("缺少可核对的正式题单或预定停止点 final_stage")
+    if plan["base"] != base or arm not in plan["schedule"] or (not baseline and base not in plan["schedule"]):
+        issues.append("基准臂或候选臂与正式计划不符")
     for name, records in ((arm, A), (base, B)):
-        if any(model_unconfirmed(r, config) for r in records.values()):
+        rows = records.values()
+        if baseline and name == base:
+            if any(not provenance.matches_baseline(r.get("plan"), plan, arm) for r in rows):
+                issues.append("冻结基线缺少原计划或与当前对照设计不一致")
+        elif any(r.get("plan") != plan for r in rows):
+            issues.append(f"{name} 缺少原计划或题单、阶段、候选臂、模型或界限已更改")
+        if any(r.get("model") != plan["model"] or (r.get("experiment") or {}).get("model") != plan["model"]
+               or ((r.get("experiment") or {}).get("model_version_expected") or None) != plan["model_version_expected"]
+               for r in rows):
+            issues.append(f"{name} 实验与当前配置的模型信息不一致")
+        if any(not r.get("grading_id") or not r.get("rid") or not (r.get("experiment") or {}).get("id") for r in rows):
+            issues.append(f"{name} 缺少评分、答卷或实验标识")
+        if any(r.get("multiple_answers") for r in rows):
+            issues.append(f"{name} 同一格有多份有效答卷，不能择取一次判定")
+        if not any(r.get("status") == "ok" for r in rows):
+            issues.append(f"{name} 没有正常结束的作答，无法确认实验有效")
+        if any(model_unconfirmed(r, config) for r in rows):
             issues.append(f"{name} 的服务端模型与指定版本不符或无法核实")
-        if any(r.get("unverified") for r in records.values()):
-            issues.append(f"{name} 存在未验证运行")
-        if any(int(r.get("resampled") or 0) > 0 for r in records.values()):
-            issues.append(f"{name} 存在重抽记录")
-        if baseline and name == base and any(r.get("unverified") is None or r.get("resampled") is None
-                                             for r in records.values()):
-            issues.append("旧基线的验证或重抽状态未知")
+        if any(r.get("unverified") is not False for r in rows):
+            issues.append(f"{name} 存在未验证运行或验证状态未知")
+        if any(type(r.get("resampled")) is not int or r["resampled"] != 0 for r in rows):
+            issues.append(f"{name} 存在重抽记录或重抽状态未知")
     if len(served_models(A) | served_models(B)) > 1:
         issues.append("成功请求的服务端模型不一致")
     if any(not r.get("model") for rows in (A, B) for r in rows.values()):
         issues.append("部分作答缺少模型名，无法核对模型归属")
     environments = {(r.get("experiment") or {}).get("environment_id") for rows in (A, B) for r in rows.values()}
-    if len(environments) > 1:
-        issues.append("部分作答缺少实验环境标识或运行条件不一致")
+    versions = {(r.get("experiment") or {}).get("dsh_version") for rows in (A, B) for r in rows.values()}
+    if len(environments) != 1 or not all(environments) or len(versions) != 1 or not all(versions):
+        issues.append("部分作答缺少实验环境标识、DSH 版本或运行条件不一致")
     if any(k[:2] not in common for k in A.keys() & B.keys()):
         issues.append("评分标准不一致")
-    if hosts_a != hosts_b or len(hosts_a) != 1:
+    if hosts_a != hosts_b or len(hosts_a) != 1 or "unknown" in hosts_a:
         issues.append("平台混合或不一致")
     if excluded.get(arm) or excluded.get(base):
         issues.append("存在未计分记录")
@@ -555,13 +579,13 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     # 审计 S-11：先按 (臂, 题, 指纹, 第几遍) 取最新一条，再判断是否排除。
     # 反过来做的话，较新的 leak_blocked / grader_error / dry 记录被排除后，较旧的有效成绩会顶上来继续计分。
     SUPERSEDED.clear()
-    previously_usable = set()
+    previously_usable = defaultdict(set)
     for r in live:
         if provenance.experiment_id(r) != selected:
             continue
         vkey = (r["arm"], r["task_id"], task_version(r), outcomes.checked_rep(r))
         if is_usable(r):
-            previously_usable.add(vkey)
+            previously_usable[vkey].add(r.get("rid"))
         prev = _SEEN.get(vkey)
         if prev is not None and outcomes.stamp(r) < outcomes.stamp(prev):
             continue
@@ -574,6 +598,8 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             if vkey in previously_usable:
                 SUPERSEDED[r["arm"]] = SUPERSEDED.get(r["arm"], 0) + 1
             continue
+        if len(previously_usable[vkey]) > 1:
+            r = dict(r, multiple_answers=True)
         sha = vkey[2]
         VERSIONED.setdefault(r["arm"], {})[(r["task_id"], sha, r["rep"])] = r
         pkey = (r["arm"], r["task_id"], r["rep"])
@@ -603,7 +629,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             is_ok_http = st_code is None or (type(st_code) is int and 200 <= st_code < 300)
             if is_ok_http and not u.get("incomplete"):
                 # 旧用量日志即使没有 HTTP 状态也可按已知 token 计价，但不能证明服务端版本。
-                if st_code is not None and isinstance(u.get("resp_model"), str) and u["resp_model"]:
+                if st_code is not None and isinstance(u.get("resp_model"), str) and u["resp_model"].strip():
                     served[u["tag"]].add(u["resp_model"])
                 else:
                     m["model_missing_requests"] += 1
@@ -1116,8 +1142,8 @@ def dump_json(obj, fp, **kw):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", default="runs"); ap.add_argument("--base", default="std")
-    ap.add_argument("--margin", type=float, default=5.0, help="非劣效界限（百分点）")
+    ap.add_argument("--runs", default="runs"); ap.add_argument("--base", help="基准臂（默认读配置的 base_arm，否则 std）")
+    ap.add_argument("--margin", type=float, help="非劣效界限（百分点，默认读配置的 margin，否则 5）")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.json"))
     ap.add_argument("--out", default=None)
     ap.add_argument("--interim", action="store_true", help="仅作期中诊断，不给正式非劣效结论")
@@ -1136,6 +1162,13 @@ def main():
                     help=f"下非劣效结论所需的最少独立题簇数（默认 {MIN_NI_CLUSTERS}）")
     a = ap.parse_args()
     global CONF
+    config = read_config(a.config)
+    if a.base is None:
+        a.base = config.get("base_arm") or "std"
+    if a.margin is None:
+        a.margin = config.get("margin", 5)
+    if not _nonnegative_number(config.get("margin", 5)) or config.get("margin", 5) > 100:
+        ap.error("配置 margin 必须是 0 到 100 之间的有限百分点数")
     if not 0 < a.conf < 1:
         ap.error("--conf 必须在 0 和 1 之间")
     if not math.isfinite(a.margin) or not 0 <= a.margin <= 100:
@@ -1143,6 +1176,7 @@ def main():
     if a.min_items < 1 or a.min_clusters < MIN_CLUSTERS:
         ap.error("--min-items 至少为 1，--min-clusters 至少为 2")
     CONF = a.conf
+    integrity.require_intact(a.runs)
     price = load_price(a.config)
     scope = report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
     load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
@@ -1251,7 +1285,6 @@ def main():
         L.append(f"> {note}\n")
     live_rows = [r for arm, records in res.items() if not (a.baseline and arm == a.base) for r in records.values()]
     experiment = next((r["experiment"] for r in live_rows if r.get("experiment")), {})
-    config = read_config(a.config)
     model_names = {arm: sorted(served_models(rows)) for arm, rows in res.items()}
     report_data["meta"]["served_models"] = model_names
     for name, names in sorted(model_names.items()):
@@ -1303,17 +1336,19 @@ def main():
             warning = f"{arm} 有 {conflicts} 条记录的用量 tag 对应多个作答，无法归属；不计入费用、API 耗时与服务端模型统计。"
             report_data["meta"]["warnings"].append(warning)
             L.append(f"> ⚠ {warning}\n")
-        if a.baseline and arm == a.base and not all(r.get("unverified") is not None and r.get("resampled") is not None for r in rows):
-            note = "旧基线未保存验证/重抽信息，不能确认是否通过 setup 或重抽过。"
-            baseline_notes.append(note)
+        known_verification = all(type(r.get("unverified")) is bool for r in rows)
+        counts = [r["resampled"] for r in rows if type(r.get("resampled")) is int and r["resampled"] >= 0]
+        if not known_verification or len(counts) != len(rows):
+            note = f"{arm} 部分验证/重抽信息缺失或无效，未知总数不能视为零。"
+            if a.baseline and arm == a.base:
+                baseline_notes.append(note)
+            report_data["meta"]["warnings"].append(note)
             L.append(f"> {note}\n")
-            report_data["meta"]["unverified"][arm] = None
-            report_data["meta"]["resampled"][arm] = None
-            continue
-        n_unv = sum(bool(r.get("unverified")) for r in rows)
-        res_rows = [int(r.get("resampled") or 0) for r in rows if int(r.get("resampled") or 0) > 0]
-        report_data["meta"]["unverified"][arm] = n_unv
-        report_data["meta"]["resampled"][arm] = {"rows": len(res_rows), "cleared": sum(res_rows)}
+        n_unv = sum(r.get("unverified") is True for r in rows)
+        res_rows = [n for n in counts if n]
+        report_data["meta"]["unverified"][arm] = n_unv if known_verification else None
+        report_data["meta"]["resampled"][arm] = ({"rows": len(res_rows), "cleared": sum(res_rows)}
+                                                   if len(counts) == len(rows) else None)
         if n_unv:
             w = (f"臂 {arm} 有 {n_unv}/{len(rows)} 条计分记录是 --unverified 跑的（该实验没有 setup 全绿通行证："
                  "金丝雀 / 预设保真 / 启动探针没过或没跑），运行环境未核实，结论只能作参考")
@@ -1465,10 +1500,7 @@ def main():
     base = res.get(a.base)
     # 一个主终点不等于一次检验：每个候选臂都可能触发独立的非劣效宣称。
     # 保留配置中计划但缺测的臂，避免数据缺失反而降低校正强度。
-    planned = set()
-    for st in (config.get("stages") or {}).values():
-        planned.update(name for name in (st.get("arms") or config.get("arms", {}))
-                       if config.get("arms", {}).get(name, {}).get("enabled", True))
+    planned = set(provenance.plan_stamp(config, ())["schedule"])
     candidates = (set(res) | set(excluded) | planned) - {a.base}
     decision_conf = 1 - (1 - CONF) / max(len(candidates), 1)
     level = f"{decision_conf * 100:.4f}".rstrip("0").rstrip(".") + "%"
@@ -1497,6 +1529,10 @@ def main():
         pair_sets, cost_sets, design_notes = [], [], []
         requested = requested_items(a.suite, a.batch, a.suite_dir, a.config)
         report_data["meta"]["planned_n_items"] = len(requested) or None
+        plan = provenance.plan_stamp(config, requested)
+        report_data["meta"]["plan"] = plan
+        if requested and plan["final_stage"]:
+            L.append(f"\n> 核对计划 `{provenance.digest(plan)}`：{len(requested)} 题，预定终点 {plan['final_stage']}。")
         if not requested:
             warn("没有可核对的原始计划题单，只能检查已记录的覆盖；无法发现所有臂同时漏掉的题。")
         if len(candidates) > 1:
@@ -1545,6 +1581,10 @@ def main():
                                    config, arm, a.base, a.baseline, excluded)
             aligned, gaps = complete_repeats(common_set, A, B, config, arm, a.base, requested, a.baseline, excluded)
             issues.extend(gaps)
+            if a.margin != plan["margin"]:
+                issues.append("报告采用的非劣界与预定计划不同")
+            if a.conf < .95 or a.min_items < MIN_NI_ITEMS or a.min_clusters < MIN_NI_CLUSTERS:
+                issues.append("放宽默认置信水平或最小样本门槛，仅供探索")
             if a.baseline and "excluded" not in snap_meta:
                 issues.append("旧基线的排除记录未知")
             if issues:

@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 B = ROOT / 'bench'
 sys.path.insert(0, str(B))
-import analyze, bench, external_suite, grade, grade_runs, scorecard, snapshot, suites  # noqa: E402
+import analyze, bench, external_suite, grade, grade_runs, provenance, scorecard, snapshot, suites  # noqa: E402
 
 
 def write(path, rows):
@@ -38,6 +38,24 @@ def report(root, *args):
     return json.loads((root / 'data.json').read_text(encoding='utf-8'))
 
 
+def planned_report(root, sample, margin=5, expected=None):
+    # 只用于核对统计量的正对照：独立构造完整、预声明的实验。
+    tids = sorted({r['task_id'] for r in sample})
+    cfg = {'arms': {r['arm']: {} for r in sample}, 'final_stage': 'stage1', 'margin': margin,
+           'model': 'fake', 'model_version_expected': expected,
+           'stages': {'stage1': {'rep_from': 0, 'rep_to': max(r['rep'] for r in sample) + 1}}}
+    config, suite = root / 'planned.json', root / 'planned-suite.json'
+    config.write_text(json.dumps(cfg))
+    suite.write_text(json.dumps({'task_ids': tids}))
+    plan = provenance.plan_stamp(cfg, tids)
+    exp = {'id': 'one', 'environment_id': 'env', 'dsh_version': '1', 'model': 'fake', 'model_version_expected': expected}
+    write(root / 'results_all.jsonl', [dict(r, experiment=exp, plan=plan, grading_id='g', unverified=False, resampled=0)
+                                       for r in sample])
+    write(root / 'usage_all.jsonl', [dict(status=200, tag=r['rid'], input_tokens=1, output_tokens=1,
+                                          resp_model=expected or 'fake') for r in sample])
+    return ('--config', config, '--suite', suite, '--margin', margin)
+
+
 def test_three_arms_missing_direction_and_cohort(tmp_path):
     # B 独缺第 2、3 题，基线独缺第 4 题。C 与基线对齐。B 的结果不应拿来与 C 排名。
     sample = [row(a, f'know-{i}') for a in ('std', 'C') for i in (1, 2, 3)]
@@ -56,11 +74,9 @@ def test_adjusted_primary_decision_is_not_nominal(tmp_path):
     # 40 个独立簇，1 道退步。第 2.5 百分位 = -7.5，调整后的第 1.25 百分位 = -10。
     sample = [row(a, f'know-{i}', passed=(a != 'B' or i != 0))
               for a in ('std', 'B') for i in range(40)]
-    write(tmp_path / 'results_all.jsonl', sample)
-    one = report(tmp_path, '--margin', 9)['paired'][0]
+    one = report(tmp_path, *planned_report(tmp_path, sample, 9))['paired'][0]
     assert one['item_ci'][0] == -7.5 and one['non_inferior'] == '是'
-    write(tmp_path / 'results_all.jsonl', sample + [row('C', f'know-{i}') for i in range(40)])
-    data = report(tmp_path, '--margin', 9)
+    data = report(tmp_path, *planned_report(tmp_path, sample + [row('C', f'know-{i}') for i in range(40)], 9))
     two = next(r for r in data['paired'] if r['arm'] == 'B')
     assert two['item_ci'][0] == -10 and two['non_inferior'] == '未能证明'
     assert 'Bonferroni' in (tmp_path / 'report.md').read_text(encoding='utf-8')
@@ -348,7 +364,8 @@ def test_pending_attempt_cannot_resurrect_a_score(tmp_path):
     assert pair['n_items'] == 31 and '不下结论' in pair['non_inferior']
     write(tmp_path / 'results_B_r0.jsonl', [dict(att, detail={}, graded_at=4, **{'pass': False})])
     pair = report(tmp_path)['paired'][0]
-    assert pair['n_items'] == 32 and pair['delta_pp'] < 0 and not pair['design_issues']
+    assert pair['n_items'] == 32 and pair['delta_pp'] < 0
+    assert '多份有效答卷' in ' '.join(pair['design_issues'])
 
 
 def test_common_omissions_and_unobserved_arm(tmp_path):
@@ -394,17 +411,16 @@ def test_regrading_does_not_hide_the_latest_error(tmp_path):
 
 @pytest.mark.parametrize('model', ['unexpected', None])
 def test_official_traffic_requires_pinned_response_model(tmp_path, model):
-    exp = {'id': 'one', 'model_version_expected': 'pinned'}
-    data = [row(a, f'T{i}', experiment=exp) for a in ('std', 'B') for i in range(32)]
-    write(tmp_path / 'results_all.jsonl', data)
+    data = [row(a, f'T{i}') for a in ('std', 'B') for i in range(32)]
+    args = planned_report(tmp_path, data, expected='pinned')
     usage = [dict(status=200, tag=r['rid'], input_tokens=1, output_tokens=1, resp_model='pinned') for r in data]
     usage[0]['resp_model'] = model
     write(tmp_path / 'usage_all.jsonl', usage)
-    pair = report(tmp_path)['paired'][0]
+    pair = report(tmp_path, *args)['paired'][0]
     assert '不下结论' in pair['non_inferior'] and '服务端模型' in ' '.join(pair['design_issues'])
     usage[0]['resp_model'] = 'pinned'
     write(tmp_path / 'usage_all.jsonl', usage)
-    assert report(tmp_path)['paired'][0]['non_inferior'] == '是'
+    assert report(tmp_path, *args)['paired'][0]['non_inferior'] == '是'
 
 
 def test_paired_report_survives_empty_all_arm_intersection(tmp_path, monkeypatch):
@@ -492,12 +508,12 @@ def test_weighting_does_not_reuse_a_superseded_pilot(tmp_path):
 @pytest.mark.parametrize('n, std, candidate, margin', [(20, 14, 13, 5), (5, 5, 4, 20)])
 def test_recheck_strict_margin_equality_is_not_a_win(tmp_path, n, std, candidate, margin):
     # 40 个独立题，候选臂每题恰好少过一遍；两个区间均恰在非劣界上。
-    write(tmp_path / 'results_all.jsonl', [row(a, f'T{i}', r, passed=r < (std if a == 'std' else candidate))
-                                            for a in ('std', 'B') for i in range(40) for r in range(n)])
-    p = report(tmp_path, '--margin', margin)['paired'][0]
+    sample = [row(a, f'T{i}', r, passed=r < (std if a == 'std' else candidate))
+              for a in ('std', 'B') for i in range(40) for r in range(n)]
+    p = report(tmp_path, *planned_report(tmp_path, sample, margin))['paired'][0]
     assert p['item_ci'] == p['cluster_ci'] == [-margin, -margin]
     assert p['non_inferior'] == '未能证明'
-    assert report(tmp_path, '--margin', margin + .001)['paired'][0]['non_inferior'] == '是'
+    assert report(tmp_path, *planned_report(tmp_path, sample, margin + .001))['paired'][0]['non_inferior'] == '是'
 
 
 @pytest.mark.parametrize('second', [False, True])
@@ -524,19 +540,20 @@ def test_recheck_same_missing_repeat_is_not_complete_billing(tmp_path, second):
 
 def test_recheck_snapshot_roundtrip_does_not_upgrade_excluded_baseline(tmp_path):
     sample = [row(a, f'T{i}', unverified=False, resampled=0) for a in ('std', 'B') for i in range(32)]
-    write(tmp_path / 'results_all.jsonl', sample)
-    write(tmp_path / 'attempts_std.jsonl', [row('std', 'extra', passed=None)])
-    before = report(tmp_path)
+    args = planned_report(tmp_path, sample)
+    exp = json.loads((tmp_path / 'results_all.jsonl').read_text().splitlines()[0])['experiment']
+    write(tmp_path / 'attempts_std.jsonl', [row('std', 'extra', passed=None, experiment=exp)])
+    before = report(tmp_path, *args[:2])
     assert '不下结论' in before['paired'][0]['non_inferior']
     path = tmp_path / 'base.json'
     snapshot.export_snapshot(str(tmp_path), 'std', path)
-    after = report(tmp_path, '--baseline', path)
+    after = report(tmp_path, *args[:2], '--baseline', path)
     assert after['paired'][0]['non_inferior'] == before['paired'][0]['non_inferior']
     assert after['health'] == before['health']
     # 另取不含该记录的子集时，排除标记也须随题单筛选。
     suite = tmp_path / 'suite.json'
     suite.write_text(json.dumps({'task_ids': [f'T{i}' for i in range(32)]}))
-    assert report(tmp_path, '--baseline', path, '--suite', suite)['paired'][0]['non_inferior'] == '是'
+    assert report(tmp_path, *args[:2], '--baseline', path, '--suite', suite)['paired'][0]['non_inferior'] == '是'
 
 
 def test_recheck_snapshot_preserves_retry_timeline(tmp_path):

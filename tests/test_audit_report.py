@@ -290,18 +290,36 @@ def test_s17_readme_version_must_match_version_file(tmp_path):
 
 # ---------------------------------------------------------------- S-08 最小样本门槛
 
+def planned_pairs(tmp, count, cluster):
+    recs = paired_runs(tmp, count, cluster=cluster)
+    tids = sorted({r["task_id"] for r in recs})
+    cfg = {"arms": {"std": {}, "ptc": {}}, "model": "m", "final_stage": "stage1",
+           "stages": {"stage1": {"rep_from": 0, "rep_to": 1}}}
+    suite, config = tmp / "suite.json", tmp / "config.json"
+    suite.write_text(json.dumps({"task_ids": tids}))
+    config.write_text(json.dumps(cfg))
+    stamp = analyze.provenance.plan_stamp(cfg, tids)
+    exp = {"id": "one", "environment_id": "env", "dsh_version": "1", "model": "m"}
+    rows(tmp / "results_all.jsonl", [dict(r, experiment=exp, plan=stamp, grading_id="g", host="linux",
+                                           unverified=False, resampled=0) for r in recs])
+    rows(tmp / "usage_all.jsonl", [dict(status=200, tag=r["rid"], input_tokens=1, output_tokens=1,
+                                         resp_model="m") for r in recs])
+    return ("--suite", suite, "--config", config)
+
+
 def test_s08_small_sample_gives_no_noninferiority_verdict(tmp_path):
-    paired_runs(tmp_path, 6, cluster=lambda i: f"c{i}")
-    data, md = report(tmp_path)
+    args = planned_pairs(tmp_path, 6, cluster=lambda i: f"c{i}")
+    data, md = report(tmp_path, *args)
     assert data["paired"][0]["non_inferior"] == "样本不足，不下结论"
     assert "样本量不足" in md
-    data, _ = report(tmp_path, "--min-items", "2", "--min-clusters", "2")
-    assert data["paired"][0]["non_inferior"] == "是"
+    data, _ = report(tmp_path, *args, "--min-items", "2", "--min-clusters", "2")
+    assert "不下结论" in data["paired"][0]["non_inferior"]
+    assert "放宽" in " ".join(data["paired"][0]["design_issues"])
 
 
 def test_s08_enough_items_and_clusters_still_judged(tmp_path):
-    paired_runs(tmp_path, 40, cluster=lambda i: f"c{i % 12}")
-    data, _ = report(tmp_path)
+    args = planned_pairs(tmp_path, 40, cluster=lambda i: f"c{i % 12}")
+    data, _ = report(tmp_path, *args)
     assert data["paired"][0]["non_inferior"] == "是"
     assert data["meta"]["min_items"] == 30 and data["meta"]["min_clusters"] == 10
 
