@@ -101,7 +101,7 @@ def maintenance_lock(runs):
 
 def damaged_ledgers(runs):
     """保守检查：损坏行的实验、臂和 tag 均不可知，不能将其当成没答过或没花钱。"""
-    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl"):
+    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl", "_map.jsonl"):
         for fp in sorted(glob.glob(os.path.join(runs, pattern))):
             with open(fp, "rb") as f:
                 for n, raw in enumerate(f, 1):
@@ -110,11 +110,31 @@ def damaged_ledgers(runs):
                         break
 
 
+def unresolved_runs(runs):
+    """有运行登记却没有终态：可能已请求上游，不能按空格处理。旧版无实验号的映射仅供查阅。"""
+    pending = {(m["experiment_id"], m.get("arm"), m.get("task_id"), m.get("rep"), m["rid"])
+               for m in iter_jsonl(os.path.join(runs, "_map.jsonl")) if m.get("experiment_id") and m.get("rid")}
+    if not pending:
+        return []
+    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "_forgotten.jsonl"):
+        for fp in sorted(glob.glob(os.path.join(runs, pattern))):
+            for row in iter_jsonl(fp):
+                pending.discard(((row.get("experiment") or {}).get("id"), row.get("arm"),
+                                 row.get("task_id"), row.get("rep"), row.get("rid")))
+            if not pending:
+                return []
+    return sorted(str(key[-1]) for key in pending)
+
+
 def require_intact(runs):
     bad = list(damaged_ledgers(runs))
     if bad:
         raise SystemExit("账本存在损坏行，先备份并核查，避免重抽或漏账：" + "、".join(bad[:6])
                          + f'。运行 python bench/integrity.py --runs "{runs}"')
+    lost = unresolved_runs(runs)
+    if lost:
+        raise SystemExit(f"有 {len(lost)} 份运行登记缺失终态（rid：{'、'.join(lost[:6])}），可能已产生费用。"
+                         "请核查 _map.jsonl、_logs 和用量，从备份恢复账本；无法核实时使用独立副本。")
 
 
 def parse_line(raw):
@@ -272,7 +292,10 @@ def inspect_ledgers(runs, a):
             for arm, rep, n in sorted(short):
                 print("  %-4s r%s 只有 %d/%d" % (arm, rep, n, a.want))
             return 1
-    return int(bool(fixed) and not a.fix)
+    lost = unresolved_runs(runs)
+    if lost:
+        print(f"缺失终态 {len(lost)} 份，请核查原件、用量与备份，不能靠 --fix 恢复：{lost[:10]}")
+    return int(bool(lost) or (bool(fixed) and not a.fix))
 
 
 if __name__ == "__main__":

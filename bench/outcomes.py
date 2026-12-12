@@ -56,6 +56,27 @@ def completed(row, *, inline=False):
     return row.get("graded", True) is True
 
 
+# 只有这些状态能确定没有形成有效答卷。未知状态、归档失败或评分标志矛盾时先核查。
+NO_ANSWER = frozenset({"provider_error", "dry", "interrupted", "leak_blocked", "crash"})
+
+
+def resume_record(previous, row):
+    """仅用于决定是否重新调用模型，不改变报告的先取最新再排除规则。"""
+    status = row.get("status")
+    cell = (row.get("arm"), row.get("task_id"), row.get("rep"))
+    if not completed(row) and status != "work_missing" and status not in NO_ANSWER:
+        raise SystemExit(f"{cell} 已有状态不明确的记录（{status}，rid={row.get('rid')}），"
+                         "请核查原件与账本，不会自动重抽。")
+    if previous is None:
+        return row
+    if (previous.get("status") in NO_ANSWER) != (status in NO_ANSWER):
+        fault, answer = (row, previous) if status in NO_ANSWER else (previous, row)
+        if stamp(fault)[0] >= stamp(answer)[0]:
+            raise SystemExit(f"{cell} 已有答卷与未完成记录的时间冲突。请检查时钟、原件和账本，"
+                             "确认后再处理故障记录，不会自动重抽。")
+    return row if stamp(row) >= stamp(previous) else previous
+
+
 def checked_rep(row):
     """JSON 的 false、0.0 在 Python 字典里都等于 0，不能充当第 0 遍。"""
     rep = row.get("rep")

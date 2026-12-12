@@ -300,6 +300,7 @@ def main():
             raise SystemExit(str(ex))
     runs = os.path.abspath(a.runs)
     with grade_lock(runs):
+        integrity.require_intact(runs)
         return grade_directory(a, cfg, runs, grader_cmd)
 
 
@@ -455,7 +456,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
         return 0
     print(f"{os.path.basename(runs)}：待评分 {len(todo)} 份（逐题串行，避免并行抢 CPU 让编程题超时）")
-    n_pass = n_err = n_struct = 0; t0 = time.time()
+    n_pass = n_err = n_struct = 0; t0 = time.monotonic()
     for i, x in enumerate(todo, 1):
         try:
             r = grade_one(x, a.tasks, runs, use_docker=docker_for(x), grader_cmd=grader_cmd, catalog=catalog,
@@ -477,7 +478,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
         for old_path in stale - {fp}:
             _replace_failed_results(old_path, r["rid"], needs_grade=needs_grade)
         if i % 25 == 0 or i == len(todo):
-            print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.time() - t0:.0f}s")
+            print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.monotonic() - t0:.0f}s")
     if n_struct:
         print(f"  注意：{n_struct} 份只做了公开结构校验（office_structural，没判数值真值），记为未评分、不进正确率。"
               "接上真值判分器（external_grader_cmd / --grader-cmd）后用 --regrade 重评。")

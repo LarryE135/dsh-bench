@@ -13,7 +13,7 @@
 import argparse, json, os, sys
 from collections import Counter, defaultdict
 
-import external_suite, outcomes, provenance
+import external_suite, integrity, outcomes, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
     ap.add_argument("--repeats", type=int, default=2)
     a = ap.parse_args()
+    integrity.require_intact(a.runs)
     if a.repeats < 1:
         ap.error("--repeats must be positive")
     tasks = {}

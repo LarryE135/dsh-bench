@@ -833,6 +833,8 @@ class Gate:
     def wait(self):
         """槽侧：拿到并发许可并且不处于暂停态才返回。"""
         while not self._stop.is_set():
+            if self.cfg.get("_halt_new") is not None and self.cfg["_halt_new"].is_set():
+                return
             if self.paused.is_set():
                 time.sleep(2); continue
             if self.sem.acquire(timeout=2):
@@ -1083,7 +1085,7 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
                 raise SystemExit(f"{tid} 的题目指纹缺失或已改变。请恢复原题库或改用独立副本，不自动重新付费作答。")
         return _rec_matches_suite(r, sha, sources, ext)
 
-    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches)
+    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches, for_resume=True)
     want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
     if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
         raise SystemExit("运行计划有重复的臂、题或遍次")
@@ -1139,6 +1141,9 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
 
 
 def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
+    # 基础设施故障只阻止新作答，不把其它槽已成功的在途答卷误记为用户中断。
+    halt = threading.Event()
+    cfg = dict(cfg, _halt_new=halt)
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     slot_counts = collections.Counter(e[0] for e in plan)
     if shards > 1:
@@ -1159,6 +1164,7 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
         except KeyboardInterrupt:
             raise
         except BaseException as ex:  # 连 SystemExit 也要接住——配置不全时 run_slot 会 raise SystemExit，
+            halt.set()
             counts[key] = 0           # 原来它会把整个槽悄悄带走（无记录、无提示），正是最难查的那类“少跑”
             print(f" {BAD} 槽 {arm} r{reps} 异常退出：{type(ex).__name__}: {str(ex)[:200]}")
     spec = isolation.provider_spec(cfg)
@@ -1186,6 +1192,8 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
         run_bench.GATE = gate
         first_slot = {}
         for i, entry in enumerate(plan):
+            if halt.is_set():
+                break
             arm, reps = entry[0], entry[1]
             slot_only = entry[2] if len(entry) > 2 else None
             first_slot.setdefault(arm, i)  # 每个臂的第一个槽用它配置的端口，同臂后续槽用 base+50+i
@@ -1251,7 +1259,7 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
                 run_bench.TAG_TOKENS.pop(p_, None)
             for sig, previous in _prev.items():
                 signal.signal(sig, previous)
-    if not completed:
+    if not completed or halt.is_set():
         return False
     if gate.paused_total > 1:
         print(f"   （本轮上游熔断累计暂停 {gate.paused_total/60:.1f} 分钟，明细见 {os.path.relpath(gate.path, ROOT)}）")
@@ -1609,7 +1617,7 @@ def cmd_calibrate(a):
     return rc
 
 
-def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None):
+def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None, for_resume=False):
     """先筛选实验与题库，再按作答时间、重评时间取最新记录。"""
     last, owners = {}, {}
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=prefer_attempt):
@@ -1620,7 +1628,9 @@ def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, 
         if predicate and not predicate(r):
             continue
         k = (r.get("arm"), r.get("task_id"), outcomes.checked_rep(r))
-        if k not in last or outcomes.stamp(r) >= outcomes.stamp(last[k]):
+        if for_resume:
+            last[k] = outcomes.resume_record(last.get(k), r)
+        elif k not in last or outcomes.stamp(r) >= outcomes.stamp(last[k]):
             last[k] = r
     return last
 
@@ -1798,9 +1808,6 @@ def paired_task_count(cfg, out_dir, suite=None, baseline=None):
     return paired_coverage(cfg, out_dir, suite, baseline)[0]
 
 
-VALID_FAIL_RX = re.compile(r"^(?:timeout|exit-?\d+)$")
-
-
 def cmd_retry(a):
     if a.dry_run:
         return _retry_locked(a)
@@ -1837,7 +1844,7 @@ def _retry_locked(a):
             (drop if hit else keep).append(raw)
             if hit:
                 rids.append(r.get("rid"))
-                if VALID_FAIL_RX.match(st) and r.get("graded", True) is not False:
+                if st not in outcomes.NO_ANSWER:
                     biased += 1
         if drop:
             jobs.append((fp, keep, drop))
@@ -1847,8 +1854,8 @@ def _retry_locked(a):
                 n_res += len(drop)
     print(f"待清理：attempts {n_att} 条、results {n_res} 条（状态 {sorted(want)}）")
     if biased:
-        print(f" {WARN} 其中 {biased} 条是有效失败样本（timeout/exitN，已判分或待判分）。清掉重跑 = 只给失败的样本重新抽签，"
-              "会系统性抬高正确率，各臂被重抽的次数也不一样。")
+        print(f" {WARN} 其中 {biased} 条是已作答或状态未明的记录（含 timeout/exitN）。清掉重跑可能导致重抽，"
+              "会使各臂的比较失真。")
         if not getattr(a, "i_know_this_biases", False):
             print(f" {BAD} 没有改动任何文件。确实要这样做（例如确认是环境故障导致的 exit1）请加 --i-know-this-biases，"
                   "重跑后的记录会带 resampled 计数。")
@@ -1968,7 +1975,7 @@ def cmd_interim(a):
     need = int(os.environ.get("DSHB_MIN_PAIRS") or (10 if getattr(a, "suite", None) in ("quick", "plugin-stress") else 30))
     if n < need:
         print(f" {BAD} 只有 {n} 道题在各臂上都有有效结果（至少要 {need} 道才值得看区间）。")
-        print("    先补齐 stage1：重跑 python bench/bench.py stage1（只补缺的），或用 python bench/bench.py retry 清掉坏记录再跑。")
+        print("    先按原套件、批次和配置执行 stage1 --plan 核对缺口；待评答卷用 grade 补评，不要重抽。")
         return 2
     if clusters < analyze.MIN_CLUSTERS:
         print(f" {BAD} 只有 {clusters} 个独立题簇，期中分析至少需要 {analyze.MIN_CLUSTERS} 个。")
@@ -2150,7 +2157,7 @@ def main():
         if name == "retry":
             sp.add_argument("--status", default="provider_error",
                             help="要清掉的状态，逗号分隔，退出码精确匹配；all = 除 ok 以外全清（默认 provider_error）。"
-                                 "timeout/exitN 是有效失败样本，清它们要加 --i-know-this-biases")
+                                 "已作答或状态未明（含 timeout/exitN）需 --i-know-this-biases")
             sp.add_argument("--i-know-this-biases", dest="i_know_this_biases", action="store_true",
                             help="确认要清掉 timeout/exitN 这类有效失败样本并重抽（会抬高正确率，记录会带 resampled）")
             sp.add_argument("--runs", default="runs")
@@ -2204,8 +2211,14 @@ def main():
           "report": cmd_report, "status": cmd_status, "manifest": cmd_manifest, "gpqa": cmd_gpqa, "retry": cmd_retry,
           "suites": cmd_suites, "snapshot": cmd_snapshot,
           "leakcheck": lambda x: subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", tasks_dir_of(cfg_load() if os.path.exists(CONFIG) else {}, x)])}[a.cmd]
-    if a.cmd in ("report", "interim", "snapshot", "calibrate"):
-        name = {"snapshot": getattr(a, "runs", None), "calibrate": "runs_pre"}.get(a.cmd) or "runs"
+    if a.cmd == "calibrate":
+        # --apply 会更新正式题单和角色；不得与共享该题库的作答/设置并行。
+        with integrity.ledger_lock(os.path.join(ROOT, "runs", "_setup"), "_launch.lock"), \
+                integrity.maintenance_lock(os.path.join(ROOT, "runs_pre")), \
+                integrity.maintenance_lock(os.path.join(ROOT, "runs")):
+            sys.exit(fn(a) or 0)
+    if a.cmd in ("report", "interim", "snapshot"):
+        name = getattr(a, "runs", None) or "runs"
         with integrity.maintenance_lock(os.path.join(ROOT, name)):
             sys.exit(fn(a) or 0)
     if a.cmd in ("smoke", "pre", "stage1", "stage2", "setup", "grade"):

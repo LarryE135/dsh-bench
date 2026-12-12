@@ -208,9 +208,13 @@ def tag(port, value):
             hdrs["X-Tag-Token"] = TAG_TOKENS[port]
         req = urllib.request.Request(f"http://127.0.0.1:{port}/__tag", data=json.dumps({"tag": value}).encode(),
                                      method="POST", headers=hdrs)
-        LOCAL.open(req, timeout=5)
+        with LOCAL.open(req, timeout=5) as response:
+            if response.status != 204:
+                raise OSError(f"HTTP {response.status}")
     except Exception as ex:
-        print("  ! 记账代理没响应，这次的 token 将无法计入：", ex)
+        if value is not None:
+            raise ConnectionError(f"记账代理未确认答卷标签，未启动 DSH：{ex}") from ex
+        print("  ! 记账代理未确认清除标签：", ex)
 
 
 def load_tasks(tdir, split, grader_cmd=None):
@@ -347,7 +351,7 @@ def forgotten_counts(out_dir, arm_name, experiment_id, want_sha):
             continue
         if r.get("task_sha") and r["task_sha"] != want_sha[tid]:
             continue
-        if r.get("status") in {"provider_error", "dry", "interrupted", "leak_blocked", "crash"}:
+        if r.get("status") in outcomes.NO_ANSWER:
             continue  # 没有形成有效作答，补跑不是重抽。
         c.setdefault((tid, outcomes.checked_rep(r)), set()).add(r["rid"])
     return {k: len(v) for k, v in c.items()}
@@ -395,8 +399,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 log(f"  ! 续跑核对：{rtid} 存在无指纹的旧记录（跨外部套件/不同题源），将按当前题目重跑")
             continue
         key = (rtid, outcomes.checked_rep(r))
-        if key not in latest or outcomes.stamp(r) >= outcomes.stamp(latest[key]):
-            latest[key] = r
+        latest[key] = outcomes.resume_record(latest.get(key), r)
     # 补评不是重新作答；inline 也不能为修复判分故障再次抽样。
     done = {k for k, r in latest.items() if outcomes.completed(r) or r.get("status") == "work_missing"}
     if skipped_experiment:
@@ -407,6 +410,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     resampled = forgotten_counts(out_dir, arm_name, experiment["id"], want_sha)
     unverified = bool(cfg.get("_unverified"))
     pending = cfg.get("_pending")
+    halt = cfg.get("_halt_new")
     for rep in reps:
         order = tasks[:]; random.Random(f"{cfg['seed']}-order-{rep}").shuffle(order)  # 每轮题序随机，各臂用同一个随机序
         if cfg.get("stagger_arms", True) and order:
@@ -417,14 +421,16 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
         for t in order:
             rid = wdir = sdir = ldir = None  # 每题重置，出错时不会把上一题的目录/ID 当成这一题的
             retried = 0; prov_code = None; prov_msg = ""  # 供应商不可用的重试与证据
-            if stop is not None and stop.is_set():
+            if (stop is not None and stop.is_set()) or (halt is not None and halt.is_set()):
                 return n
             tid = t["task_id"]
             if (tid, rep) in done:
                 continue
             if pending is not None and (arm_name, tid, rep, want_sha[tid]) not in pending:
                 continue  # 预算检查后不因题库或断点变化擅自增加作答
-            try:  # 单题出错不能把整个槽静默停机（早期内部包打包丢空目录时就这样丢了 24 道题）
+            status = None
+            submitted = saved = False
+            try:
                 rid = isolation.new_id(); tdir = t.get("_task_dir") or os.path.join(tasks_dir, tid)
                 # 每题独占一层父目录：原来是 <tmp>/w/<rid>，所有 run 互为兄弟目录 —— env 模式下读权限不受限，
                 # 一句 `ls ..` 就能看到别的臂/别的遍已经写好的 ANSWER.txt / output.xlsx（P0-1）。
@@ -451,7 +457,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 n_common = len(cfg.get("common_patches", []))
                 leaks = leakcheck.filter_allowed(tid, preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg)), leakcheck.load_allow(tasks_dir))
                 ev_path, err_path = os.path.join(ldir, "events.jsonl"), os.path.join(ldir, "stderr.txt")
-                t0 = time.time(); tag(proxy_port, rid)
+                t0 = time.time()
                 # 审计 R-03：wall_s 只算最后一次真正跑 DSH 的时间；熔断排队、供应商退避、之前失败的尝试分开记
                 queue_s = backoff_s = 0.0; attempts_wall = []; attempt_windows = []; wall = 0.0
                 if leaks:
@@ -461,6 +467,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 elif dry_run:
                     status = "dry"
                 else:
+                    tag(proxy_port, rid)  # 必须先由本槽记账代理确认，不能带着上份答卷的标签作答
                     # 供应商抖动（503/429/账户池耗尽）不是这一臂答不出来，不能当失败样本。
                     # 先按 provider_retry 退避重试（每次重来都换一份干净工作目录），仍失败才记 provider_error。
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
@@ -468,7 +475,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         q0 = time.monotonic()
                         gate_wait()  # 熔断期间在这里排队，不白白烧运行
                         queue_s += time.monotonic() - q0
-                        if stop is not None and stop.is_set():
+                        if (stop is not None and stop.is_set()) or (halt is not None and halt.is_set()):
                             status = "interrupted"
                             break
                         if docker:
@@ -477,6 +484,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         a0 = time.time()
                         started = time.monotonic()
                         try:
+                            submitted = True
                             status = run_proc(cmd, wdir, run_env, t.get("timeout_s", 1200), ev_path, err_path,
                                               on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
                         finally:
@@ -515,7 +523,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             try: open(_p, "w").close()
                             except OSError: pass
                         gate_done()   # 重试会重新 gate_wait：不先还许可，每次供应商重试都永久泄漏一个并发位
-                tag(proxy_port, None)
+                if not dry_run and not leaks:
+                    tag(proxy_port, None)
                 isolation.unlink_node_modules(wdir)  # 先摘掉预装库的链接，判分器自己会挂
                 kit_problems = isolation.check_agent_nodekit(kit["src"], kit["dir"], kit["fp"], kit["src_fp"]) if kit else []
                 if kit_problems:
@@ -575,46 +584,46 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 if kit_problems:
                     rec["nodekit_tampered"] = kit_problems
                 integrity.append_jsonl(res_path, rec)
+                saved = True
                 gate_note(status != "provider_error")  # 供应商错误率过高时熔断器会降并发
                 n += 1
                 mark = ("·" if graded else "✘") if deferred else ("·" if outcomes.structural(rec) else ("✔" if rec["pass"] else "✘"))  # · = 已作答，待评分
                 log(f"[{arm_name} r{rep}] {tid:40s} {mark} {wall:6.0f}s {status}")
-            except Exception as ex:  # 单题异常：记一条 crash，继续跑下一题；不静默停机，也不假装成功
+            except Exception as ex:
+                # 一旦有可能产生费用，不能把收尾故障记成普通 crash 后自动重抽。
+                if halt is not None:
+                    halt.set()
+                if saved:
+                    raise  # 例如输出流关闭。账本已落盘，不追加第二种终态。
                 if wdir and os.path.isdir(wdir):
                     try:
                         isolation.unlink_node_modules(wdir)
-                    except Exception:
-                        pass
-                    try:  # 留给事后排查（判分器崩溃时，模型的产出就是证据），不留在工作区旁边
                         if ldir:
-                            os.makedirs(ldir, exist_ok=True); shutil.move(wdir, os.path.join(ldir, "work"))
-                    except Exception:
-                        pass
-                    shutil.rmtree(wdir, ignore_errors=True)
-                    try:
-                        os.rmdir(os.path.dirname(wdir))
+                            os.makedirs(ldir, exist_ok=True)
+                            target = os.path.join(ldir, "work")
+                            if not os.path.exists(target):
+                                shutil.move(wdir, target)
                     except OSError:
-                        pass
-                try:
-                    tag(proxy_port, None)  # 出错时把代理的标签摘掉，免得后续零散请求记到这次运行头上
-                    if sdir:
-                        shutil.rmtree(sdir, ignore_errors=True)
-                except Exception:
-                    pass
+                        pass  # 移动失败必须留下原件，包括跨盘移动只复制了一部分的情形。
+                    if os.path.isdir(wdir):
+                        log(f"  ! 归档不完整，请保留原工作目录：{wdir}")
+                if not dry_run:
+                    tag(proxy_port, None)
+                if sdir and not submitted:
+                    shutil.rmtree(sdir, ignore_errors=True)
                 rid = rid or isolation.new_id()
+                failure = "archive_error" if submitted else "crash"
                 rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),
                        "source": t.get("source"), "stratum": t.get("stratum"), "role": t.get("role"),
-                       "status": "crash", "wall_s": 0.0, "graded": False, "pass": False, "frac": 0.0,
-                       "detail": {"error": repr(ex)[:300], "traceback": traceback.format_exc()[-1500:]},
+                       "status": failure, "wall_s": None, "graded": False, "pass": False, "frac": 0.0,
+                       "detail": {"error": repr(ex)[:300], "traceback": traceback.format_exc()[-1500:],
+                                  "original_status": status},
                        "tag": rid, "ts": time.time(), "isolation": mode, "host": isolation.host_platform(cfg), "events": {}, "leak_suspect": False,
                        "retried": retried, "provider_status": None, "provider_msg": "",
                        "unverified": unverified, "plan": cfg.get("_plan"), "resampled": resampled.get((tid, rep), 0)}
-                try:
-                    integrity.append_jsonl(res_path, rec)
-                except OSError:
-                    pass
-                n += 1
-                log(f"[{arm_name} r{rep}] {tid:40s} ✘ CRASH {type(ex).__name__}: {str(ex)[:120]}")
+                log(f"[{arm_name} r{rep}] {tid:40s} ✘ {failure} rid={rid} {type(ex).__name__}: {str(ex)[:120]}；停止新作答")
+                integrity.append_jsonl(res_path, rec)
+                return n + 1
             finally:
                 gate_done()  # 无论这道题成功、失败还是崩了，都要把并发许可还回去
     return n
@@ -635,7 +644,10 @@ def main():
         ap.error("--reps 必须是互不重复的非负整数")
     with integrity.maintenance_lock(a.out):
         integrity.require_intact(a.out)
-        run_slot(dict(cfg, _unverified=True), a.arm, a.reps, a.split, a.tasks, a.out, a.proxy_port, a.only, a.dry_run)
+        halt = threading.Event()
+        run_slot(dict(cfg, _unverified=True, _halt_new=halt), a.arm, a.reps, a.split, a.tasks, a.out,
+                 a.proxy_port, a.only, a.dry_run)
+        return int(halt.is_set())
 
 
 if __name__ == "__main__":

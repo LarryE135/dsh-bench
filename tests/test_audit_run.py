@@ -1078,3 +1078,73 @@ def test_proxy_duration_uses_monotonic_clock(openai_proxy, monkeypatch):
     assert logged.wait(timeout=5)
     row = jl(log)[0]
     assert row['ts'] == 1000 and row['dur_s'] == 0.375
+
+
+@pytest.mark.parametrize('failure', ['events', 'move', 'ledger'])
+def test_archive_failure_keeps_answer_without_resampling(tmp_path, quiet_slot, monkeypatch, failure):
+    tasks = make_suite(tmp_path)
+    out = tmp_path / 'out'
+    calls = []
+    def run(cmd, cwd, *args, **kwargs):
+        calls.append(cwd)
+        (Path(cwd) / 'ANSWER.txt').write_text('2')
+        return 'ok'
+    def fail(*args, **kwargs):
+        raise OSError('simulated archive failure')
+    monkeypatch.setattr(run_bench, 'run_proc', run)
+    args = (slot_cfg(tmp_path), 'std', [0], 'all', str(tasks), str(out), 1)
+    with monkeypatch.context() as m:
+        if failure == 'move':
+            m.setattr(run_bench.shutil, 'move', fail)
+        elif failure == 'events':
+            m.setattr(run_bench, 'events_summary', fail)
+        else:
+            append = integrity.append_jsonl
+            def fail_once(path, row, **kwargs):
+                if row.get('status') == 'ok':
+                    fail()
+                append(path, row, **kwargs)
+            m.setattr(integrity, 'append_jsonl', fail_once)
+        run_bench.run_slot(*args)
+    saved = list(tmp_path.rglob('ANSWER.txt'))
+    assert len(saved) == 1 and saved[0].read_text() == '2'
+    rec = jl(next(out.glob('attempts_*.jsonl')))[-1]
+    assert rec['status'] == 'archive_error' and rec['detail']['original_status'] == 'ok'
+    assert not rec['graded']
+    with pytest.raises(SystemExit, match='archive_error'):
+        run_bench.run_slot(*args)
+    assert len(calls) == 1
+
+
+def test_unavailable_accounting_tag_stops_before_dsh(tmp_path, monkeypatch):
+    tasks = make_suite(tmp_path)
+    out = tmp_path / 'out'
+    calls = []
+    def unavailable(*a, **kw):
+        raise OSError('unavailable')
+    monkeypatch.setattr(run_bench.LOCAL, 'open', unavailable)
+    monkeypatch.setattr(run_bench.isolation, 'clean_env', lambda *args: {})
+    monkeypatch.setattr(run_bench, 'run_proc', lambda *a, **k: calls.append(1) or 'ok')
+    run_bench.run_slot(slot_cfg(tmp_path), 'std', [0], 'all', str(tasks), str(out), 1)
+    assert not calls
+    rec = jl(next(out.glob('attempts_*.jsonl')))[-1]
+    assert rec['status'] == 'crash' and not rec['graded']
+
+
+def test_inflight_answer_is_saved_when_another_slot_halts_new_work(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    halt = threading.Event()
+    calls = []
+
+    def in_flight(*args, **kwargs):
+        calls.append(1)
+        halt.set()  # 另一槽此时无法写入，不应抹掉本槽已经获得的答案
+        return 'ok'
+
+    monkeypatch.setattr(run_bench, 'run_proc', in_flight)
+    out = tmp_path / 'runs'
+    run_bench.run_slot(slot_cfg(tmp_path, _halt_new=halt), 'std', [0, 1], 'all', str(tasks), str(out), 1)
+    assert calls == [1]
+    rec, = jl(next(out.glob('attempts_*.jsonl')))
+    assert rec['status'] == 'ok' and rec['rep'] == 0
+    integrity.require_intact(str(out))

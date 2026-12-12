@@ -432,3 +432,86 @@ def test_missing_js_cache_blocks_only_new_js_answers(trial, monkeypatch, mode, c
     assert not trial.calls
     assert (rc != 0) == (mode == 'pending')
     assert ('Jest' in capsys.readouterr().out) == (mode != 'done')
+
+
+@pytest.mark.parametrize('terminal', ['ok', 'timeout', 'exit1', 'work_missing'])
+def test_clock_skew_never_bills_a_completed_cell_again(trial, terminal):
+    # 先失败，校时后已有答卷的 ts 反而更小。不得根据时间戳重抽，也不能静默复活旧成绩。
+    fault = seed(trial, 'provider_error')
+    answer = dict(fault, rid='B', ts=0.5, status=terminal, graded=terminal != 'work_missing')
+    integrity.append_jsonl(str(trial.out / 'attempts_y.jsonl'), answer)
+    trial.args.unverified = True
+    assert dispatch(trial) != 0 and not trial.calls
+    # 核对后明确移出供应商失败记录，旧的有效答卷仍占位。
+    opts = SimpleNamespace(runs='runs', status='provider_error', dry_run=False, purge_logs=False)
+    assert bench.cmd_retry(opts) == 0
+    trial.args.plan = True
+    trial.args.max_new = 0
+    assert dispatch(trial) == 0 and not trial.calls
+
+
+@pytest.mark.parametrize('status', ['archive_error', 'unknown', 'ok', 'exit1'])
+def test_uncertain_terminal_never_relaunches_automatically(trial, status):
+    row = dict(seed(trial), status=status, graded=False)
+    path = trial.out / 'attempts_x.jsonl'
+    path.write_text(json.dumps(row) + '\n', encoding='utf-8')
+    trial.args.unverified = True
+    assert dispatch(trial) != 0 and not trial.calls
+    opts = SimpleNamespace(runs='runs', status=status, dry_run=False, purge_logs=False, i_know_this_biases=False)
+    assert bench.cmd_retry(opts) == 2 and path.read_text().strip() == json.dumps(row)
+    opts.i_know_this_biases = True
+    assert bench.cmd_retry(opts) == 0
+    assert run_bench.forgotten_counts(str(trial.out), 'std', row['experiment']['id'], {'T': row['task_sha']}) == {('T', 0): 1}
+
+
+def test_uncertain_orphan_does_not_disappear_from_resume(trial):
+    row = seed(trial)
+    (trial.out / 'attempts_x.jsonl').unlink()  # 映射已落盘，答卷账本未写入
+    mapping = {k: row[k] for k in ('arm', 'task_id', 'rep', 'task_sha', 'rid')}
+    mapping['experiment_id'] = row['experiment']['id']
+    integrity.append_jsonl(str(trial.out / '_map.jsonl'), mapping)
+    integrity.append_jsonl(str(trial.out / 'usage_0.jsonl'), {'tag': 'A', 'status': 200, 'resp_model': 'm'})
+    trial.args.unverified = True
+    assert dispatch(trial) != 0 and not trial.calls
+    # 明确作废的运行仍有映射和用量，但不是孤立请求。
+    integrity.append_jsonl(str(trial.out / '_forgotten.jsonl'), row)
+    assert dispatch(trial) != 0 and trial.calls == ['health']
+
+
+@pytest.mark.parametrize('order', ['earlier_file', 'later_file'])
+def test_older_provider_failure_allows_normal_resume(trial, order):
+    fault = seed(trial, 'provider_error')
+    answer = dict(fault, rid='B', ts=2, status='ok', graded=True)
+    name = 'attempts_a.jsonl' if order == 'earlier_file' else 'attempts_z.jsonl'
+    integrity.append_jsonl(str(trial.out / name), answer)
+    trial.args.unverified = True
+    trial.args.plan = True
+    trial.args.max_new = 0
+    assert dispatch(trial) == 0 and not trial.calls
+
+
+@pytest.mark.parametrize('action', ['regrade', 'calibrate'])
+def test_damaged_ledger_cannot_replace_previous_scores_or_selection(trial, action):
+    row = seed(trial)
+    fp = trial.out / 'results_std_r0.jsonl'
+    integrity.append_jsonl(str(fp), dict(row, **{'pass': True}))
+    old = fp.read_bytes()
+    (trial.out / '_map.jsonl').write_bytes(b'{"rid":')
+    new_list = trial.root / 'selection.json'
+    cmd = (['grade_runs.py', '--regrade'] if action == 'regrade' else
+           ['calibrate.py', '--out', new_list, '--repeats', '1', '--arm', 'std'])
+    proc = cli(*cmd, '--runs', trial.out, '--tasks', trial.tasks)
+    assert proc.returncode and '_map.jsonl' in proc.stderr
+    assert fp.read_bytes() == old and not new_list.exists()
+
+
+@pytest.mark.parametrize('lock_name', ['runs', 'runs_pre', '_launch.lock'])
+def test_calibration_shares_launch_and_selection_locks(trial, monkeypatch, lock_name):
+    monkeypatch.setattr(sys, 'argv', ['bench.py', 'calibrate'])
+    monkeypatch.setattr(bench, 'cmd_calibrate', lambda a: pytest.fail('must not change an active selection'))
+    if lock_name == '_launch.lock':
+        lock = integrity.ledger_lock(str(trial.out / '_setup'), lock_name)
+    else:
+        lock = integrity.ledger_lock(str(trial.root / lock_name))
+    with lock, pytest.raises(SystemExit, match='lock'):
+        bench.main()
