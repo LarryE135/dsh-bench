@@ -86,7 +86,21 @@ def t_sleep(sec, stop=None):
 
 
 def load_cfg(path):
-    cfg = json.load(open(path, encoding="utf-8"))
+    def unique(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise SystemExit(f"配置 {path} 有重复键 {k}，请只保留一个值")
+            obj[k] = v
+        return obj
+
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f, object_pairs_hook=unique)
+    except (OSError, ValueError) as ex:
+        raise SystemExit(f"不能读取配置 {path}：{ex}") from ex
+    if not isinstance(cfg, dict) or any(k in cfg for k in ("_experiment", "_docker_image", "_pending")):
+        raise SystemExit("配置必须是 JSON 对象，不得填写 runner 的内部运行字段")
     cfg["_dir"] = os.path.dirname(os.path.abspath(path))
     return cfg
 
@@ -365,6 +379,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     wroot, sroot = isolation.work_root(cfg), isolation.state_root(cfg); LEAK = leak_patterns(); n = 0
     resampled = forgotten_counts(out_dir, arm_name, experiment["id"], want_sha)
     unverified = bool(cfg.get("_unverified"))
+    pending = cfg.get("_pending")
     for rep in reps:
         order = tasks[:]; random.Random(f"{cfg['seed']}-order-{rep}").shuffle(order)  # 每轮题序随机，各臂用同一个随机序
         if cfg.get("stagger_arms", True) and order:
@@ -380,6 +395,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
             tid = t["task_id"]
             if (tid, rep) in done:
                 continue
+            if pending is not None and (arm_name, tid, rep, want_sha[tid]) not in pending:
+                continue  # 预算检查后不因题库或断点变化擅自增加作答
             try:  # 单题出错不能把整个槽静默停机（早期内部包打包丢空目录时就这样丢了 24 道题）
                 rid = isolation.new_id(); tdir = t.get("_task_dir") or os.path.join(tasks_dir, tid)
                 # 每题独占一层父目录：原来是 <tmp>/w/<rid>，所有 run 互为兄弟目录 —— env 模式下读权限不受限，
@@ -584,7 +601,11 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="不调 DSH，只检查流程")
     a = ap.parse_args()
     cfg = load_cfg(a.config)
-    run_slot(cfg, a.arm, a.reps, a.split, a.tasks, a.out, a.proxy_port, a.only, a.dry_run)
+    if any(r < 0 for r in a.reps) or len(set(a.reps)) != len(a.reps):
+        ap.error("--reps 必须是互不重复的非负整数")
+    with integrity.maintenance_lock(a.out):
+        integrity.require_intact(a.out)
+        run_slot(dict(cfg, _unverified=True), a.arm, a.reps, a.split, a.tasks, a.out, a.proxy_port, a.only, a.dry_run)
 
 
 if __name__ == "__main__":

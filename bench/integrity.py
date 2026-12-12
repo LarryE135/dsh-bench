@@ -12,6 +12,8 @@
   python bench/integrity.py --runs runs_pre --want 110
 """
 import argparse
+import contextlib
+import time
 import collections
 import glob
 import json
@@ -29,25 +31,114 @@ for _s in (sys.stdout, sys.stderr):
 _APPEND_LOCK = threading.Lock()
 
 
+class RunLock:
+    """同一个 runs/ 目录同一时刻只允许一个 bench 进程作答：两个窗口同时 stage1 会各跑一遍同一组 (臂,题,遍)，
+    重复花钱、记录交错写入（代理端口靠 port_free 自动 +1，不会报错）。锁在 <runs>/_run.lock 上，进程退出自动释放。"""
+    def __init__(self, out_dir, name="_run.lock"):
+        self.path = os.path.join(out_dir, name); self.fd = None
+
+    def acquire(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        try:
+            os.ftruncate(fd, 0); os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, f"{os.getpid()} {time.strftime('%Y-%m-%dT%H:%M:%S')}\n".encode())
+        except OSError:
+            pass
+        self.fd = fd
+        return True
+
+    def holder(self):
+        try:
+            return open(self.path, encoding="utf-8", errors="replace").read().strip()
+        except OSError:
+            return "?"
+
+    def release(self):
+        if self.fd is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(self.fd); self.fd = None
+
+
+@contextlib.contextmanager
+def ledger_lock(runs, name="_run.lock"):
+    lock = RunLock(runs, name)
+    if not lock.acquire():
+        raise SystemExit(f"目录 {runs} 正在作答、评分或维护（{name}）。请等进程退出后重试。")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def maintenance_lock(runs):
+    """修改/冻结多份账本时，先锁作答再锁评分；不等锁，不破坏旧进程的锁文件。"""
+    with ledger_lock(runs), ledger_lock(runs, "_grade.lock"):
+        yield
+
+
+def damaged_ledgers(runs):
+    """保守检查：损坏行的实验、臂和 tag 均不可知，不能将其当成没答过或没花钱。"""
+    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl"):
+        for fp in sorted(glob.glob(os.path.join(runs, pattern))):
+            with open(fp, "rb") as f:
+                for n, raw in enumerate(f, 1):
+                    if raw.strip() and not isinstance(parse_line(raw), dict):
+                        yield f"{os.path.basename(fp)}:{n}"
+                        break
+
+
+def require_intact(runs):
+    bad = list(damaged_ledgers(runs))
+    if bad:
+        raise SystemExit("账本存在损坏行，先备份并核查，避免重抽或漏账：" + "、".join(bad[:6])
+                         + f'。运行 python bench/integrity.py --runs "{runs}"')
+
+
+def parse_line(raw):
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return None
+
+
 def iter_jsonl_raw(path):
-    """逐行读 jsonl（审计 R-06）：二进制读、每行按 utf-8 replace 解码，解析失败给 None，不抛异常。
+    """逐行读 jsonl（审计 R-06）：二进制读、每行严格按 utf-8 解码，解析失败给 None，不抛异常。
 
     产出 (原始行字节（不含换行）, 解析出的对象或 None)。最后一行被截断在多字节字符中间时，
     文本模式 open() 迭代会直接抛 UnicodeDecodeError，把续跑与对账整个带崩；这里只把那一行当坏行。"""
     try:
         f = open(path, "rb")
-    except OSError:
+    except FileNotFoundError:
         return
     with f:
         for raw in f:
             line = raw.rstrip(b"\r\n")
             if not line.strip():
                 continue
-            try:
-                obj = json.loads(line.decode("utf-8", "replace"))
-            except ValueError:
-                obj = None
-            yield line, obj
+            yield line, parse_line(line)
 
 
 def iter_jsonl(path):
@@ -75,7 +166,8 @@ def append_jsonl(path, rec, ensure_ascii=False, fsync=True):
         try:
             if not _ends_with_newline(fd):
                 data = b"\n" + data
-            os.write(fd, data)
+            if os.write(fd, data) != len(data):
+                raise OSError(f"写入不完整：{path}")
             if fsync:
                 try:
                     os.fsync(fd)
@@ -100,7 +192,7 @@ def rewrite_jsonl(path, raw_lines):
 
 
 def broken_lines(path):
-    """返回 (保留的行, 坏行字节)。坏行 = 不是合法 JSON 的行。"""
+    """返回 (保留的行, 坏行字节)。坏行 = 不是合法 UTF-8 JSON 对象的行。"""
     raw = open(path, "rb").read()
     if not raw:
         return [], b""
@@ -108,10 +200,9 @@ def broken_lines(path):
     for line in raw.split(b"\n"):
         if not line.strip():
             continue
-        try:
-            json.loads(line.decode("utf-8", "replace"))
+        if isinstance(parse_line(line), dict):
             keep.append(line)
-        except Exception:
+        else:
             bad += line + b"\n"
     return keep, bad
 
@@ -120,7 +211,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", default="runs", help="runs 目录（默认 runs）")
     ap.add_argument("--fix", action="store_true", help="真改文件：丢掉坏行，坏行备份到 <file>.bad")
-    ap.add_argument("--want", type=int, default=0, help="每题期望的遍数（给 0 则不判「没跑满」）")
+    ap.add_argument("--want", type=int, default=0, help="每个已观察到的臂×遍期望的作答行数（仅粗查，不替代阶段对账）")
     a = ap.parse_args()
 
     runs = os.path.abspath(a.runs)
@@ -128,6 +219,13 @@ def main():
         print("找不到 runs 目录：" + runs)
         return 2
 
+    if a.fix:
+        with maintenance_lock(runs):
+            return inspect_ledgers(runs, a)
+    return inspect_ledgers(runs, a)
+
+
+def inspect_ledgers(runs, a):
     fixed = []
     for fp in sorted(glob.glob(os.path.join(runs, "*.jsonl"))):
         keep, bad = broken_lines(fp)
@@ -135,10 +233,12 @@ def main():
             continue
         fixed.append((os.path.basename(fp), len(bad.splitlines()), len(keep)))
         if a.fix:
-            with open(fp, "wb") as f:
-                f.write(b"\n".join(keep) + (b"\n" if keep else b""))
+            # 必须先持久化证据，备份失败时原件保持不动。
             with open(fp + ".bad", "ab") as f:
                 f.write(bad)
+                f.flush()
+                os.fsync(f.fileno())
+            rewrite_jsonl(fp, keep)
 
     print("坏行检查（%s）：%s" % (runs, "已修" if a.fix else "只报告，加 --fix 才改"))
     if fixed:
@@ -172,8 +272,11 @@ def main():
             for arm, rep, n in sorted(short):
                 print("  %-4s r%s 只有 %d/%d" % (arm, rep, n, a.want))
             return 1
-    return 0
+    return int(bool(fixed) and not a.fix)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except OSError as ex:
+        sys.exit(f"账本操作失败，停止处理：{ex}")

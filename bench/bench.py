@@ -14,7 +14,7 @@
 
 所有命令都可以中断后重跑：已经跑过的 (臂, 题, 第几次) 自动跳过。
 """
-import argparse, atexit, collections, csv, glob, json, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time
+import argparse, atexit, collections, csv, glob, json, math, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time
 
 os.environ.setdefault("PYTHONUTF8", "1")
 for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 之类字符时不崩，最多显示成 ?
@@ -94,8 +94,87 @@ def pool_summary(pool, all_tasks):
     return (f"候选池 {len(pool)} 题（{parts}）/ 题目目录共 {len(all_tasks)} 题" + (f"（另有 {extra}）" if extra else ""))
 
 
+def check_version(cfg, version):
+    """按完整版本匹配，避免 0.2.1 错配 0.2.10 或 0.2.1-rc.1。"""
+    pin = cfg.get("dsh_version_pin")
+    if not version or not str(version).strip():
+        raise SystemExit("不能确认 DSH 版本；先检查 dsh --version 和 dsh_command")
+    if pin:
+        import preset_fidelity
+        if not isinstance(pin, str) or not (pin == version or pin == preset_fidelity.version_of(version)):
+            raise SystemExit(f"DSH 实测版本 {version!r} 与 dsh_version_pin={pin!r} 不符")
+
+
+def validate_launch(cfg):
+    """仅做本地校验。不要用 int()/bool() 把拼错的配置静默变成另一项实验。"""
+    import analyze
+    from urllib.parse import urlsplit
+
+    def number(key, default, lo, hi, *, integer=True):
+        v = cfg.get(key, default)
+        numeric = type(v) is int or (not integer and type(v) is float and math.isfinite(v))
+        if not numeric or not lo <= v <= hi:
+            raise SystemExit(f"{key} 需为 {lo}–{hi} 之间的{'整数' if integer else '有限数'}")
+
+    if cfg.get("isolation", "env") not in ("env", "docker"):
+        raise SystemExit("isolation 只能是 env 或 docker")
+    if str(cfg.get("grading", "after")).lower() not in ("after", "manual", "inline"):
+        raise SystemExit("grading 只能是 after、manual 或 inline")
+    arms = cfg.get("arms")
+    if not isinstance(arms, dict) or not arms or any(not isinstance(a, dict) or not n.strip() or
+            type(a.get("enabled", True)) is not bool for n, a in arms.items()):
+        raise SystemExit("arms 需为非空的臂配置；enabled 必须是布尔值")
+    if not active_arms(cfg) or (cfg.get("base_arm") or "std") not in arms:
+        raise SystemExit("请注册正确的 base_arm 并至少启用一个臂（冻结基线可注册后停用）")
+    for name in active_arms(cfg):
+        port = arms[name].get("proxy_port")
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise SystemExit(f"{name}.proxy_port 需为 1–65535 的整数")
+    if type(cfg.get("seed")) is not int:
+        raise SystemExit("seed 必须是整数")
+    for key, default in (("max_parallel", 4), ("slot_shards", 1), ("provider_health_probes", 3),
+                         ("provider_fail_threshold", 3), ("pre_repeats", 2)):
+        number(key, default, 1, 10000)
+    number("proxy_base_port", 8700, 1, 65535)
+    number("provider_probe_s", 30, 1, 86400, integer=False)
+    number("provider_retry", 3, 0, 100)
+    number("margin", 5, 0, 100, integer=False)
+    number("failure_rate_warn_pp", 10, 0, 100, integer=False)
+    if cfg.get("grade_time_scale") is not None:
+        number("grade_time_scale", 1, .25, 20, integer=False)
+    else:
+        try:
+            grade.time_scale()
+        except RuntimeError as ex:
+            raise SystemExit(str(ex)) from ex
+    cmd = cfg.get("dsh_command")
+    if cmd is not None and (not isinstance(cmd, list) or not cmd or any(not isinstance(k, str) or not k for k in cmd)):
+        raise SystemExit("dsh_command 必须是非空字符串数组或 null")
+    stages = cfg.get("stages", {})
+    end = cfg.get("final_stage")
+    if not isinstance(stages, dict) or (end is not None and (end not in ("stage1", "stage2") or end not in stages)):
+        raise SystemExit("final_stage 必须对应已配置的 stage1 或 stage2")
+    for name, st in stages.items():
+        if name not in ("stage1", "stage2") or not isinstance(st, dict):
+            raise SystemExit(f"无效的阶段配置：{name}")
+        names = st.get("arms", list(arms))
+        if (not isinstance(names, list) or not names or any(not isinstance(n, str) or n not in arms for n in names)
+                or len(set(names)) != len(names)):
+            raise SystemExit(f"{name}.arms 必须是非空、已注册、不重复的臂名列表")
+        lo, hi, slots = st.get("rep_from"), st.get("rep_to"), st.get("slots_per_arm", 1)
+        if (any(type(n) is not int for n in (lo, hi, slots)) or not 0 <= lo < hi or slots < 1):
+            raise SystemExit(f"{name} 遍次范围或 slots_per_arm 无效")
+    spec = isolation.provider_spec(cfg)
+    url = urlsplit(cfg.get("upstream") or spec["default_upstream"])
+    if url.scheme not in ("http", "https") or not url.hostname or url.port == 0:
+        raise SystemExit("upstream 需为有效的 http(s) 地址")
+    isolation.reasoning_spec(cfg)
+    analyze.load_price(CONFIG)
+
+
 def cmd_doctor(a):
     cfg = cfg_load(); bad = 0
+    validate_launch(cfg)
 
     def row(ok, what, hint=""):
         nonlocal bad
@@ -143,9 +222,8 @@ def cmd_doctor(a):
         dsh = run_bench.resolve_dsh(cfg); rc, out, err = sh(dsh + ["--version"], timeout=120, env=locals().get("env"))
         ver = (out or err).strip().splitlines()[-1] if (out or err).strip() else "?"
         row(rc == 0, f"dsh {ver}  （命令：{' '.join(dsh)}）", "npm i -g @deepseek-ai/dsh")
-        pin = cfg.get("dsh_version_pin", "")
-        if pin and not pin.startswith("填") and pin not in ver:
-            row(False, f"dsh 版本与 config 里锁定的 {pin} 不一致", "各臂必须用同一个 DSH 版本；要么升级/降级，要么改 dsh_version_pin")
+        if rc == 0:
+            check_version(cfg, (out or err).strip())
     except SystemExit as ex:
         row(False, "dsh", str(ex))
     spec = isolation.provider_spec(cfg)
@@ -333,19 +411,32 @@ def boot_probe(cfg, arm, sdir):
     这种失效键是在启动时才抛 ValidationError（退出码 1），金丝雀照样全 ✔ —— 冒烟前发现不了，
     等于白跑。探针把 baseURL 指向没有服务在听的端口，因此不会真的调用模型、不花钱。
     返回 (ok, 说明)。"""
-    port = cfg["arms"][arm]["proxy_port"]
     docker = cfg.get("isolation", "env") == "docker"
-    base = isolation.base_url(cfg, port, docker)
-    patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(sdir, "s"), os.path.join(sdir, "t"))
-    cmd = run_bench.resolve_dsh(cfg) + ["--profile", isolation.profile_of(cfg, arm)] + \
-        sum((["--patch", p] for p in patches), []) + ["--json", "ok"]
-    rc, out, err = sh(cmd, timeout=180, env=isolation.clean_env(cfg, isolation.dsh_home(cfg, docker), leakcheck.RX))
+    prof = isolation.profile_of(cfg, arm)
+    # 占住但不监听随机本机端口，避免恰好把探针发给另一个进程的记账代理。
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        base = isolation.base_url(cfg, reserved.getsockname()[1], False)
+        state = isolation.C_STATE if docker else sdir
+        patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(state, "s"), os.path.join(state, "t"))
+        env = isolation.clean_env(cfg, isolation.dsh_home(cfg, docker), leakcheck.RX)
+        if docker:
+            cmd = isolation.docker_cmd(cfg, "probe-" + isolation.new_id(), prof, sdir, sdir, patches, env, "ok", net="none")
+            env = isolation.docker_cli_env(cfg, env)
+        else:
+            cmd = (run_bench.resolve_dsh(cfg) + ["--profile", prof]
+                   + sum((["--patch", p] for p in patches), []) + ["--json", "ok"])
+        rc, out, err = sh(cmd, timeout=180, env=env)
+    if rc in (124, 125, 126, 127) or rc < 0:
+        return False, f"启动探针超时或未能启动（退出码 {rc}）"
     blob = (err or "") + "\n" + (out or "")
-    bad = [k for k in PROBE_BAD if k in blob]
+    bad = [k for k in (*PROBE_BAD, "validationerror") if k in blob.lower()]
     if bad:
-        first = next((l.strip() for l in blob.splitlines() if any(k in l for k in bad)), "")
+        first = next((l.strip() for l in blob.splitlines() if any(k in l.lower() for k in bad)), "")
         return False, f"启动失败（{', '.join(bad)}）：{first[:300]}"
-    return True, "启动到模型调用前正常（配置合法）"
+    if rc == 0 or not re.search(r"refused|econnrefused|fetch failed|connect(?:ion)? (?:error|failed)|cannot connect|拒绝连接|无法连接|10061", blob, re.I):
+        return False, f"探针没有观察到预期的离线连接失败（退出码 {rc}），不能确认已到模型调用阶段，请核查 dsh 日志"
+    return True, "已启动到模型调用阶段（离线端口拒绝连接）"
 
 
 def copy_credentials(home):
@@ -434,6 +525,10 @@ def verified_path(experiment_id):
     return os.path.join(ROOT, "runs", "_setup", f"verified_{experiment_id}.json")
 
 
+def setup_policy(cfg):
+    return provenance.digest({arm: cfg["arms"][arm].get("expect", {}) for arm in active_arms(cfg)})
+
+
 def write_verified(cfg, out, info):
     """审计 R-05：setup 全绿时按实验 id 落一个通行证；之后 smoke/pre/stage 只认这个实验 id 的通行证。
     setup 之后改了覆盖层/插件/DSH 版本，实验 id 就变了，通行证自然失效，必须重新 setup（或显式 --unverified）。"""
@@ -443,7 +538,11 @@ def write_verified(cfg, out, info):
         fp = os.path.join(out, f"{arm}.dump.txt")
         if os.path.isfile(fp):
             dumps[arm] = provenance.file_digest(fp)
-    rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": info.get("dsh_version"),
+    check_version(cfg, exp.get("dsh_version"))
+    if exp["dsh_version"] != info.get("dsh_version", "")[:240] or set(dumps) != set(active_arms(cfg)):
+        raise SystemExit("setup 的 DSH 版本发生变化或合成配置不完整")
+    rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": exp["dsh_version"],
+           "policy": setup_policy(cfg), "host": isolation.host_platform(cfg),
            "dump_sha256": dumps, "fidelity": info.get("fidelity", {})}
     path = verified_path(exp["id"])
     with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -458,7 +557,21 @@ def check_verified(cfg):
         return True
     exp = (cfg.get("_experiment") or {}).get("id")
     if exp and os.path.isfile(verified_path(exp)):
-        return True
+        path = verified_path(exp)
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+            dumps = rec.get("dump_sha256")
+            if (rec.get("experiment_id") == exp and rec.get("policy") == setup_policy(cfg)
+                    and rec.get("host") == isolation.host_platform(cfg)
+                    and rec.get("dsh_version") == cfg["_experiment"]["dsh_version"]
+                    and set(dumps) == set(active_arms(cfg))
+                    and all(provenance.file_digest(os.path.join(os.path.dirname(path), f"{arm}.dump.txt")) == sha
+                            for arm, sha in dumps.items())):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        print(f" {WARN} setup 记录无效或配置/平台已变化，请重新 setup。")
     if cfg.get("_unverified"):
         print(f" {WARN} --unverified：实验 {exp} 没有 setup 全绿的记录（金丝雀/保真/启动探针没过或没跑），"
               "照样开跑；每条记录都会带 unverified=true，报告头会标出来")
@@ -470,7 +583,9 @@ def check_verified(cfg):
 
 
 def cmd_setup(a):
-    cfg = cfg_load(); out = os.path.join(ROOT, "runs", "_setup"); os.makedirs(out, exist_ok=True)
+    cfg = cfg_load()
+    validate_launch(cfg)
+    out = os.path.join(ROOT, "runs", "_setup"); os.makedirs(out, exist_ok=True)
     docker = cfg.get("isolation", "env") == "docker"; info = {"isolation": "docker" if docker else "env", "profiles": {}, "arms": {}}
     home = isolation.dsh_home(cfg, docker); os.makedirs(home, exist_ok=True)
     print(f"隔离模式：{info['isolation']}；专用 DSH_HOME：{home}")
@@ -485,7 +600,10 @@ def cmd_setup(a):
             if k in os.environ:
                 env[k] = os.environ[k]
         rc, ver, err = sh(dsh + ["--version"], env=env)   # 走同一份清洗后环境（含 config.env，例如 ELECTRON_RUN_AS_NODE）
+    if rc != 0:
+        raise SystemExit(f"dsh --version 失败（退出码 {rc}），不创建评测配置")
     info["dsh_version"] = (ver or err).strip(); print(f"DSH {info['dsh_version']}")
+    check_version(cfg, info["dsh_version"])
     for prof, plugins in profiles_of(cfg).items():
         print(f"== profile {prof}：从 headless 模板新建" + (f"，安装 {', '.join(plugins)}" if plugins else ""))
         if docker:
@@ -510,6 +628,12 @@ def cmd_setup(a):
         preinstall_js(os.path.join(HERE, "..", "docker", "nodekit-package.json"))
     elif not has_js:
         print("== 题包里没有 JS 题，跳过 JS 测试工具预装")
+    # 同一实验重新验证失败时，不能继续沿用旧的全绿通行证。
+    exp = run_bench.prepare_experiment(cfg)["_experiment"]
+    try:
+        os.remove(verified_path(exp["id"]))
+    except FileNotFoundError:
+        pass
     print("== 合成配置金丝雀")
     allok = True; fid_skipped = False
     for arm in active_arms(cfg):
@@ -587,7 +711,7 @@ def upstream_key(cfg):
 
 def probe_upstream(cfg, timeout=90):
     """打一发 max_tokens=1 的探测请求：只关心“上游能不能出 token”。
-    不用 DSH 自身探测——启动一次要几秒、还会写会话与状态；这里只要一个 HTTP 响应码。"""
+    不用 DSH 自身探测。核对非流式响应结构和指定版本，避免错误页以 200 放行。"""
     import urllib.error, urllib.request
     spec = isolation.provider_spec(cfg)
     up = (cfg.get("upstream") or spec["default_upstream"]).rstrip("/")
@@ -608,7 +732,25 @@ def probe_upstream(cfg, timeout=90):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 本机地址不能被系统代理劫走
     try:
         with opener.open(req, timeout=timeout) as r:
-            return True, getattr(r, "status", 200), ""
+            status = getattr(r, "status", 200)
+            try:
+                data = json.loads(r.read(1024 * 1024 + 1))
+            except (ValueError, UnicodeError):
+                return False, status, "探测没有返回合法的模型 JSON"
+            if not isinstance(data, dict) or data.get("error") or data.get("type") == "error":
+                return False, status, "上游返回错误对象，而非模型响应"
+            if spec["protocol"] == "openai":
+                choices = data.get("choices")
+                good = (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                        and isinstance(choices[0].get("message"), dict))
+            else:
+                good = isinstance(data.get("content"), list)
+            if not good:
+                return False, status, "响应与所选 provider 协议不符"
+            expected = cfg.get("model_version_expected")
+            if expected and data.get("model") != expected:
+                return False, status, "探测返回模型与 model_version_expected 不符或缺失"
+            return True, status, ""
     except urllib.error.HTTPError as ex:
         try:
             msg = ex.read()[:300].decode("utf-8", "replace")
@@ -633,6 +775,9 @@ def health_gate(cfg):
         else:
             streak = 0; last = f"{code} {msg[:160]}"
             print(f" {WARN} 上游探测失败：{last}")
+            if code in (400, 401, 403, 404, 422) or (type(code) is int and 200 <= code < 300):
+                print(f" {BAD} 配置、协议或模型不匹配，不重复探测，请先核实。")
+                return False
         time.sleep(2 if ok else 10)
     print(f" {BAD} 上游健康闸门未通过（最后一次：{last}）。这一轮不启动：上游不可用时开跑只会烧数据。")
     return False
@@ -656,7 +801,9 @@ class Gate:
         self.path = os.path.join(out_dir, "_gate.jsonl")
         self._stop = threading.Event(); self._fails = 0; self._streak = 0
         self._ev = []; self._lock = threading.Lock(); self._held = {}
-        self._th = threading.Thread(target=self._loop, daemon=True); self._th.start()
+        self._th = threading.Thread(target=self._loop, daemon=True)
+        if not cfg.get("_no_gate"):
+            self._th.start()
 
     def _log(self, event, **kw):
         rec = {"ts": round(time.time(), 1), "iso": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event, **kw}
@@ -806,54 +953,7 @@ def _rel(p):
 
 
 # ---------------------------------------------------------------- 运行目录锁（审计 R-16）
-class RunLock:
-    """同一个 runs/ 目录同一时刻只允许一个 bench 进程作答：两个窗口同时 stage1 会各跑一遍同一组 (臂,题,遍)，
-    重复花钱、记录交错写入（代理端口靠 port_free 自动 +1，不会报错）。锁在 <runs>/_run.lock 上，进程退出自动释放。"""
-    def __init__(self, out_dir):
-        self.path = os.path.join(out_dir, "_run.lock"); self.fd = None
-
-    def acquire(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            return False
-        try:
-            os.ftruncate(fd, 0); os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, f"{os.getpid()} {time.strftime('%Y-%m-%dT%H:%M:%S')}\n".encode())
-        except OSError:
-            pass
-        self.fd = fd
-        return True
-
-    def holder(self):
-        try:
-            return open(self.path, encoding="utf-8", errors="replace").read().strip()
-        except OSError:
-            return "?"
-
-    def release(self):
-        if self.fd is None:
-            return
-        try:
-            if os.name == "nt":
-                import msvcrt
-                os.lseek(self.fd, 0, os.SEEK_SET)
-                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(self.fd); self.fd = None
+RunLock = integrity.RunLock
 
 
 def install_console_close_handler(on_close):
@@ -945,11 +1045,64 @@ def run_slots(cfg, plan, split, out_dir, only=None, tasks_dir=None):
         isolation.release_nodekits()
 
 
+def pending_grid(cfg, plan, tasks, tdir, out_dir):
+    """与运行槽使用同一原始答卷口径。预算只针对尚需作答的格，不以评分条数代替。"""
+    integrity.require_intact(out_dir)
+    sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tdir, t["task_id"]))
+           for t in tasks}
+    sources = {t["task_id"]: t.get("source") for t in tasks}
+    exp = cfg["_experiment"]["id"]
+    ext = is_external_dir(tdir)
+    latest = latest_records(out_dir, prefer_attempt=True, predicate=lambda r: (
+        provenance.experiment_id(r) == exp and _rec_matches_suite(r, sha, sources, ext)))
+    want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
+    if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
+        raise SystemExit("运行计划有重复的臂、题或遍次")
+    pending = set()
+    for k in want:
+        old = latest.get(k)
+        if old and (outcomes.completed(old) or old.get("status") == "work_missing"):
+            if old.get("host") and old["host"] != isolation.host_platform(cfg):
+                raise SystemExit(f"{k} 已存在另一平台 {old['host']} 的答卷，请分目录测试，不能跨平台续跑")
+            continue
+        pending.add((*k, sha[k[1]]))
+    print(f"实验 {exp}：计划 {len(want)} 份，已有 {len(want) - len(pending)} 份，待作答 {len(pending)} 份。")
+    by_arm = collections.Counter(k[0] for k in pending)
+    print("待作答分臂：" + "、".join(f"{name} {n}" for name, n in sorted(by_arm.items()))
+          if pending else "无需调用上游，仅核对账本或补评。")
+    cap = cfg.get("_max_new")
+    if cap is not None and (cap < 0 or len(pending) > cap):
+        print(f" {BAD} 待作答数超过 --max-new {cap} 或上限无效，未请求上游。")
+        raise SystemExit(2)
+    return pending
+
+
 def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, mode, tasks):
     cfg = run_bench.prepare_experiment(cfg)
     experiment = cfg["_experiment"]
-    if not check_verified(cfg):  # 审计 R-05：setup 的金丝雀/保真/启动探针是门禁，不是建议
+    if cfg.get("_require_verified"):
+        check_version(cfg, experiment.get("dsh_version"))
+    if not check_verified(cfg):
         return False
+    with integrity.ledger_lock(out_dir, "_grade.lock"):
+        if cfg.get("_require_verified"):
+            pending = pending_grid(cfg, plan, tasks, tdir, out_dir)
+            if cfg.get("_plan_only"):
+                print("仅核对计划：未探测上游、未作答、未评分。作答份数不是 API 请求数或金额上限。")
+                return True
+            cfg = dict(cfg, _pending=pending)
+            if pending and not cfg.get("_no_gate") and not health_gate(cfg):
+                return False
+        if cfg.get("_pending", True):
+            if not _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
+                return False
+        if cfg.get("_require_verified"):
+            integrity.require_intact(out_dir)
+    # 自动评分在子进程里取得 _grade.lock；_run.lock 保持到最终对账。
+    return _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks)
+
+
+def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     slot_counts = collections.Counter(e[0] for e in plan)
     if shards > 1:
@@ -1001,8 +1154,10 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
             slot_only = entry[2] if len(entry) > 2 else None
             first_slot.setdefault(arm, i)  # 每个臂的第一个槽用它配置的端口，同臂后续槽用 base+50+i
             port = cfg["arms"][arm]["proxy_port"] if first_slot[arm] == i else base + 50 + i
+            if port > 65535:
+                port = 8700
             while port in used or not port_free(port):
-                port += 1
+                port = 1024 if port == 65535 else port + 1
             used.add(port)
             log_name = f"usage_{arm}_r{reps[0]}.jsonl" if slot_only is None else f"usage_{arm}_r{reps[0]}_s{i}.jsonl"
             token = isolation.new_id() + isolation.new_id()  # /__tag 令牌，只在本进程里（审计 R-08）
@@ -1069,7 +1224,12 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
               "上游断开的那次请求在用量日志里记为 incomplete，按已收到的部分记账）")
     if rejected:
         print(f" {WARN} 记账代理拒绝了 {rejected} 次没带令牌的改标签请求（/__tag）：被测进程试图改记账标签，记账未受影响")
-    # 先对账，再决定是否评分。上一轮先花 25 分钟把 844 份空答卷评成“错”才报错，纯属浪费。
+    return True
+
+
+def _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks):
+    experiment = cfg["_experiment"]
+    # 执行前的逻辑计划不分片，覆盖每个臂×题×遍恰好一次。
     is_ext = is_external_dir(tdir)
     want_sha = {t["task_id"]: external_suite.task_fingerprint(t, t.get("_task_dir") or os.path.join(tdir, t["task_id"])) for t in tasks}
     want_src = {t["task_id"]: t.get("source") for t in tasks}
@@ -1078,8 +1238,7 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
     # 而 leak_blocked/dry 也被算成“完成”。这里以每个 (臂, 题, 重复) 的**最后一条**记录为准，只有真正判过分才算完成。
     last = latest_records(out_dir, prefer_attempt=mode != "inline", predicate=lambda r: (
         provenance.experiment_id(r) == experiment["id"] and _rec_matches_suite(r, want_sha, want_src, is_ext)))
-    want = [(e[0], t["task_id"], rep) for e in plan for rep in e[1] for t in tasks
-            if len(e) <= 2 or t["task_id"] in e[2]]  # 分片后每片只对账自己负责的题，避免重复计数
+    want = [(arm, t["task_id"], rep) for arm, reps in plan for rep in reps for t in tasks]
     missing = [k for k in want if k not in last]
     bad = {}
     for k in want:
@@ -1187,8 +1346,14 @@ def tool_surface(out_dir, run_ids):
 
 def gated(cfg, a):
     """命令行入口开跑：要求 setup 通行证（审计 R-05）；--unverified 显式放行并在每条记录上标注。"""
+    validate_launch(cfg)
     cfg = dict(cfg)
+    if cfg.get("grade_time_scale") is not None and run_bench.grading_mode(cfg) == "inline":
+        os.environ["DSHB_GRADE_TIME_SCALE"] = str(cfg["grade_time_scale"])
     cfg["_require_verified"] = True
+    cfg["_plan_only"] = bool(getattr(a, "plan", False))
+    cfg["_max_new"] = getattr(a, "max_new", None)
+    cfg["_no_gate"] = bool(getattr(a, "no_gate", False))
     cfg["_unverified"] = bool(getattr(a, "unverified", False))
     return cfg
 
@@ -1197,27 +1362,30 @@ def cmd_smoke(a):
     cfg = cfg_load(); out = os.path.join(ROOT, "runs_smoke")
     tdir = tasks_dir_of(cfg, a)
     ids = cfg.get("smoke_tasks") or []
-    if is_external_dir(tdir):
-        ext_ids = [t["task_id"] for t in run_bench.load_tasks(tdir, "all", grader_cmd=cfg.get("external_grader_cmd"))]
-        ext_set = set(ext_ids)
-        ids = [i for i in ids if i in ext_set] or ext_ids[:2]
+    catalog = [t["task_id"] for t in run_bench.load_tasks(tdir, "all", grader_cmd=cfg.get("external_grader_cmd"))]
+    if is_external_dir(tdir) and (not ids or ids == ["know-mmlupro-8263", "long-needle-single-S-0"]):
+        ids = catalog[:2]
+        print(f"外部题库冒烟使用前两题（不足两题时取现有题）：{ids}")
     if not ids:  # 空列表会让 run_slot 的 if only: 失效 → 一次跑满全部题目，这里直接拦下
         print(f" {BAD} config.json 的 smoke_tasks 为空：冒烟必须指定 1~3 道题（否则会跑满全部题目）。")
         return 1
+    known = set(catalog)
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 3 or any(not isinstance(i, str) or i not in known for i in ids)
+            or len(set(ids)) != len(ids)):
+        print(f" {BAD} smoke_tasks 必须是当前题库内 1–3 个不重复的有效题号")
+        return 2
     enabled = active_arms(cfg, a.arms)
     if not enabled or (a.arms is not None and (len(enabled) != len(a.arms) or set(enabled) != set(a.arms))):
         print(f" {BAD} 请指定已启用、非重复的冒烟臂")
         return 2
     plan = [(arm, [0]) for arm in enabled]
     cfg = gated(cfg, a)
-    if not getattr(a, "no_gate", False) and not health_gate(cfg):
-        return 2
     cfg = run_bench.prepare_experiment(cfg)
     experiment_id = cfg["_experiment"]["id"]
     ok = run_slots(cfg, plan, "all", out, only=ids, tasks_dir=tdir)
+    if not ok or cfg.get("_plan_only"):
+        return 0 if ok else 1
     grade_bad = 0
-    if not ok:
-        grade_bad += 1
     if ok and run_bench.grading_mode(cfg) == "manual":
         if cfg.get("isolation") == "docker":
             print(f"Docker 冒烟作答通过。请按所选判分方式完成 runs_smoke 的评分。")
@@ -1287,6 +1455,13 @@ def cmd_smoke(a):
 
 
 def cmd_forget(a):
+    if not all(a.prefix):
+        raise SystemExit("题号前缀不能为空")
+    with integrity.maintenance_lock(os.path.join(ROOT, a.runs)):
+        return _forget_locked(a)
+
+
+def _forget_locked(a):
     """把某些题的旧结果移出结果文件（存到 <runs>/_forgotten.jsonl），之后 pre/stage1/stage2 会把它们当没跑过重新跑。
     用途：早期内部包里长链路题缺 config.json，那批结果要作废：python bench/bench.py forget long-chain-"""
     n = 0; out_dir = os.path.join(ROOT, a.runs)
@@ -1372,8 +1547,6 @@ def cmd_pre(a):
             print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
             return 2
     cfg = gated(cfg, a)
-    if not getattr(a, "no_gate", False) and not health_gate(cfg):
-        return 2
     return 0 if run_slots(cfg, [(cfg.get("base_arm") or "std", r) for r in split_reps(reps, a.slots or len(reps))], split,
                           os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir) else 1
 
@@ -1594,6 +1767,13 @@ VALID_FAIL_RX = re.compile(r"^(?:timeout|exit-?\d+)$")
 
 
 def cmd_retry(a):
+    if a.dry_run:
+        return _retry_locked(a)
+    with integrity.maintenance_lock(os.path.join(ROOT, a.runs)):
+        return _retry_locked(a)
+
+
+def _retry_locked(a):
     """把指定状态的记录移出结果文件（存 <runs>/_forgotten.jsonl），之后重跑同一条命令会补这些。
 
     事故恢复入口（2026-11-07 上游 503 风暴烧掉 844 次运行）：
@@ -1654,6 +1834,9 @@ def cmd_retry(a):
     if a.purge_logs:
         n = 0
         for rid in {r for r in rids if r}:
+            if not isinstance(rid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", rid):
+                print(f" {WARN} 跳过不规范的日志编号")
+                continue
             p = os.path.join(d, "_logs", rid)
             if os.path.isdir(p):
                 shutil.rmtree(p, ignore_errors=True); n += 1
@@ -1664,6 +1847,9 @@ def cmd_retry(a):
 def cmd_stage(a, which):
     cfg = cfg_load(); plan = []
     stages = cfg.get("stages") or {}
+    if which == "stage2" and cfg.get("final_stage") == "stage1":
+        print(f" {BAD} final_stage=stage1，不能追加第二阶段；请按预定终点运行")
+        return 2
     st = stages.get(which)
     if not isinstance(st, dict):
         print(f" {BAD} 缺少有效的 {which} 阶段配置")
@@ -1700,6 +1886,10 @@ def cmd_stage(a, which):
         split = "all"
     # --only 拼错题号时原来会「✔ ok 0/0」退出 0（审计 P2-2）：空集合 / 未知题号都要报错（无论是否带 --batch）
     split, only = batch_selection(cfg, tdir, split, getattr(a, "batch", None), only)
+    explicit = getattr(a, "only", None)
+    if explicit is not None and (len(explicit) != len(set(explicit)) or set(explicit) != only):
+        print(f" {BAD} --only 含重复题号或不属于所选套件/批次，拒绝部分执行")
+        return 2
     _pool_tasks = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
     if not _pool_tasks:
         print(f" {BAD} 题单为空：{tdir}（{split}）")
@@ -1718,12 +1908,12 @@ def cmd_stage(a, which):
           f"全局并发上限 {cfg.get('max_parallel', 4)}"
           + (f"（外部套件：{tdir}）" if is_external_dir(tdir) else ""))
     cfg = gated(cfg, a)
-    if not getattr(a, "no_gate", False) and not health_gate(cfg):
-        return 2
     out_dir = os.path.join(ROOT, "runs")
     cfg = run_bench.prepare_experiment(cfg)
     ok = run_slots(cfg, plan, split, out_dir, only=only, tasks_dir=tdir)
-    return 0 if (ok and stage_summary(cfg, plan, out_dir, only=only, split=split, tasks_dir=tdir)) else 1
+    if not ok or cfg.get("_plan_only"):
+        return 0 if ok else 1
+    return 0 if stage_summary(cfg, plan, out_dir, only=only, split=split, tasks_dir=tdir) else 1
 
 
 def cmd_interim(a):
@@ -1912,7 +2102,9 @@ def main():
         if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot"):
             sp.add_argument("--suite-dir", dest="sub_suite_dir", default=None, help="挂载外部题目套件目录")
         if name in ("pre", "smoke", "stage1", "stage2"):
-            sp.add_argument("--no-gate", action="store_true", help="跳过上游健康闸门（只用于离线调试）")
+            sp.add_argument("--plan", action="store_true", help="仅作本地预检、统计待作答数，不探测上游、不作答、不评分（需已 setup）")
+            sp.add_argument("--max-new", type=int, help="本命令最多新增几份作答（0 只允许复用）；不限制 API 请求、重试次数或金额")
+            sp.add_argument("--no-gate", action="store_true", help="跳过启动和运行中的健康探测；仍会真实作答，离线预览请用 --plan")
             sp.add_argument("--unverified", action="store_true",
                             help="没有 setup 全绿记录也开跑（例如 docker 模式做不了保真）；每条记录与报告头会标注 unverified")
         if name == "retry":
@@ -1963,13 +2155,23 @@ def main():
             sp.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
             sp.add_argument("--dry", action="store_true", help="只看结果，不改题单")
     a = ap.parse_args()
-    if a.config:
-        CONFIG = os.path.abspath(a.config)
+    if a.config is not None:
+        CONFIG = os.path.abspath(os.path.expanduser(a.config))
+        if not os.path.isfile(CONFIG):
+            ap.error(f"--config 指定的文件不存在：{CONFIG}；不会改用默认配置")
     fn = {"grade": cmd_grade, "forget": cmd_forget, "doctor": cmd_doctor, "setup": cmd_setup, "smoke": cmd_smoke, "pre": cmd_pre, "calibrate": cmd_calibrate,
           "stage1": lambda x: cmd_stage(x, "stage1"), "stage2": lambda x: cmd_stage(x, "stage2"), "interim": cmd_interim,
           "report": cmd_report, "status": cmd_status, "manifest": cmd_manifest, "gpqa": cmd_gpqa, "retry": cmd_retry,
           "suites": cmd_suites, "snapshot": cmd_snapshot,
           "leakcheck": lambda x: subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", tasks_dir_of(cfg_load() if os.path.exists(CONFIG) else {}, x)])}[a.cmd]
+    if a.cmd in ("report", "interim", "snapshot", "calibrate"):
+        name = {"snapshot": getattr(a, "runs", None), "calibrate": "runs_pre"}.get(a.cmd) or "runs"
+        with integrity.maintenance_lock(os.path.join(ROOT, name)):
+            sys.exit(fn(a) or 0)
+    if a.cmd in ("smoke", "pre", "stage1", "stage2", "setup", "grade"):
+        # 共享 profile、DSH_HOME 和明文判分临时目录：不同阶段也不能并行变更。
+        with integrity.ledger_lock(os.path.join(ROOT, "runs", "_setup"), "_launch.lock"):
+            sys.exit(fn(a) or 0)
     sys.exit(fn(a) or 0)
 
 

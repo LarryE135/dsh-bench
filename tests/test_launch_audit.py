@@ -1,0 +1,258 @@
+"""上线前的负对照。任何可能接触上游的路径均已替换或指向临时本机服务。"""
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+import urllib.request
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+B = ROOT / 'bench'
+sys.path.insert(0, str(B))
+import bench, external_suite, grade_runs, integrity, isolation, provenance, run_bench  # noqa: E402
+
+
+def cli(script, *args):
+    return subprocess.run([sys.executable, '-X', 'utf8', str(B / script), *map(str, args)],
+                          capture_output=True, encoding='utf-8', timeout=45)
+
+
+def test_explicit_missing_config_is_never_created(tmp_path):
+    missing = tmp_path / 'typo.json'
+    p = cli('bench.py', '--config', missing, 'suites')
+    assert p.returncode == 2 and not missing.exists() and '--config' in p.stderr
+
+
+def test_duplicate_json_key_refused(tmp_path):
+    path = tmp_path / 'c.json'
+    path.write_text('{"stages":{"stage1":{"rep_to":1,"rep_to":100}}}')
+    with pytest.raises(SystemExit, match='rep_to'):
+        run_bench.load_cfg(path)
+
+
+@pytest.fixture
+def trial(tmp_path, monkeypatch):
+    td = tmp_path / 'tasks' / 'T'
+    (td / 'workspace').mkdir(parents=True)
+    task = {'task_id': 'T', 'prompt': '1+1', 'source': 'self', 'dimension': 'unit', 'role': 'main', 'grader': 'exact_int'}
+    (td / 'task.json').write_text(json.dumps(task), encoding='utf-8')
+    cfg = {'model': 'm', 'arms': {'std': {'profile': 'p', 'proxy_port': 8720}}, 'seed': 1,
+           'dsh_command': [sys.executable], 'smoke_tasks': ['T'], 'grading': 'manual', 'pre_repeats': 1,
+           'stages': {'stage1': {'rep_from': 0, 'rep_to': 1}}, 'final_stage': 'stage1',
+           'upstream': 'http://127.0.0.1:1', 'work_root': str(tmp_path / 'w'), 'state_root': str(tmp_path / 's'),
+           'dsh_home': str(tmp_path / 'h'), 'provider_health_probes': 1}
+    calls = []
+    monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(bench, 'TASKS', str(td.parent))
+    monkeypatch.setattr(bench, 'CONFIG', str(tmp_path / 'config.json'))
+    monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
+    monkeypatch.setattr(bench, 'health_gate', lambda c: calls.append('health') or False)
+    monkeypatch.setattr(bench, 'probe_upstream', lambda *a: pytest.fail('unexpected periodic probe'))
+    monkeypatch.setattr(bench.usage_proxy, 'start', lambda *a, **kw: pytest.fail('unexpected proxy'))
+    monkeypatch.setattr(bench, 'run_precheck', lambda *a: [])
+    return SimpleNamespace(cfg=cfg, calls=calls, root=tmp_path, tasks=td.parent, out=tmp_path / 'runs',
+                           args=SimpleNamespace(arms=None, slots=1, no_gate=False, unverified=False))
+
+
+def dispatch(t, step='stage1'):
+    try:
+        if step == 'smoke':
+            return bench.cmd_smoke(t.args)
+        if step == 'pre':
+            return bench.cmd_pre(t.args)
+        return bench.cmd_stage(t.args, step)
+    except SystemExit as err:
+        return err.code if isinstance(err.code, int) else 2
+
+
+def seed(t, status='ok'):
+    t.out.mkdir(exist_ok=True)
+    cfg = run_bench.prepare_experiment(t.cfg)
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(t.tasks / 'T')))
+    r = {'arm': 'std', 'task_id': 'T', 'task_sha': sha, 'rep': 0, 'rid': 'A', 'ts': 1, 'status': status,
+         'host': isolation.host_platform(t.cfg), 'experiment': cfg['_experiment'], 'graded': status != 'provider_error'}
+    integrity.append_jsonl(str(t.out / 'attempts_x.jsonl'), r)
+    return r
+
+
+@pytest.mark.parametrize('step', ['smoke', 'pre', 'stage1'])
+def test_no_probe_before_setup(trial, step):
+    assert dispatch(trial, step) != 0
+    assert not trial.calls
+
+
+def test_no_probe_when_locked(trial):
+    trial.args.unverified = True
+    lock = bench.RunLock(str(trial.out))
+    assert lock.acquire()
+    try:
+        assert dispatch(trial) != 0 and not trial.calls
+    finally:
+        lock.release()
+
+
+@pytest.mark.parametrize('status', ['ok', 'timeout', 'exit1', 'work_missing'])
+def test_resume_needs_no_probe_or_worker(trial, status):
+    seed(trial, status)
+    trial.args.unverified = True
+    rc = dispatch(trial)
+    assert not trial.calls
+    assert (rc == 0) == (status != 'work_missing')
+
+
+@pytest.mark.parametrize('change', [
+    {'max_parallel': False}, {'max_parallel': 0}, {'slot_shards': -1}, {'provider_probe_s': 0},
+    {'provider_retry': -1}, {'provider_health_probes': 0}, {'provider_fail_threshold': 0},
+    {'grading': 'manul'}, {'isolation': 'dokcer'}, {'margin': float('nan')}, {'grade_time_scale': 0},
+    {'base_arm': 'typo'}, {'dsh_version_pin': '0.0.0'}, {'final_stage': 'stage2'}, {'seed': None},
+])
+def test_invalid_launch_never_probes(trial, change):
+    trial.cfg.update(change)
+    trial.args.unverified = True
+    assert dispatch(trial) != 0 and not trial.calls
+
+
+@pytest.mark.parametrize('names', [['T', 'oops'], ['T', 'T'], 'T', ['T', 'U', 'V', 'W']])
+def test_smoke_task_list_must_be_exact(trial, names):
+    trial.cfg['smoke_tasks'] = names
+    assert dispatch(trial, 'smoke') != 0 and not trial.calls
+
+
+def test_filtered_only_is_not_silently_narrowed(trial):
+    trial.args.only = ['T', 'typo']
+    trial.args.batch = 'base'
+    assert dispatch(trial) != 0 and not trial.calls
+
+
+def test_new_answer_cap_counts_pending_only(trial, capsys):
+    trial.args.unverified = True
+    trial.args.max_new = 0
+    seed(trial, 'provider_error')
+    assert dispatch(trial) != 0 and not trial.calls
+    assert '--max-new' in capsys.readouterr().out
+    trial.args.max_new = 1
+    assert dispatch(trial) != 0 and trial.calls == ['health']
+
+
+@pytest.mark.parametrize('step', ['smoke', 'pre', 'stage1'])
+def test_plan_is_offline_and_never_grades(trial, step, capsys):
+    trial.args.unverified = True
+    trial.args.plan = True
+    assert dispatch(trial, step) == 0 and not trial.calls
+    assert '待作答 1' in capsys.readouterr().out
+    assert not list(trial.root.rglob('*.jsonl'))
+
+
+def test_same_label_bad_stamp_is_not_evidence(trial):
+    cfg = run_bench.prepare_experiment(dict(trial.cfg, _require_verified=True))
+    path = Path(bench.verified_path(cfg['_experiment']['id']))
+    path.parent.mkdir(parents=True)
+    for value in ['{', '{}', '{"experiment_id":"wrong"}']:
+        path.write_text(value)
+        assert not bench.check_verified(cfg)
+    dump = path.parent / 'std.dump.txt'
+    dump.write_text('ok')
+    bench.write_verified(cfg, str(path.parent), {'dsh_version': cfg['_experiment']['dsh_version']})
+    assert bench.check_verified(cfg)
+    assert not bench.check_verified(dict(cfg, arms={'std': {'expect': {'rules': 3}}}))
+    dump.write_text('different')
+    assert not bench.check_verified(cfg)
+
+
+@pytest.mark.parametrize('bad', ['attempts_x', 'results_x', 'usage_x'])
+def test_truncated_ledger_stops_paid_resume(trial, bad):
+    trial.out.mkdir()
+    (trial.out / (bad + '.jsonl')).write_bytes(b'{"rid":')
+    trial.args.unverified = True
+    assert dispatch(trial) != 0 and not trial.calls
+
+
+@pytest.mark.parametrize('op', ['retry', 'forget', 'fix'])
+@pytest.mark.parametrize('locker', ['run', 'grade'])
+def test_maintenance_never_rewrites_an_active_ledger(trial, op, locker):
+    seed(trial, 'provider_error')
+    f = trial.out / 'attempts_x.jsonl'
+    with f.open('ab') as handle:
+        handle.write(b'{"rid":')
+    old = f.read_bytes()
+    if locker == 'grade':
+        lock = grade_runs.grade_lock(str(trial.out))
+        lock.__enter__()
+    else:
+        lock = bench.RunLock(str(trial.out))
+        assert lock.acquire()
+    try:
+        cmd = {'retry': ['bench.py', 'retry', '--runs', trial.out],
+               'forget': ['bench.py', 'forget', 'T', '--runs', trial.out],
+               'fix': ['integrity.py', '--runs', trial.out, '--fix']}[op]
+        p = cli(*cmd)
+        assert p.returncode != 0 and 'Traceback' not in p.stderr and f.read_bytes() == old
+    finally:
+        lock.__exit__(None, None, None) if locker == 'grade' else lock.release()
+
+
+def test_integrity_failure_preserves_input_on_backup_error(trial):
+    seed(trial)
+    f = trial.out / 'attempts_x.jsonl'
+    with f.open('ab') as handle:
+        handle.write(b'{"rid":')
+    old = f.read_bytes()
+    Path(str(f) + '.bad').mkdir()
+    assert cli('integrity.py', '--runs', trial.out).returncode != 0
+    assert cli('integrity.py', '--runs', trial.out, '--fix').returncode != 0
+    assert f.read_bytes() == old
+
+
+@pytest.mark.parametrize('protocol, body, expected', [
+    ('deepseek', b'<html>Not a reply</html>', False), ('deepseek', b'{"error":"offline"}', False),
+    ('deepseek', b'{"model":"other","content":[]}', False), ('deepseek', b'{"model":"m","content":[]}', True),
+    ('openai', b'{"model":"m","choices":[]}', False), ('openai', b'{"model":"m","choices":[{"message":{}}]}', True),
+])
+def test_probe_rejects_false_200_and_wrong_model(monkeypatch, protocol, body, expected):
+    reply = io.BytesIO(body)
+    reply.status = 200
+    monkeypatch.setattr(bench, 'upstream_key', lambda c: 'test')
+    monkeypatch.setattr(urllib.request, 'build_opener', lambda *a: SimpleNamespace(open=lambda *a, **kw: reply))
+    cfg = {'upstream': 'http://127.0.0.1:1', 'llm_provider': protocol, 'model_version_expected': 'm'}
+    assert bench.probe_upstream(cfg)[0] is expected
+
+
+@pytest.mark.parametrize('rc, err, expected', [(124, 'timeout', False), (1, 'ValidationError', False),
+                                               (1, 'no such plugin', False), (0, 'ok', False),
+                                               (1, 'ConnectionRefusedError', True), (1, 'fetch failed', True)])
+def test_setup_requires_evidence_of_offline_connect(trial, monkeypatch, rc, err, expected):
+    seen = []
+    monkeypatch.setattr(bench, 'sh', lambda *a, **kw: (rc, '', err))
+    monkeypatch.setattr(isolation, 'materialize_patches', lambda c, a, s, base, *rest: seen.append(base) or [])
+    assert bench.boot_probe(trial.cfg, 'std', str(trial.root))[0] is expected
+    assert seen[0].startswith('http://127.0.0.1:')
+
+
+def test_version_pin_is_not_a_substring():
+    cfg = {'dsh_version_pin': '0.2.1'}
+    bench.check_version(cfg, 'DSH 0.2.1')
+    for v in ('DSH 0.2.10', 'DSH 0.2.1-rc.1', None):
+        with pytest.raises(SystemExit):
+            bench.check_version(cfg, v)
+
+
+def test_gate_never_repeats_a_wrong_model_response(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bench, 'probe_upstream', lambda c: calls.append(1) or (False, 200, 'wrong model'))
+    monkeypatch.setattr(bench.time, 'sleep', lambda s: None)
+    assert not bench.health_gate({}) and calls == [1]
+
+
+def test_no_gate_still_limits_slots_but_has_no_probe_thread(tmp_path):
+    g = bench.Gate({'_no_gate': True, 'max_parallel': 1}, str(tmp_path))
+    try:
+        assert not g._th.is_alive()
+        g.wait()
+        assert not g.sem.acquire(blocking=False)
+        g.done()
+        assert g.sem.acquire(blocking=False)
+    finally:
+        g.close()

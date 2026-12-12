@@ -357,8 +357,13 @@ def test_r05_runs_require_setup_pass(tmp_path, monkeypatch, capsys):
     assert "--unverified" in capsys.readouterr().out
     assert bench.check_verified(dict(cfg, _unverified=True)) is True
     p = Path(bench.verified_path("e1")); p.parent.mkdir(parents=True); p.write_text("{}")
+    assert bench.check_verified(cfg) is False  # 空记录不能充当 setup 成功证据
+    cfg.update(arms={"std": {"proxy_port": 8701}}, seed=1)
+    cfg["_experiment"]["dsh_version"] = "mock 1.0.0"
+    (p.parent / "std.dump.txt").write_text("mock")
+    bench.write_verified(cfg, str(p.parent), {"dsh_version": "mock 1.0.0"})
     assert bench.check_verified(cfg) is True
-    g = bench.gated({"a": 1}, SimpleNamespace(unverified=True))
+    g = bench.gated(cfg, SimpleNamespace(unverified=True))
     assert g["_require_verified"] and g["_unverified"]
 
 

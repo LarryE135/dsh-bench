@@ -385,7 +385,8 @@ def test_smoke_checks_each_served_model(tmp_path, monkeypatch):
     experiment = {"id": "current"}
     records = [row(a, "T", task_sha=sha, experiment=experiment) for a in ("std", "ptc")]
     rows(out / "results_runs.jsonl", records)
-    cfg = {"model_version_expected": "expected", "smoke_tasks": ["T"], "arms": {"std": {}, "ptc": {}},
+    cfg = {"model_version_expected": "expected", "smoke_tasks": ["T"], "seed": 1,
+           "arms": {"std": {"proxy_port": 8701}, "ptc": {"proxy_port": 8702}},
            "_experiment": experiment}
     monkeypatch.setattr(bench, "ROOT", str(tmp_path))
     monkeypatch.setattr(bench, "TASKS", str(task_dir.parent))
@@ -411,7 +412,7 @@ def test_nondefault_pilot_arm(tmp_path, monkeypatch):
     tasks = tmp_path / "tasks"
     (tasks / "T").mkdir(parents=True)
     write(tasks / "T" / "task.json", {"task_id": "T", "role": "main", "source": "audit"})
-    cfg = {"base_arm": "alt", "arms": {"alt": {}}, "pre_repeats": 2}
+    cfg = {"base_arm": "alt", "arms": {"alt": {"proxy_port": 8701}}, "pre_repeats": 2, "seed": 1}
     scheduled = []
     def schedule(cfg, plan, *args, **kwargs):
         scheduled.extend(plan)

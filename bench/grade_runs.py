@@ -9,7 +9,7 @@
 用法：python grade_runs.py --runs runs [--tasks ../tasks] [--regrade] [--prefix long-lb2-]
 每份答卷存放在 <runs>/_logs/<随机ID>/work。判分在它的临时副本上做，存档本身不会被改，所以可以反复重评。
 """
-import argparse, contextlib, glob, itertools, json, os, shutil, socket, subprocess, sys, tempfile, time
+import argparse, glob, itertools, json, os, shutil, socket, subprocess, sys, tempfile, time
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -25,7 +25,7 @@ TASKS = os.path.join(os.path.dirname(HERE), "tasks")
 
 
 def _lines(fp):
-    # 二进制逐行读、utf-8 replace 解码（integrity.iter_jsonl）：最后一行被截断在多字节字符中间时
+    # 二进制逐行读、utf-8 严格解码（integrity.iter_jsonl）：最后一行被截断在多字节字符中间时
     # 文本模式 open() 迭代会抛 UnicodeDecodeError，把补评整个带崩；坏行 / 截断行 / 非对象行跳过
     yield from integrity.iter_jsonl(fp)
 
@@ -38,22 +38,9 @@ def _host():
         return sys.platform
 
 
-@contextlib.contextmanager
 def grade_lock(runs):
-    """Hold a cross-process lock from reading the queue through publishing grades."""
-    os.makedirs(runs, exist_ok=True)
-    with open(os.path.join(runs, "_grade.lock"), "a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as ex:
-            raise SystemExit(f"无法锁定评分目录 {runs}（可能已有评分进程）：{ex}") from ex
-        yield
+    """与作答、维护命令共用非阻塞跨进程锁。"""
+    return integrity.ledger_lock(runs, "_grade.lock")
 
 
 def _parse_native_score(obj):
