@@ -306,7 +306,9 @@ def forgotten_counts(out_dir, arm_name, experiment_id, want_sha):
             continue
         if r.get("task_sha") and r["task_sha"] != want_sha[tid]:
             continue
-        c.setdefault((tid, r.get("rep")), set()).add(r["rid"])
+        if r.get("status") in {"provider_error", "dry", "interrupted", "leak_blocked", "crash"}:
+            continue  # 没有形成有效作答，补跑不是重抽。
+        c.setdefault((tid, outcomes.checked_rep(r)), set()).add(r["rid"])
     return {k: len(v) for k, v in c.items()}
 
 
@@ -351,7 +353,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 mismatch_warned.add(rtid)
                 log(f"  ! 续跑核对：{rtid} 存在无指纹的旧记录（跨外部套件/不同题源），将按当前题目重跑")
             continue
-        key = (rtid, r["rep"])
+        key = (rtid, outcomes.checked_rep(r))
         if key not in latest or outcomes.stamp(r) >= outcomes.stamp(latest[key]):
             latest[key] = r
     # 补评不是重新作答；inline 也不能为修复判分故障再次抽样。
@@ -476,10 +478,18 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 graded = (status in ("ok", "timeout") or str(status).startswith("exit")) and status not in ("provider_error", "interrupted")
                 if deferred:  # 这里不评分；答案在整个作答阶段都不会被解出来
                     g = {"pass": None, "frac": None, "detail": {"pending": True} if graded else {"skipped": status}}
+                elif not graded:
+                    g = {"pass": False, "frac": 0.0, "detail": {"skipped": status}}
                 else:
-                    g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd"),
-                                    grader_version=cfg.get("external_grader_version")) if graded else {
-                                        "pass": False, "frac": 0.0, "detail": {"skipped": status}}
+                    # 作答已结束。评分器异常必须保留原 rid 和答卷，不能记成可自动重抽的 crash。
+                    try:
+                        g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd"),
+                                        grader_version=cfg.get("external_grader_version"))
+                    except Exception as ex:
+                        g = {"pass": None, "frac": None, "detail": {"grader_error": repr(ex)[:300]}}
+                    if "grader_error" in g["detail"]:
+                        g = {**g, "pass": None, "frac": None}
+                        log(f"  ! [{arm_name} r{rep}] {tid} 判分器报错，保留答卷供 grade 补评：{g['detail']['grader_error']}")
                 for sub_ in ("s", "t"):  # 会话记录先移到 runner 侧日志，再统一做事件级工具/裁切/压缩归因
                     if os.path.isdir(os.path.join(sdir, sub_)):
                         shutil.move(os.path.join(sdir, sub_), os.path.join(ldir, "session" if sub_ == "s" else "storage"))
@@ -487,7 +497,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 shutil.rmtree(sdir, ignore_errors=True)
                 kw = cfg.get("keep_workdirs", "move")
                 kw = {True: "move", False: "keep", None: "move"}.get(kw, kw) if not isinstance(kw, str) else kw  # true 曾被当成“留在原地”
-                if deferred:  # 答卷要留给评分阶段，只能挪走，不能删也不能留在原地（留在原地会被后面的运行看到）
+                if deferred or "grader_error" in g["detail"]:  # 待评、补评的答卷不能删，也不能留在原地
                     kw = "move"
                 if kw == "move":  # 跑完把工作目录挪到 runner 侧，免得被后面的运行在隔壁目录看到
                     shutil.move(wdir, os.path.join(ldir, "work"))

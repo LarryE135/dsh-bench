@@ -181,6 +181,17 @@ def _as_attempt(row):
     return x
 
 
+def _save_legacy_attempts(runs, attempts):
+    """替换唯一的即时评分前先持久化作答，补评再次缺归档也不能丢掉原始退出状态。"""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=runs,
+                                     prefix="attempts_legacy_", suffix=".tmp", delete=False) as f:
+        for attempt in attempts:
+            f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, os.path.splitext(f.name)[0] + ".jsonl")
+
+
 def _replace_failed_results(path, rid, replacement=None, *, needs_grade=_needs_regrading):
     """Atomically replace failed grades, preserving other attempts and raw log lines."""
     tmp = path + ".retry.tmp"
@@ -366,22 +377,28 @@ def grade_directory(a, cfg, runs, grader_cmd):
         for fp in res_files:
             keep = []
             fp_removed = 0
-            for r in _lines(fp):
+            for raw, r in integrity.iter_jsonl_raw(fp):
+                if not isinstance(r, dict):
+                    keep.append(raw)
+                    continue
                 pref_ok = (not a.prefix) or any(r.get("task_id", "").startswith(p) for p in a.prefix)
                 in_scope, reason = _record_scope_status(r, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
                 hit = pref_ok and in_scope and selected(r)
                 if pref_ok and not in_scope:
                     regrade_skip[reason] = regrade_skip.get(reason, 0) + 1
                 rid = r.get("rid")
-                if hit and rid not in att_rids and os.path.isdir(os.path.join(runs, "_logs", str(rid), "work")):
-                    # 旧版（跑完马上评分）留下的结果没有作答记录：在当前套件范围内且答卷还在的，转成待重评作答
-                    x = _as_attempt(r)
-                    extra_atts.append(x); att_rids.add(rid)
-                    fp_removed += 1
-                elif hit and rid in att_rids:
-                    fp_removed += 1
-                else:
-                    keep.append(r)  # 不在当前套件/前缀/策略范围、或答卷已丢的，原样保留
+                if not hit:
+                    keep.append(raw)
+                    continue
+                if not rid or (rid not in att_rids and r.get("status") == "work_missing"):
+                    print(f"✘ {r.get('task_id')} 缺少原始作答标识或状态，请先恢复作答记录；未改动旧成绩。")
+                    return 2
+                if rid not in att_rids:
+                    # 即时判分没有 attempts。即使归档丢失，也必须备份旧分并保留原作答状态，
+                    # 由 grade_one 报 work_missing；恢复 work 后普通 grade 即可补评。
+                    extra_atts.append(_as_attempt(r))
+                    att_rids.add(rid)
+                fp_removed += 1
             if fp_removed:
                 plan_writes.append((fp, keep))
                 removed_count += fp_removed
@@ -393,20 +410,10 @@ def grade_directory(a, cfg, runs, grader_cmd):
             for fp in res_files:
                 shutil.copy(fp, bak)
             if extra_atts:
-                # Publish legacy attempts before removing the only active copy of their records.
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=runs,
-                                                 prefix="attempts_legacy_", suffix=".tmp", delete=False) as f:
-                    for attempt in extra_atts:
-                        f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(f.name, os.path.splitext(f.name)[0] + ".jsonl")
+                _save_legacy_attempts(runs, extra_atts)
                 atts.extend(extra_atts)
             for fp, keep in plan_writes:
-                tmp = fp + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in keep)
-                os.replace(tmp, fp)
+                integrity.rewrite_jsonl(fp, keep)
             print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/（替换范围内 {removed_count} 条）")
         if regrade_skip["sha_mismatch"] or regrade_skip["unhashed_skipped"]:
             parts = []
@@ -436,22 +443,27 @@ def grade_directory(a, cfg, runs, grader_cmd):
                 latest[rid] = r
     done = {rid for rid, row in latest.items() if not needs_grade(row)}
 
+    pending_legacy = []
     if not a.regrade:
-        for fp in res_files:
-            for r in _lines(fp):
-                rid = r.get("rid")
-                if not rid or rid in att_rids or not selected(r) or not needs_grade(r):
-                    continue
-                if a.prefix and not any(r["task_id"].startswith(p) for p in a.prefix):
-                    continue
-                matched, _ = _record_scope_status(r, catalog, is_ext, a.legacy_unhashed, att_by_rid)
-                if matched and r.get("status") != "work_missing":
-                    atts.append(_as_attempt(r))
-                    att_rids.add(rid)
+        for rid, r in latest.items():
+            if rid in att_rids or rid in done:
+                continue
+            if a.prefix and not any(r["task_id"].startswith(p) for p in a.prefix):
+                continue
+            matched, _ = _record_scope_status(r, catalog, is_ext, a.legacy_unhashed, att_by_rid)
+            if not matched:
+                continue
+            if r.get("status") == "work_missing":
+                print(f"✘ {r.get('task_id')} 缺少原始作答状态，请从备份恢复作答记录后再评分。")
+                return 2
+            pending_legacy.append(_as_attempt(r))
+        atts.extend(pending_legacy)
     todo = [x for x in atts if x.get("rid") not in done]
     if incompatible(todo):
         print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
         return 2
+    if pending_legacy:
+        _save_legacy_attempts(runs, pending_legacy)
     if not todo:
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
         return 0

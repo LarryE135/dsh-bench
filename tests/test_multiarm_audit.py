@@ -486,3 +486,268 @@ def test_weighting_does_not_reuse_a_superseded_pilot(tmp_path):
             '--weighting', 'difficulty', '--pre', pre, expected=2)
     assert '有效基准臂成绩' in p.stderr
     cli('sample_size', '--pre', pre, '--arm', 'std', expected=2)
+
+
+# 复查：用相同作答比较不同入口的结论，所有文件均在临时目录。
+@pytest.mark.parametrize('n, std, candidate, margin', [(20, 14, 13, 5), (5, 5, 4, 20)])
+def test_recheck_strict_margin_equality_is_not_a_win(tmp_path, n, std, candidate, margin):
+    # 40 个独立题，候选臂每题恰好少过一遍；两个区间均恰在非劣界上。
+    write(tmp_path / 'results_all.jsonl', [row(a, f'T{i}', r, passed=r < (std if a == 'std' else candidate))
+                                            for a in ('std', 'B') for i in range(40) for r in range(n)])
+    p = report(tmp_path, '--margin', margin)['paired'][0]
+    assert p['item_ci'] == p['cluster_ci'] == [-margin, -margin]
+    assert p['non_inferior'] == '未能证明'
+    assert report(tmp_path, '--margin', margin + .001)['paired'][0]['non_inferior'] == '是'
+
+
+@pytest.mark.parametrize('second', [False, True])
+def test_recheck_same_missing_repeat_is_not_complete_billing(tmp_path, second):
+    stages = {'stage1': {'rep_from': 0, 'rep_to': 1 if second else 2}}
+    if second:
+        stages['stage2'] = {'rep_from': 1, 'rep_to': 2}
+    cfg = tmp_path / 'plan.json'
+    cfg.write_text(json.dumps({'arms': {'std': {}, 'B': {}}, 'stages': stages}))
+    suite = tmp_path / 'suite.json'
+    suite.write_text(json.dumps({'task_ids': ['T', 'U']}))
+    sample = [row(a, tid, r) for a in ('std', 'B') for tid in ('T', 'U') for r in range(2)
+              if (tid, r) != ('T', 1)]
+    write(tmp_path / 'results_all.jsonl', sample)
+    write(tmp_path / 'usage_all.jsonl', [dict(tag=x['tag'], input_tokens=900 if x['tag'] == 'B-T-0' else 100,
+                                               output_tokens=0) for x in sample])
+    args = ('--config', cfg, '--suite', suite)
+    p = report(tmp_path, *args)['paired'][0]
+    assert p['design_issues'] and (p['cost_n_items'], p['tok_ratio'], p['cost_ratio']) == (1, 1, 1)
+    cli('scorecard', '--runs', tmp_path, '--out', tmp_path / 'sc', *args)
+    c = json.loads((tmp_path / 'sc.json').read_text(encoding='utf-8'))['cost']['B']
+    assert (c['n_items'], c['cost_ratio']) == (1, 1)
+
+
+def test_recheck_snapshot_roundtrip_does_not_upgrade_excluded_baseline(tmp_path):
+    sample = [row(a, f'T{i}', unverified=False, resampled=0) for a in ('std', 'B') for i in range(32)]
+    write(tmp_path / 'results_all.jsonl', sample)
+    write(tmp_path / 'attempts_std.jsonl', [row('std', 'extra', passed=None)])
+    before = report(tmp_path)
+    assert '不下结论' in before['paired'][0]['non_inferior']
+    path = tmp_path / 'base.json'
+    snapshot.export_snapshot(str(tmp_path), 'std', path)
+    after = report(tmp_path, '--baseline', path)
+    assert after['paired'][0]['non_inferior'] == before['paired'][0]['non_inferior']
+    assert after['health'] == before['health']
+    # 另取不含该记录的子集时，排除标记也须随题单筛选。
+    suite = tmp_path / 'suite.json'
+    suite.write_text(json.dumps({'task_ids': [f'T{i}' for i in range(32)]}))
+    assert report(tmp_path, '--baseline', path, '--suite', suite)['paired'][0]['non_inferior'] == '是'
+
+
+def test_recheck_snapshot_preserves_retry_timeline(tmp_path):
+    rec = row('std', 'T', wall_s=100, attempts_wall_s=[40, 100], queue_s=30, backoff_s=90)
+    write(tmp_path / 'results_all.jsonl', [rec, row('B', 'T')])
+    write(tmp_path / 'usage_all.jsonl', [dict(tag=rec['tag'], input_tokens=2, output_tokens=3, dur_s=60)])
+    before = report(tmp_path)['diagnostics']['std']
+    path = tmp_path / 'base.json'
+    snapshot.export_snapshot(str(tmp_path), 'std', path)
+    after = report(tmp_path, '--baseline', path)['diagnostics']['std']
+    assert before['local_p50'] == 80 and before == after
+
+
+@pytest.mark.parametrize('field', ['task_sha', 'experiment', 'model', 'arm'])
+def test_recheck_snapshot_inconsistent_metadata(tmp_path, field):
+    write(tmp_path / 'results_all.jsonl', [row('std', f'T{i}', experiment={'id': 'one'}) for i in range(2)])
+    path = tmp_path / 'base.json'
+    snap = snapshot.export_snapshot(str(tmp_path), 'std', path)
+    snap['records'][0][field] = {'id': 'other'} if field == 'experiment' else 'other'
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    with pytest.raises(SystemExit, match='快照'):
+        snapshot.load_snapshot(path)
+
+
+def test_recheck_cost_cannot_join_shared_tag_across_experiments(tmp_path):
+    sample = [row(a, 'T', experiment={'id': 'one'}) for a in ('std', 'B')]
+    write(tmp_path / 'results_all.jsonl', sample + [dict(sample[1], experiment={'id': 'two'})])
+    write(tmp_path / 'usage_all.jsonl', [dict(tag=r['tag'], input_tokens=100, output_tokens=0,
+                                               resp_model='m') for r in sample + sample[1:]])
+    data = report(tmp_path, '--experiment', 'one')
+    p = data['paired'][0]
+    assert p['n_items'] == 1 and p['cost_n_items'] == 0 and p['cost_ratio'] is None
+    assert data['meta']['served_models']['B'] == []
+    assert any('tag' in w for w in data['meta']['warnings'])
+
+
+@pytest.mark.parametrize('base', ['std', 'absent'])
+def test_recheck_disjoint_report_still_writes_diagnostics(tmp_path, monkeypatch, base):
+    runs = tmp_path / 'runs'
+    runs.mkdir()
+    write(runs / 'results_all.jsonl', [row('std', 'T'), row('B', 'U')])
+    monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(bench, 'CONFIG', str(tmp_path / 'cfg.json'))
+    monkeypatch.setattr(bench, 'cfg_load', lambda: {'base_arm': base})
+    (tmp_path / 'scorecard.json').write_text('{"result":{"stale_scorecard":true}}')
+    assert bench.cmd_report(SimpleNamespace()) == 0
+    data = json.loads((runs / '_report_data.json').read_text(encoding='utf-8'))
+    assert data['paired'] == [] and not data['meta']['same_runs']
+    assert 'stale_scorecard' not in (tmp_path / 'report.html').read_text(encoding='utf-8')
+
+
+def legacy_exact_task(tmp_path):
+    task = tmp_path / 'tasks' / 'T'
+    (task / 'hidden').mkdir(parents=True)
+    (task / 'task.json').write_text(json.dumps(dict(task_id='T', source='audit', grader='exact_int', prompt='one')))
+    (task / 'hidden' / 'answer.json').write_text('{"answer":1}')
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(task)))
+    record = row('std', 'T', task_sha=sha, grading_id='old')
+    return task, record
+
+
+def test_recheck_regrade_missing_legacy_work_is_not_success(tmp_path):
+    task, record = legacy_exact_task(tmp_path)
+    dest = tmp_path / 'results_std_r0.jsonl'
+    write(dest, [record])
+    args = ('--tasks', task.parent, '--runs', tmp_path)
+    p = cli('grade_runs', *args, '--regrade', expected=1)
+    assert '归档' in p.stdout
+    assert json.loads(next(tmp_path.glob('_regrade_backup_*/results_std_r0.jsonl')).read_text()) == record
+    assert not analyze.load(str(tmp_path), analyze.PRICE_DEFAULT)
+    work = tmp_path / '_logs' / record['rid'] / 'work'
+    work.mkdir(parents=True)
+    (work / 'ANSWER.txt').write_text('0')
+    cli('grade_runs', *args)
+    result = json.loads(dest.read_text(encoding='utf-8'))
+    assert result['grading_id'] != 'old' and result['graded'] and result['pass'] is False
+
+
+def test_recheck_regrade_keeps_unrelated_raw_lines(tmp_path):
+    task, record = legacy_exact_task(tmp_path)
+    work = tmp_path / '_logs' / record['rid'] / 'work'
+    work.mkdir(parents=True)
+    (work / 'ANSWER.txt').write_text('1')
+    dest = tmp_path / 'results_std_r0.jsonl'
+    raw = b'{"task_id": "unrelated"}\n[1,2]\n{"partial":"\xe4\xb8\n'
+    dest.write_bytes(json.dumps(record).encode() + b'\n' + raw)
+    cli('grade_runs', '--tasks', task.parent, '--runs', tmp_path, '--regrade')
+    assert dest.read_bytes().startswith(raw)
+
+
+def test_recheck_pending_repeat_is_not_billed_even_without_plan(tmp_path):
+    sample = [row(a, tid) for a in ('std', 'B') for tid in ('T', 'U')]
+    write(tmp_path / 'results_all.jsonl', sample)
+    write(tmp_path / 'attempts_all.jsonl', [row(a, 'T', 1, passed=None) for a in ('std', 'B')])
+    write(tmp_path / 'usage_all.jsonl', [dict(tag=x['tag'], input_tokens=100, output_tokens=0) for x in sample])
+    p = report(tmp_path)['paired'][0]
+    assert p['cost_n_items'] == p['wall_n_items'] == 1 and p['design_issues']
+
+
+def test_recheck_old_snapshot_without_exclusions_is_descriptive_only(tmp_path):
+    write(tmp_path / 'results_all.jsonl', [row(a, f'T{i}', unverified=False, resampled=0)
+                                            for a in ('std', 'B') for i in range(32)])
+    path = tmp_path / 'base.json'
+    snap = snapshot.export_snapshot(str(tmp_path), 'std', path)
+    for field in ('excluded', 'n_excluded', 'suite_digest_kind'):
+        snap.pop(field)
+    snap['suite_sha256'] = 'old-layout'
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    p = report(tmp_path, '--baseline', path)['paired'][0]
+    assert p['delta_pp'] == 0 and '不下结论' in p['non_inferior']
+
+
+def test_recheck_partial_api_timing_cannot_be_a_total(tmp_path):
+    sample = [row('std', t, wall_s=120) for t in ('T', 'U')]
+    write(tmp_path / 'results_all.jsonl', sample)
+    write(tmp_path / 'usage_all.jsonl', [dict(tag=sample[0]['tag'], input_tokens=1, output_tokens=1, dur_s=20),
+                                         dict(tag=sample[1]['tag'], input_tokens=1, output_tokens=1, dur_s=35),
+                                         dict(tag=sample[1]['tag'], input_tokens=1, output_tokens=1)])
+    d = report(tmp_path)['diagnostics']['std']
+    assert d['timed_runs'] == 1 and d['n_runs'] == 2 and d['local_p50'] == 100
+    import html_report
+    assert 'dg.has_api_timing ? dg.local_h : o.wall_h' not in html_report.HTML_TEMPLATE
+
+
+def test_recheck_malformed_repeat_does_not_collapse_into_rep_zero(tmp_path):
+    write(tmp_path / 'results_all.jsonl', [row('std', 'T'), row('B', 'T'), row('B', 'T', rep=False, ts=10)])
+    p = cli('analyze', '--runs', tmp_path, '--config', tmp_path / 'none', expected=2)
+    assert 'rep' in p.stderr
+
+
+@pytest.mark.parametrize('wall', [None, -1, True, 'invalid'])
+def test_recheck_incomplete_wall_time_is_not_zero_or_a_total(tmp_path, wall):
+    sample = [row(a, t, wall_s=wall if (a, t) == ('std', 'T') else 5) for a in ('std', 'B') for t in ('T', 'U')]
+    if wall is None:
+        sample[0].pop('wall_s')
+    write(tmp_path / 'results_all.jsonl', sample)
+    write(tmp_path / 'usage_all.jsonl', [dict(tag=r['tag'], input_tokens=1, output_tokens=2, dur_s=2) for r in sample])
+    path = tmp_path / 'base.json'
+    snapshot.export_snapshot(str(tmp_path), 'std', path)
+    for args in [(), ('--baseline', path)]:
+        data = report(tmp_path, *args)
+        p = data['paired'][0]
+        assert (p['n_items'], p['wall_n_items'], p['wall_ratio'], p['cost_n_items']) == (2, 1, 1, 2)
+        ov = next(o for o in data['overview'] if o['arm'] == 'std')
+        assert ov['wall_h'] is None and ov['wall_ok'] == 1
+        assert data['diagnostics']['std']['timed_runs'] == 1
+
+
+def test_recheck_partial_model_metadata_roundtrips_but_cannot_certify(tmp_path):
+    sample = [row(a, f'T{i}', unverified=False, resampled=0) for a in ('std', 'B') for i in range(32)]
+    sample[0].pop('model')
+    write(tmp_path / 'results_all.jsonl', sample)
+    path = tmp_path / 'base.json'
+    snapshot.export_snapshot(str(tmp_path), 'std', path)
+    _, records = snapshot.load_snapshot(path)
+    assert records['T0', 0]['model'] is None and records['T1', 0]['model'] == 'fake'
+    for args in [(), ('--baseline', path)]:
+        p = report(tmp_path, *args)['paired'][0]
+        assert p['delta_pp'] == 0 and '不下结论' in p['non_inferior']
+
+
+def test_recheck_all_pending_replaces_stale_html_with_diagnostics(tmp_path, monkeypatch):
+    runs = tmp_path / 'runs'
+    runs.mkdir()
+    write(runs / 'attempts_pending.jsonl', [row('std', 'T', passed=None)])
+    monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(bench, 'CONFIG', str(tmp_path / 'none'))
+    monkeypatch.setattr(bench, 'cfg_load', lambda: {'base_arm': 'std'})
+    page = tmp_path / 'report.html'
+    page.write_text('stale_report')
+    assert bench.cmd_report(SimpleNamespace()) == 1
+    text = page.read_text(encoding='utf-8')
+    assert 'stale_report' not in text and '尚无对应评分' in text
+
+
+def test_recheck_success_without_http_status_is_not_pinned_evidence(tmp_path):
+    exp = {'id': 'one', 'model_version_expected': 'm'}
+    sample = [row(a, f'T{i}', experiment=exp) for a in ('std', 'B') for i in range(32)]
+    write(tmp_path / 'results_all.jsonl', sample)
+    usage = [dict(tag=r['tag'], status=200, input_tokens=2, output_tokens=1, resp_model='m') for r in sample]
+    usage[0].pop('status')
+    write(tmp_path / 'usage_all.jsonl', usage)
+    p = report(tmp_path)['paired'][0]
+    assert '不下结论' in p['non_inferior'] and p['cost_n_items'] == 32
+
+
+@pytest.mark.parametrize('status', ['ok', 'timeout'])
+def test_recheck_plain_grade_recovers_after_two_infrastructure_failures(tmp_path, status):
+    task, record = legacy_exact_task(tmp_path)
+    record.update(status=status, detail={'grader_error': 'temporarily unavailable'})
+    record['pass'] = None
+    dest = tmp_path / 'results_std_r0.jsonl'
+    write(dest, [record])
+    args = ('--tasks', task.parent, '--runs', tmp_path)
+    cli('grade_runs', *args, expected=1)
+    assert json.loads(dest.read_text(encoding='utf-8'))['status'] == 'work_missing'
+    work = tmp_path / '_logs' / record['rid'] / 'work'
+    work.mkdir(parents=True)
+    (work / 'ANSWER.txt').write_text('1')
+    cli('grade_runs', *args)
+    result = json.loads(dest.read_text(encoding='utf-8'))
+    assert result['rid'] == record['rid'] and result['status'] == status
+    assert result['graded'] and result['pass'] == (status == 'ok')
+    if status == 'timeout':
+        assert result['detail']['artifact_pass'] is True
+
+
+def test_recheck_orphan_work_missing_is_not_a_successful_grade(tmp_path):
+    task, record = legacy_exact_task(tmp_path)
+    lost = dict(record, status='work_missing', graded=False, detail={'grader_error': 'work_missing'})
+    dest = tmp_path / 'results_std_r0.jsonl'
+    write(dest, [lost])
+    cli('grade_runs', '--tasks', task.parent, '--runs', tmp_path, expected=2)
+    assert json.loads(dest.read_text(encoding='utf-8')) == lost

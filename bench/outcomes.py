@@ -2,6 +2,7 @@
 import glob
 import os
 import re
+import sys
 
 import integrity
 import provenance
@@ -55,9 +56,36 @@ def completed(row, *, inline=False):
     return row.get("graded", True) is True
 
 
+def checked_rep(row):
+    """JSON 的 false、0.0 在 Python 字典里都等于 0，不能充当第 0 遍。"""
+    rep = row.get("rep")
+    if type(rep) is not int or rep < 0:
+        print(f"作答 {row.get('arm')}/{row.get('task_id')} 的 rep 必须是非负整数，实际为 {rep!r}", file=sys.stderr)
+        raise SystemExit(2)
+    return rep
+
+
+def usage_tag(row):
+    # 旧账本可能只记录 rid；有显式 tag 时不要再把同名 rid 的请求算进来。
+    tag = row.get("tag") or row.get("rid")
+    return tag if isinstance(tag, str) and tag else None
+
+
+def track_usage_owner(row, owners, ambiguous):
+    """代理日志没有实验或题目信息。在筛选前核对 tag 能否唯一指向作答。"""
+    tag = usage_tag(row)
+    if tag:
+        identity = (attempt_key(row), row.get("task_sha") or None)
+        if owners.setdefault(tag, identity) != identity:
+            ambiguous.add(tag)
+
+
 def attempt_key(row):
     """重评可能把旧题指纹规范化，但不能跨实验、臂、题号或遍次关联。"""
-    return (provenance.experiment_id(row), row.get("arm"), row.get("task_id"), row.get("rep"), row.get("rid"))
+    rep = row.get("rep")
+    # 筛选实验前也不能让坏遍号的结果行遮住合法作答；入选后再由 checked_rep 报错。
+    rep_key = rep if type(rep) is int else (type(rep), repr(rep))
+    return (provenance.experiment_id(row), row.get("arm"), row.get("task_id"), rep_key, row.get("rid"))
 
 
 def ledger_rows(runs, *, prefer_attempt=False, arm=None):

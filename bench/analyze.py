@@ -81,7 +81,7 @@ def load_price(path):
     if tbl:
         p = {k: v for k, v in tbl.items() if not str(k).startswith("_")}
         required = (*PRICE_REQUIRED, *(k for k in ("cache_write_5m", "cache_write_1h") if k in p))
-        missing = [k for k in required if not _is_tok_num(p.get(k))]
+        missing = [k for k in required if not _nonnegative_number(p.get(k))]
         if missing:
             raise SystemExit(f"价表缺少或不是非负数的键：{', '.join(missing)}（需要 {', '.join(PRICE_REQUIRED)}）")
     return p
@@ -97,7 +97,7 @@ TOKEN_FIELDS = (*INPUT_TOKEN_FIELDS, "out")
 CACHE_WRITE_FIELDS = (("write_5m", "ephemeral_5m_input_tokens"), ("write_1h", "ephemeral_1h_input_tokens"))
 
 
-def _is_tok_num(v):
+def _nonnegative_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
 
 
@@ -120,7 +120,7 @@ def pre_pass_rates(paths, arm=None, experiment=None):
     latest, newest = {}, {}
     for i, r in enumerate(rows):
         tid, sha = r["task_id"], task_version(r)
-        key = (tid, sha, r.get("rep"))
+        key = (tid, sha, outcomes.checked_rep(r) if "rep" in r else None)
         stamp = outcomes.stamp(r)
         if key not in latest or stamp >= outcomes.stamp(latest[key]):
             latest[key] = r
@@ -150,18 +150,18 @@ def usage_token_counts(u):
     if not isinstance(u, dict):
         return None
     # OpenAI / DeepSeek 协议：completion_tokens + (prompt_cache_hit/miss_tokens 或 prompt_tokens)
-    if _is_tok_num(u.get("completion_tokens")):
+    if _nonnegative_number(u.get("completion_tokens")):
         fields = ("prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens")
-        if any(k in u and not _is_tok_num(u[k]) for k in fields):
+        if any(k in u and not _nonnegative_number(u[k]) for k in fields):
             return None
         out = float(u["completion_tokens"])
-        has_hit = _is_tok_num(u.get("prompt_cache_hit_tokens"))
-        has_miss = _is_tok_num(u.get("prompt_cache_miss_tokens"))
+        has_hit = _nonnegative_number(u.get("prompt_cache_hit_tokens"))
+        has_miss = _nonnegative_number(u.get("prompt_cache_miss_tokens"))
         if has_hit and has_miss:
             if "prompt_tokens" in u and u["prompt_cache_hit_tokens"] + u["prompt_cache_miss_tokens"] != u["prompt_tokens"]:
                 return None
             return {"hit": float(u["prompt_cache_hit_tokens"]), "miss": float(u["prompt_cache_miss_tokens"]), "out": out}
-        if _is_tok_num(u.get("prompt_tokens")):
+        if _nonnegative_number(u.get("prompt_tokens")):
             total = float(u["prompt_tokens"])
             hit = float(u.get("prompt_cache_hit_tokens", 0)) if has_hit else 0.0
             if has_miss:
@@ -170,20 +170,20 @@ def usage_token_counts(u):
                 return None
             return {"hit": hit, "miss": total - hit, "out": out}
     # Anthropic Messages 协议：input_tokens + output_tokens（缓存读写字段可选）
-    if _is_tok_num(u.get("input_tokens")) and _is_tok_num(u.get("output_tokens")):
-        if any(k in u and not _is_tok_num(u[k]) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")):
+    if _nonnegative_number(u.get("input_tokens")) and _nonnegative_number(u.get("output_tokens")):
+        if any(k in u and not _nonnegative_number(u[k]) for k in ("cache_read_input_tokens", "cache_creation_input_tokens")):
             return None
         hit = float(u.get("cache_read_input_tokens", 0))
         creation = u.get("cache_creation")
         if creation is not None and not isinstance(creation, dict):
             return None
         creation = creation or {}
-        if any(key in creation and not _is_tok_num(creation[key]) for _, key in CACHE_WRITE_FIELDS):
+        if any(key in creation and not _nonnegative_number(creation[key]) for _, key in CACHE_WRITE_FIELDS):
             return None
-        writes = {kind: float(creation[key]) if _is_tok_num(creation.get(key)) else 0.0
+        writes = {kind: float(creation[key]) if _nonnegative_number(creation.get(key)) else 0.0
                   for kind, key in CACHE_WRITE_FIELDS}
         total_writes = u.get("cache_creation_input_tokens")
-        if _is_tok_num(total_writes):
+        if _nonnegative_number(total_writes):
             # 早期 Messages 回包只有写入总数，按默认的 5 分钟 TTL 计价。
             residual = total_writes - sum(writes.values())
             if residual < 0 or (residual and all(key in creation for _, key in CACHE_WRITE_FIELDS)):
@@ -215,16 +215,16 @@ def reprice_usage(usage, price):
     """按当前统一价表重算单条记录的 usage 费用；若与快照原账面金额不同，在 cost_recorded 保留原值。"""
     if not isinstance(usage, dict):
         return usage
-    if not all(_is_tok_num(usage.get(k)) for k in ("hit", "miss", "out")):
+    if not all(_nonnegative_number(usage.get(k)) for k in ("hit", "miss", "out")):
         return usage
-    if not all(_is_tok_num(usage.get(k, 0)) for k in ("write_5m", "write_1h")):
+    if not all(_nonnegative_number(usage.get(k, 0)) for k in ("write_5m", "write_1h")):
         return usage
     new_u = dict(usage)
     old_cost = new_u.get("cost")
     new_cost = sum(new_u.get(k, 0) * rate for k, rate in prices_for_tokens(price).items()) / 1e6
     new_nocache = (sum(new_u.get(k, 0) for k in INPUT_TOKEN_FIELDS) * price["cache_miss"]
                    + new_u["out"] * price["output"]) / 1e6
-    if _is_tok_num(old_cost) and abs(float(old_cost) - new_cost) > 1e-12:
+    if _nonnegative_number(old_cost) and abs(float(old_cost) - new_cost) > 1e-12:
         new_u.setdefault("cost_recorded", float(old_cost))
     new_u["cost"] = new_cost
     new_u["cost_nocache"] = new_nocache
@@ -253,16 +253,16 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
         nr = dict(r)
         if not nr.get("usage_missing") and isinstance(nr.get("usage"), dict) and nr["usage"]:
             orig_u = nr["usage"]
-            if _is_tok_num(orig_u.get("cost")):
+            if _nonnegative_number(orig_u.get("cost")):
                 recorded_total += float(orig_u["cost"])
                 has_recorded = True
             nr["usage"] = reprice_usage(orig_u, price)
-            if _is_tok_num(nr["usage"].get("cost")):
+            if _nonnegative_number(nr["usage"].get("cost")):
                 repriced_total += float(nr["usage"]["cost"])
         # 旧快照只有费用小计、缺分类 token 时，不能沿用旧价或当作零费用。
         u = nr.get("usage") or {}
-        if not isinstance(u, dict) or not all(_is_tok_num(u.get(key)) for key in ("hit", "miss", "out", "cost")) or not all(
-                _is_tok_num(u.get(key, 0)) for key in ("write_5m", "write_1h")):
+        if not isinstance(u, dict) or not all(_nonnegative_number(u.get(key)) for key in ("hit", "miss", "out", "cost")) or not all(
+                _nonnegative_number(u.get(key, 0)) for key in ("write_5m", "write_1h")):
             nr["usage_missing"] = True
             nr["usage"] = u if isinstance(u, dict) else {}
         repriced[k] = nr
@@ -412,6 +412,57 @@ def model_unconfirmed(row, config):
             or (observed != {expected} and (bool(observed) or row.get("status") == "ok")))
 
 
+def complete_repeats(common, A, B, config, arm, base, requested, baseline=None, excluded=None):
+    """只比较遍次对齐且按计划跑完的题。第二阶段可选，一旦启动则须跑满。
+
+    只看两臂的交集会漏掉双方同时缺失的格。冻结基线可不在当前配置中，
+    但仍须和当前候选臂逐格对齐。没有计划的旧账本只核对观察到的遍次。
+    """
+    invalid = {key[:2] for key in A.keys() ^ B.keys()}
+    issues = []
+    if invalid:
+        issues.append("两臂题目版本或遍次未对齐")
+    stages = config.get("stages") or {}
+    # 旧账本可借用另一份配置的价表。计划外题仍报告观测比值，但不能据此下正式结论。
+    scheduled = {key for key in common if key[0] in requested}
+    for name, rows in ((arm, A), (base, B)):
+        pending = (excluded or {}).get(name, ())
+        invalid.update((r["task_id"], task_version(r)) for r in pending)
+        if not stages or not scheduled or (baseline and name == base):
+            continue
+        planned = []
+        for stage in ("stage1", "stage2"):
+            st = stages.get(stage)
+            if not st or (st.get("arms") is not None and name not in st["arms"]):
+                continue
+            start, end = st.get("rep_from"), st.get("rep_to")
+            if not (type(start) is int and type(end) is int and 0 <= start < end):
+                issues.append(f"{name} 的 {stage} 计划遍次无效")
+                invalid.update(common)
+                continue
+            reps = range(start, end)
+            if any(start < other.stop and other.start < end for other in planned):
+                issues.append(f"{name} 的阶段计划遍次重叠")
+                invalid.update(common)
+            planned.append(reps)
+            counts = Counter(k[:2] for k in rows if k[2] in reps and k[0] in requested)
+            if stage == "stage1" or counts or any(r["task_id"] in requested and r.get("rep") in reps for r in pending):
+                missing = {k for k in scheduled if counts[k] != end - start}
+                if missing:
+                    issues.append(f"{name} 未完成 {stage} 计划遍次")
+                    invalid.update(missing)
+        extra = {k[:2] for k in rows if k[0] in requested and not any(k[2] in reps for reps in planned)}
+        if extra:
+            issues.append(f"{name} 含计划外遍次")
+            invalid.update(extra)
+    return set(common) - invalid, issues
+
+
+def clears_margin(lower, margin):
+    """下限必须严格越界；消除通过率相减和簇求和在边界附近的浮点噪声（单位：百分点）。"""
+    return lower > -margin and not math.isclose(lower, -margin, rel_tol=0, abs_tol=1e-10)
+
+
 def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, baseline, excluded):
     """描述性分差保留；不把不完整的设计当作可下结论的公平对照。"""
     issues = []
@@ -436,33 +487,17 @@ def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, 
             issues.append("旧基线的验证或重抽状态未知")
     if len(served_models(A) | served_models(B)) > 1:
         issues.append("成功请求的服务端模型不一致")
-    if set(A) != set(B):
-        issues.append("两臂题目版本或遍次未对齐")
+    if any(not r.get("model") for rows in (A, B) for r in rows.values()):
+        issues.append("部分作答缺少模型名，无法核对模型归属")
+    environments = {(r.get("experiment") or {}).get("environment_id") for rows in (A, B) for r in rows.values()}
+    if len(environments) > 1:
+        issues.append("部分作答缺少实验环境标识或运行条件不一致")
     if any(k[:2] not in common for k in A.keys() & B.keys()):
         issues.append("评分标准不一致")
     if hosts_a != hosts_b or len(hosts_a) != 1:
         issues.append("平台混合或不一致")
     if excluded.get(arm) or excluded.get(base):
         issues.append("存在未计分记录")
-    # 至少完成配置声明的第一阶段；若已进入第二阶段，则不能只完成其中一部分。
-    stages = config.get("stages") or {}
-    for name, rows in ((arm, A), (base, B)):
-        if baseline and name == base:
-            continue
-        covered = set()
-        for stage in ("stage1", "stage2"):
-            st = stages.get(stage) or {}
-            start, end = st.get("rep_from"), st.get("rep_to")
-            if not (type(start) is int and type(end) is int and 0 <= start < end):
-                continue
-            if st.get("arms") and name not in st["arms"]:
-                continue
-            covered.update(k[2] for k in rows if start <= k[2] < end)
-            counts = Counter(k[:2] for k in rows if start <= k[2] < end)
-            if (stage == "stage1" or counts) and any(counts[k] != end - start for k in common):
-                issues.append(f"{name} 未完成 {stage} 计划遍次")
-        if covered and any(k[2] not in covered for k in rows):
-            issues.append(f"{name} 含计划外遍次")
     return issues
 
 
@@ -502,7 +537,10 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     res = defaultdict(dict)  # arm -> (task, rep) -> rec（兼容旧接口）
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
+    # 代理日志只有 tag，没有实验或题目；筛选实验、平台或导出单臂快照前就要发现归属冲突。
+    owners, ambiguous = {}, set()
     for r in outcomes.ledger_rows(runs):
+        outcomes.track_usage_owner(r, owners, ambiguous)
         if platform and (r.get("host") or "unknown") != platform:
             continue
         r = scope(r) if scope is not None else r
@@ -521,7 +559,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     for r in live:
         if provenance.experiment_id(r) != selected:
             continue
-        vkey = (r["arm"], r["task_id"], task_version(r), r["rep"])
+        vkey = (r["arm"], r["task_id"], task_version(r), outcomes.checked_rep(r))
         if is_usable(r):
             previously_usable.add(vkey)
         prev = _SEEN.get(vkey)
@@ -543,16 +581,19 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             latest_plain[pkey] = r
             res[r["arm"]][(r["task_id"], r["rep"])] = r
     use = defaultdict(lambda: defaultdict(float))  # tag -> metric
-    req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok, dur_s)]
+    req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok)]
     served = defaultdict(set)  # 每个 tag 的成功请求服务端模型名
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
         for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
-            if not u.get("tag"):
+            if not u.get("tag") or u["tag"] in ambiguous:
                 continue
             m = use[u["tag"]]
-            dur = float(u.get("dur_s") or 0.0)
+            dur = u.get("dur_s")
             m["requests"] += 1
-            m["api_s"] += dur
+            if _nonnegative_number(dur):
+                m["api_s"] += dur
+            else:
+                m["timing_missing_requests"] += 1
             m["tool_calls"] += u.get("tool_calls", 0) or 0
             # 按协议核对计价所需的完整输入+输出 token 字段；缺任一侧（如只有输入缺输出）时保留请求/耗时，但记为缺账
             # 只读上游原样回的顶层字段；代理推导的 derived.prompt_cache_miss_tokens（审计 R-21）只是给外部脚本的参考值，
@@ -561,7 +602,8 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             st_code = u.get("status")
             is_ok_http = st_code is None or (type(st_code) is int and 200 <= st_code < 300)
             if is_ok_http and not u.get("incomplete"):
-                if isinstance(u.get("resp_model"), str) and u["resp_model"]:
+                # 旧用量日志即使没有 HTTP 状态也可按已知 token 计价，但不能证明服务端版本。
+                if st_code is not None and isinstance(u.get("resp_model"), str) and u["resp_model"]:
                     served[u["tag"]].add(u["resp_model"])
                 else:
                     m["model_missing_requests"] += 1
@@ -576,7 +618,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                     m[k] += v
                 m["reasoning"] += u.get("reasoning_tokens", 0) or 0
                 prompt = sum(counts.get(k, 0) for k in INPUT_TOKEN_FIELDS)
-                req_seq[u["tag"]].append((float(u.get("ts") or 0.0), prompt, dur))
+                req_seq[u["tag"]].append((float(u.get("ts") or 0.0), prompt))
             if incomplete or (counts is None and is_ok_http):
                 # 中途断开的请求即使带了部分 usage 也算缺账：费用只是下限，整条运行从费用比与成本图剔除
                 m["usage_missing_requests"] += 1
@@ -594,9 +636,12 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         m["compactions"] = float(comp)
     for arm, vmap in VERSIONED.items():
         for r in vmap.values():
-            u = use.get(r.get("tag"))
+            tag = outcomes.usage_tag(r)
+            if tag in ambiguous:
+                r["usage_ambiguous"] = True
+            u = use.get(tag)
             # 代理没记到完整 token（含 2xx 缺输出/输入字段）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比与成本图剔除
-            r["served_models"] = sorted(served.get(r.get("tag"), ()))
+            r["served_models"] = sorted(served.get(tag, ()))
             r["usage"] = reprice_usage(u, price) if u else {}
             r["usage_missing"] = (u is None) or (u.get("usage_ok_requests", 0) == 0) or (u.get("usage_missing_requests", 0) > 0)
             # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
@@ -681,7 +726,7 @@ def pct(vals, p):
 def active_wall(r):
     """一条记录里 DSH 真正在跑的总时间：各次尝试之和（含供应商重试前失败的那几次），不含排队与退避。"""
     aw = r.get("attempts_wall_s")
-    if isinstance(aw, list) and aw and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in aw):
+    if isinstance(aw, list) and aw and all(_nonnegative_number(x) for x in aw):
         return float(sum(aw))
     return float(r.get("wall_s") or 0.0)
 
@@ -696,13 +741,15 @@ def diagnostics(recs):
     tools = [r["usage"].get("tool_calls", 0.0) for r in with_req]
     first_p = [r["usage"].get("first_prompt", 0.0) for r in with_u if r["usage"].get("first_prompt", 0.0) > 0]
     peak_p = [r["usage"].get("peak_prompt", 0.0) for r in with_u if r["usage"].get("peak_prompt", 0.0) > 0]
-    api_list = [r["usage"].get("api_s", 0.0) for r in with_req if r["usage"].get("api_s", 0.0) > 0]
+    # 部分请求缺时长时不能把缺口算成本地耗时。零秒和未记录不同。
+    timed = [r for r in with_req if not r["usage"].get("timing_missing_requests")
+             and _nonnegative_number(r["usage"].get("api_s")) and _nonnegative_number(r.get("wall_s"))]
+    api_list = [r["usage"]["api_s"] for r in timed]
     # 审计 R-03：wall_s 现在只含最后一次真正跑 DSH 的时间；同一记账 tag 下 API 耗时却含了供应商重试前几次尝试的请求。
     # 本地工具耗时 = 各次尝试的 DSH 运行时间之和（attempts_wall_s，旧记录退回 wall_s）− API 耗时；
     # 熔断排队 queue_s 与供应商退避 backoff_s 不是 agent 在干活，单独列出、不算进本地工具耗时。
-    local_list = [max(0.0, active_wall(r) - r["usage"].get("api_s", 0.0))
-                  for r in with_req if r["usage"].get("api_s", 0.0) > 0]
-    wall_with_api = sum(active_wall(r) for r in with_req if r["usage"].get("api_s", 0.0) > 0)
+    local_list = [max(0.0, active_wall(r) - r["usage"]["api_s"]) for r in timed]
+    wall_with_api = sum(active_wall(r) for r in timed)
     queue_s = sum(float(r.get("queue_s") or 0.0) for r in rs)
     backoff_s = sum(float(r.get("backoff_s") or 0.0) for r in rs)
     comp_runs = [r for r in with_u if r["usage"].get("compactions", 0) > 0]
@@ -780,6 +827,7 @@ def diagnostics(recs):
         "backoff_h": backoff_s / 3600.0,
         "local_p50": pct(local_list, 0.5),
         "has_api_timing": bool(api_list),
+        "timed_runs": len(timed),
         # v1.3 事件级归因
         "ev_tool_calls": ev_tool_calls,
         "ev_tool_dur_s": round(ev_tool_dur_ms / 1000.0, 3),
@@ -936,10 +984,13 @@ def summarize(recs):
     correct_with_usage = 0
     for r in recs.values():
         u = r.get("usage") or {}
-        tot["wall"] += float(r.get("wall_s") or 0.0)
+        if _nonnegative_number(r.get("wall_s")):
+            tot["wall"] += r["wall_s"]
+            tot["wall_ok"] += 1
         tot["requests"] += float(u.get("requests") or 0.0)
         tot["tool_calls"] += float(u.get("tool_calls") or 0.0)
-        tot["api_s"] += float(u.get("api_s") or 0.0)
+        if not u.get("timing_missing_requests"):
+            tot["api_s"] += float(u.get("api_s") or 0.0)
         if r.get("usage_missing"):
             usage_missing += 1
         else:
@@ -1164,6 +1215,8 @@ def main():
             }
             report_data["meta"]["baseline_recorded_cost"] = baseline_recorded_info
         res[b_arm] = snap_v
+        if "excluded" not in snap_meta:
+            baseline_notes.append("旧基线未保留排除清单，无法确认未计分记录；请从原账本重新冻结。")
         # 审计 S-02：旧快照不带 events，基线的工具/裁切/压缩诊断不能显示成 0
         if snap_v and not snap_meta.get("events_saved") and not any(isinstance(r.get("events"), dict) for r in snap_v.values()):
             events_unavailable.add(b_arm)
@@ -1180,13 +1233,17 @@ def main():
     for row in EXCLUDED:
         if not (a.baseline and row["arm"] == a.base):
             excluded[row["arm"]].append(row)
+    if a.baseline:
+        excluded[a.base].extend(r for row in snap_meta.get("excluded", []) if (r := scope(row)) is not None)
     models = {r.get("model") for records in res.values() for r in records.values()}
     actual_model = next(iter(models)) if len(models) == 1 else None
     report_data["meta"]["model"] = actual_model
     if len(models - {None}) > 1:
         raise SystemExit(f"结果包含多个模型 {sorted(models - {None})}，请分批生成报告")
     if None in models:
-        L.append("> 部分作答未记录模型，无法确认其模型归属。")
+        warning = "部分作答未记录模型，无法确认其模型归属。"
+        report_data["meta"]["warnings"].append(warning)
+        L.append(f"> {warning}")
     hosts = {arm: sorted({r.get("host") or "unknown" for r in rs.values()}) for arm, rs in res.items()}
     report_data["meta"]["hosts"] = hosts
     L.append(f"# 对比报告（置信水平 {CONF:.0%}）\n")
@@ -1204,7 +1261,8 @@ def main():
         "dsh_version": version, "experiment": experiment.get("id", "legacy"),
         "suite_dir": a.suite_dir or config.get("suite_dir"),
         "route": experiment.get("provider"), "upstream": experiment.get("upstream"),
-        "configured_model": config.get("model"), "model_version_expected": experiment.get("model_version_expected"),
+        "configured_model": config.get("model"),
+        "model_version_expected": experiment.get("model_version_expected") or config.get("model_version_expected"),
     })
     L.append(f"实验：{report_data['meta']['experiment']}；DSH 版本：{version or '未知'}\n")
     if experiment:
@@ -1240,6 +1298,11 @@ def main():
     report_data["meta"]["resampled"] = {}
     for arm in sorted(res):
         rows = list(res[arm].values())
+        conflicts = sum(bool(r.get("usage_ambiguous")) for r in rows)
+        if conflicts:
+            warning = f"{arm} 有 {conflicts} 条记录的用量 tag 对应多个作答，无法归属；不计入费用、API 耗时与服务端模型统计。"
+            report_data["meta"]["warnings"].append(warning)
+            L.append(f"> ⚠ {warning}\n")
         if a.baseline and arm == a.base and not all(r.get("unverified") is not None and r.get("resampled") is not None for r in rows):
             note = "旧基线未保存验证/重抽信息，不能确认是否通过 setup 或重抽过。"
             baseline_notes.append(note)
@@ -1352,7 +1415,8 @@ def main():
             "arm": arm, "n": n, "correct": int(correct), "acc_pct": round(acc * 100, 2),
             "usage_ok": u_ok, "usage_missing": u_miss, "usage_coverage": cov, "cost_partial": partial_usage,
             "hit_m": hit_m, "miss_m": miss_m, "write_5m_m": write_5m_m, "write_1h_m": write_1h_m, "out_m": out_m,
-            "cost": cost_v, "wall_h": round(t["wall"] / 3600, 4),
+            "cost": cost_v, "wall_ok": int(t["wall_ok"]),
+            "wall_h": round(t["wall"] / 3600, 4) if t["wall_ok"] == n else None,
             "tool_calls": int(t["tool_calls"]), "requests": int(t["requests"]),
             "cost_per_correct": cpc_v,
             "output_cost_pct": out_share,
@@ -1378,8 +1442,9 @@ def main():
         else:
             cpc_cell = f"{cpc_v:.4f}"
         os_cell = f"{out_share:.0f}%" if out_share is not None else "-"
+        wall_cell = f"{t['wall']/3600:.2f}" if t["wall_ok"] == n else f"- ({int(t['wall_ok'])}/{n})"
         L.append(f"| {arm} | {n} | {acc*100:.1f}% | {u_ok}/{n} | {token_cells} | "
-                 f"{cost_cell} | {t['wall']/3600:.2f} | {int(t['tool_calls'])} | {int(t['requests'])} | {cpc_cell} | {os_cell} |")
+                 f"{cost_cell} | {wall_cell} | {int(t['tool_calls'])} | {int(t['requests'])} | {cpc_cell} | {os_cell} |")
     if overview_usage_notes:
         L.append("\n> 记账覆盖说明：" + "；".join(overview_usage_notes) + "。\n")
     if FLOOR:
@@ -1423,7 +1488,8 @@ def main():
     if absent:
         warn("以下候选臂没有可计分记录，未参与比较：" + "、".join(sorted(absent)))
     if not base:
-        warn(f"基准臂 {a.base} 没有可计分记录，仅展示单臂数据，不作配对判断。")
+        report_data["meta"].update(same_paired_items=False, same_billed_items=False, same_runs=False)
+        warn(f"基准臂 {a.base} 没有可计分记录，仅展示各臂描述数据，不作配对判断。")
         if a.disagreements:
             with open(a.disagreements, "w", encoding="utf-8") as f:
                 f.write("# 分歧题诊断\n\n缺少有效基准记录，未作配对。\n")
@@ -1439,7 +1505,7 @@ def main():
         L.append(f"\n## 与「{a.base}」的配对比较（非劣效界限 −{a.margin:g} 分）\n")
         L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {level} CI | 簇级 {level} CI | 非劣效? | 按题符号检验 b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
         L.append("|---|---|---|---|---|---|---|---|---|---|---|")
-        power_notes = []
+        power_notes, time_notes = [], []
         base_counts = Counter((tid, sha) for tid, sha, _ in base)
         miss_usage_notes = []
         cluster_warn = []
@@ -1477,10 +1543,14 @@ def main():
             pb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
             issues = design_issues(A, B, common_set, requested, hosts[arm], hosts[a.base],
                                    config, arm, a.base, a.baseline, excluded)
+            aligned, gaps = complete_repeats(common_set, A, B, config, arm, a.base, requested, a.baseline, excluded)
+            issues.extend(gaps)
+            if a.baseline and "excluded" not in snap_meta:
+                issues.append("旧基线的排除记录未知")
             if issues:
                 design_notes.append(f"{arm} 对 {a.base}：" + "；".join(issues) + "。仅报告观测分差。")
             # 费用/token 只在「两臂都记到了完整账」的同版本题上比：漏记按 0 元入账会把比值拉偏（P0-6）
-            ccom_set = billed_items(common_set, A, B)
+            ccom_set = billed_items(aligned, A, B)
             cost_sets.append(ccom_set)
             ccom = [t for t in common if t in ccom_set]
             Aok = {k: v for k, v in A.items() if k[:2] in ccom_set}
@@ -1493,8 +1563,11 @@ def main():
             tok = lambda r: token_total(r["usage"])
             ta = per_item(Aok, tok)
             tb = per_item(Bok, tok)
-            wa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["wall_s"])
-            wb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["wall_s"])
+            # 一道题任一遍墙钟缺失，整题不参与耗时比；不影响独立可核的费用或正确率。
+            timed_items = aligned - {k[:2] for rows in (A, B) for k, r in rows.items()
+                                     if not _nonnegative_number(r.get("wall_s"))}
+            wa = per_item({k: v for k, v in A.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
+            wb = per_item({k: v for k, v in B.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
             acc_items = [(pa[t], pb[t]) for t in common]
             cost_items = [(ca[t], cb[t], ta[t], tb[t]) for t in ccom]
             if not acc_items:
@@ -1541,9 +1614,9 @@ def main():
                     ni = "样本不足，不下结论"
                     sample_warn.append(f"{arm} 只有 {len(common)} 道配对题、{n_clusters} 个独立簇（门槛 {a.min_items} 题 / "
                                         f"{a.min_clusters} 簇），小样本下 bootstrap 区间偏窄、误判率偏高，只看方向，不判非劣效。")
-                elif lo > -a.margin and clo_c > -a.margin:
+                elif clears_margin(lo, a.margin) and clears_margin(clo_c, a.margin):
                     ni = "是"
-                elif lo > -a.margin:
+                elif clears_margin(lo, a.margin):
                     ni = "仅题级(簇未过)"
                     cluster_warn.append(f"{arm} 题级下限 {lo:+.1f} > −{a.margin:g}，按 {n_clusters} 个独立簇重抽后下限为 {clo_c:+.1f}。")
                 else:
@@ -1571,9 +1644,13 @@ def main():
             else:
                 tr = tlo = thi = cr = clo = chi = nr = float("nan")
             wr = ratio(sum(wa.values()), sum(wb.values()))
+            if len(timed_items) != len(common):
+                warn_time = f"{arm} 对 {a.base}：耗时比仅覆盖遍次对齐且墙钟完整的 {len(timed_items)}/{len(common)} 题。"
+                time_notes.append(warn_time)
             report_data["paired"].append({
                 "arm": arm, "power": power, "n_items": len(acc_items), "n_clusters": n_clusters,
-                "cost_n_items": len(ccom), "decision_conf": decision_conf, "design_issues": issues,
+                "cost_n_items": len(ccom), "wall_n_items": len(timed_items),
+                "decision_conf": decision_conf, "design_issues": issues,
                 "delta_pp": round(d, 2), "item_ci": [_jnum(round(lo, 2)), _jnum(round(hi, 2))],
                 "cluster_ci": [_jnum(round(clo_c, 2)), _jnum(round(chi_c, 2))],
                 "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": round(mp, 4), "mcnemar_unit": "item",
@@ -1588,7 +1665,7 @@ def main():
             cluster_cell = f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | {cluster_cell} | {ni} | "
                      f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
-        for note in design_notes:
+        for note in design_notes + time_notes:
             warn(note)
         same_pairs = all(s == pair_sets[0] for s in pair_sets) and not absent
         same_billing = all(s == cost_sets[0] for s in cost_sets) and not absent
@@ -1637,8 +1714,9 @@ def main():
                 report_data["missing"].append({"arm": _arm, "common": _t[0], "arm_only_miss": _t[1], "base_only_miss": _t[2]})
                 L.append("| %s | %d | %d | %d |" % (_arm, _t[0], _t[1], _t[2]))
         L.append("\n## 插件诊断与耗时归因\n")
-        L.append("| 臂 | 轮次 P50/P90 | 工具调用 P50/P90 | 工具/轮 | 首轮静态输入 P50 | 峰值上下文 P50/P90 | 疑似压缩 (正确率) | API 耗时 h | 本地工具耗时 h (占比 / P50) |")
-        L.append("|---|---|---|---|---|---|---|---|---|")
+        L.append("耗时归因仅汇总墙钟和所有请求都有时长的运行。本地耗时为各次尝试的运行时间减去 API 耗时的估算，包含工具之外的开销。\n")
+        L.append("| 臂 | 轮次 P50/P90 | 工具调用 P50/P90 | 工具/轮 | 首轮静态输入 P50 | 峰值上下文 P50/P90 | 疑似压缩 (正确率) | 计时覆盖 | API 耗时 h | 本地耗时 h (占比 / P50) |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|")
         diag_by_arm = {}
         for arm in sorted(res):
             dg = diagnostics(res[arm])
@@ -1652,7 +1730,7 @@ def main():
             L.append(
                 f"| {arm} | {dg['turns_p50']:.0f}/{dg['turns_p90']:.0f} | {dg['tools_p50']:.0f}/{dg['tools_p90']:.0f} | "
                 f"{dg['tools_per_turn']:.2f} | {dg['first_p50']/1e3:.1f}k | {dg['peak_p50']/1e3:.1f}k/{dg['peak_p90']/1e3:.1f}k | "
-                f"{comp_cell} | {api_cell} | {loc_cell} |"
+                f"{comp_cell} | {dg['timed_runs']}/{dg['n_runs']} | {api_cell} | {loc_cell} |"
             )
         if any(dg.get("queue_h") or dg.get("backoff_h") for dg in diag_by_arm.values()):
             L.append("\n> 不计入本地工具耗时的等待：" + "；".join(

@@ -429,6 +429,13 @@ def main():
         models = {r.get("model") for records in loaded.values() for r in records.values()}
         if len(models - {None}) > 1:
             raise SystemExit("评分卡包含多个模型，请分批生成")
+        config = analyze.read_config(a.config)
+        requested = analyze.requested_items(a.suite, a.batch, a.suite_dir, a.config)
+        excluded = defaultdict(list)
+        if a.baseline:
+            excluded[a.base].extend(r for row in snap_meta.get("excluded", []) if (r := scope(row)) is not None)
+        for row in analyze.EXCLUDED:
+            excluded[row["arm"]].append(row)
         B = loaded.get(a.base, {})
         for arm, A in loaded.items():
             if arm == a.base or not B:
@@ -437,7 +444,9 @@ def main():
             if sha_mm:
                 notes.append(f"⚠ 臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但 task_sha 不一致，已从评分卡配对中排除")
             common_set = shared.intersection(common)
-            ccom = analyze.billed_items(common_set, A, B)
+            aligned, _ = analyze.complete_repeats(common_set, A, B, config, arm, a.base, requested,
+                                                  a.baseline, excluded)
+            ccom = analyze.billed_items(aligned, A, B)
             if len(ccom) < len(common_set):
                 notes.append(f"{arm} 与 {a.base} 的费用比较仅含遍次对齐且各遍记账完整的 {len(ccom)}/{len(common_set)} 题。")
             covered_items[arm] = ccom

@@ -894,3 +894,102 @@ def test_resampling_cannot_cross_experiment_or_task_version(tmp_path, quiet_slot
         integrity.append_jsonl(str(out / "_forgotten.jsonl"), item)
     run_bench.run_slot(slot_cfg(tmp_path), "std", [0], "all", str(tasks), str(out), 1, dry_run=True)
     assert jl(next(out.glob("attempts_*.jsonl")))[-1]["resampled"] == 1
+
+
+def test_recheck_inline_exception_must_not_trigger_another_model_call(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    (tasks / 'T1' / 'hidden').mkdir()
+    (tasks / 'T1' / 'hidden' / 'answer.json').write_text('{"answer": 2}')
+    out = tmp_path / 'runs'
+    cfg = slot_cfg(tmp_path, grading='inline', keep_workdirs='delete')
+    calls = []
+
+    def answer(cmd, wdir, *args, **kwargs):
+        calls.append(1)
+        (Path(wdir) / 'ANSWER.txt').write_text('2')
+        return 'ok'
+
+    def unavailable(*args, **kwargs):
+        raise OSError('temporary grading failure')
+
+    monkeypatch.setattr(run_bench, 'run_proc', answer)
+    monkeypatch.setattr(run_bench.grade, 'grade', unavailable)
+    for _ in range(2):
+        run_bench.run_slot(cfg, 'std', [0], 'all', str(tasks), str(out), 1)
+    assert calls == [1]
+    failed, = jl(next(out.glob('results_*.jsonl')))
+    assert failed['status'] == 'ok' and 'grader_error' in failed['detail']
+    assert (out / '_logs' / failed['rid'] / 'work' / 'ANSWER.txt').read_text() == '2'
+    subprocess.run([sys.executable, str(BENCH / 'grade_runs.py'), '--tasks', str(tasks), '--runs', str(out)],
+                   check=True, timeout=30)
+    success, = [r for fp in out.glob('results_*.jsonl') for r in jl(fp)]
+    assert success['rid'] == failed['rid'] and success['pass'] is True
+
+
+def test_recheck_retry_exit_code_is_exact_and_provider_fault_is_not_resampling(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
+    out = tmp_path / 'runs'
+    out.mkdir()
+    log = out / 'attempts_std_r0.jsonl'
+    for item in [_rec('T1', 'provider_error', 'P', graded=False), _rec('T2', 'exit1', 'A'),
+                 _rec('T3', 'exit12', 'B'), _rec('T4', 'exit-9', 'C')]:
+        integrity.append_jsonl(str(log), item)
+    args = SimpleNamespace(runs='runs', dry_run=False, purge_logs=False, i_know_this_biases=True, status='provider_error')
+    assert bench.cmd_retry(args) == 0
+    args.status = 'exit1'
+    assert bench.cmd_retry(args) == 0
+    assert [r['rid'] for r in jl(log)] == ['B', 'C']
+    assert run_bench.forgotten_counts(str(out), 'std', 'exp-1', {'T1': 'x', 'T2': 'x'}) == {('T2', 0): 1}
+
+
+def test_recheck_pinned_stage_verifies_each_success_not_just_one_tag(tmp_path):
+    tasks = make_suite(tmp_path)
+    out = tmp_path / 'runs'
+    out.mkdir()
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / 'T1')))
+    results = out / 'attempts_std_r0.jsonl'
+    for rep in (0, 1):
+        integrity.append_jsonl(str(results), _rec('T1', 'ok', str(rep), sha=sha, rep=rep))
+    usage = out / 'usage_std_r0.jsonl'
+    cfg = {'model_version_expected': 'm'}
+    args = (cfg, [('std', [0, 1])], str(out))
+    assert not bench.stage_summary(*args, split='all', tasks_dir=str(tasks))
+    integrity.append_jsonl(str(usage), {'tag': '0', 'status': 200, 'resp_model': 'm'})
+    assert not bench.stage_summary(*args, split='all', tasks_dir=str(tasks))
+    integrity.append_jsonl(str(usage), {'tag': '1', 'status': 201, 'resp_model': 'm'})
+    assert bench.stage_summary(*args, split='all', tasks_dir=str(tasks))
+
+
+def test_recheck_overlapping_stages_refused_before_start(monkeypatch):
+    cfg = {'arms': {'std': {}}, 'stages': {'stage1': {'rep_from': 0, 'rep_to': 3},
+                                           'stage2': {'rep_from': 2, 'rep_to': 5}}}
+    monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
+    monkeypatch.setattr(bench, 'gated', lambda *_: pytest.fail('should reject overlapping plan first'))
+    assert bench.cmd_stage(SimpleNamespace(), 'stage2') == 2
+
+
+@pytest.mark.parametrize('second, start', [('std', 3), ('B', 2)])
+def test_recheck_adjacent_or_different_arms_are_schedulable(monkeypatch, second, start):
+    cfg = {'arms': {'std': {}, 'B': {}}, 'stages': {
+        'stage1': {'arms': ['std'], 'rep_from': 0, 'rep_to': 3},
+        'stage2': {'arms': [second], 'rep_from': start, 'rep_to': 5}}}
+    monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
+    monkeypatch.setattr(bench, 'gated', lambda c, a: c)
+    monkeypatch.setattr(bench.run_bench, 'prepare_experiment', lambda c: c)
+    plans = []
+    monkeypatch.setattr(bench, 'run_slots', lambda c, plan, *a, **kw: plans.extend(plan) or False)
+    assert bench.cmd_stage(SimpleNamespace(no_gate=True), 'stage2') == 1
+    assert plans == [(second, list(range(start, 5)))]
+
+
+def test_recheck_pinned_stage_rejects_shared_tag_and_accepts_timeout_without_response(tmp_path):
+    tasks = make_suite(tmp_path)
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / 'T1')))
+    results = tmp_path / 'attempts_std_r0.jsonl'
+    integrity.append_jsonl(str(results), _rec('T1', 'ok', 'cur', sha=sha))
+    integrity.append_jsonl(str(results), _rec('T1', 'timeout', 'slow', sha=sha, rep=1))
+    integrity.append_jsonl(str(tmp_path / 'usage_std.jsonl'), {'tag': 'cur', 'status': 200, 'resp_model': 'm'})
+    args = ({'model_version_expected': 'm'}, [('std', [0, 1])], str(tmp_path))
+    assert bench.stage_summary(*args, split='all', tasks_dir=str(tasks))
+    integrity.append_jsonl(str(results), dict(_rec('T1', 'ok', 'past', sha=sha), tag='cur', experiment={'id': 'other'}))
+    assert not bench.stage_summary(*args, split='all', tasks_dir=str(tasks))

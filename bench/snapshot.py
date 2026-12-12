@@ -29,6 +29,21 @@ if HERE not in sys.path:
 import analyze, outcomes  # noqa: E402
 
 
+def _suite_digest(records):
+    versions = sorted({(r["task_id"], analyze.task_version(r) or "") for r in records})
+    return hashlib.sha256(json.dumps(versions, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def _omission(row):
+    """排除项只保存重新筛选和健康统计需要的字段，不保存日志、错误正文或答案。"""
+    info = {k: row.get(k) for k in ("arm", "task_id", "task_sha", "rep", "host", "status", "grade_status")}
+    if row.get("leak_suspect"):
+        info["leak_suspect"] = True
+    if "grader_error" in (row.get("detail") or {}):
+        info["detail"] = {"grader_error": True}
+    return info
+
+
 def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, platform=None, batch=None,
                     tasks_dir=None, experiment=None):
     price = analyze.load_price(cfg_path)
@@ -39,6 +54,8 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         raise SystemExit("过滤后没有任何可导出的基准记录")
 
     provenance = next((r["experiment"] for r in filtered.values() if r.get("experiment")), None)
+    if any(r.get("experiment") and r["experiment"] != provenance for r in filtered.values()):
+        raise SystemExit("无法冻结实验元数据不一致的基准臂")
 
     tids = sorted({k[0] for k in filtered})
     hosts = sorted({r.get("host") or "unknown" for r in filtered.values()})
@@ -59,15 +76,16 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "source": r.get("source"),
             "stratum": r.get("stratum"),
             "role": r.get("role"),
-            "status": r.get("status"),
-            "wall_s": r.get("wall_s", 0.0),
+            "status": r.get("status", "ok"),
+            "wall_s": r.get("wall_s") if analyze._nonnegative_number(r.get("wall_s")) else None,
             "graded": r.get("graded", True),
             "pass": bool(r.get("pass")),
             "frac": r.get("frac", 0.0),
             "detail": r.get("detail") or {},
             "host": r.get("host") or "unknown",
             "ts": r.get("ts", 0.0),
-            **{k: r[k] for k in ("unverified", "resampled") if k in r},
+            **{k: r[k] for k in ("unverified", "resampled", "attempts_wall_s", "queue_s", "backoff_s",
+                                   "usage_ambiguous") if k in r},
             "usage": r.get("usage") or {},
             "usage_missing": bool(r.get("usage_missing", False)),
             # 审计 S-02：事件级诊断（工具耗时、裁切返工、真实压缩）也要冻结，否则基线这几列在报告里全变成 0
@@ -76,17 +94,20 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             **{k: r[k] for k in analyze.RUN_CONDITION_KEYS if r.get(k) is not None},
         })
 
-    versions = sorted({(r["task_id"], r["task_sha"] or "") for r in compact})
-    digest = hashlib.sha256(json.dumps(versions, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
-    models = {r["model"] for r in compact}
-    if len(models - {None}) > 1:
+    omitted = [_omission(r) for r in analyze.EXCLUDED]
+    # 只对已知值检查一致性；逐行的未知值不由快照头补齐。
+    models = {r["model"] for r in compact if r["model"] is not None}
+    if len(models) > 1:
         raise SystemExit("无法冻结包含多个模型的基准臂")
     snap = {
         "schema_version": 1,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "arm": arm,
         "suite": suite_name,
-        "suite_sha256": digest,
+        "suite_digest_kind": "task_versions_v1",
+        "suite_sha256": _suite_digest(compact),
+        "n_excluded": len(omitted),
+        "excluded": omitted,
         "n_tasks": len(tids),
         "n_records": len(compact),
         "hosts": hosts,
@@ -94,7 +115,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "experiment": provenance,
         "llm_provider": provenance.get("provider") if provenance else None,
         "upstream": provenance.get("upstream") if provenance else None,
-        "model": next(iter(models)) if len(models) == 1 else None,
+        "model": next(iter(models), None),
         "model_version_expected": provenance.get("model_version_expected") if provenance else None,
         "currency": analyze.CUR,
         "pricing": price,
@@ -121,6 +142,9 @@ def load_snapshot_versioned(path, expected_arm=None):
         raise SystemExit(f"基线快照格式不合法：{path}")
     if expected_arm is not None and snap.get("arm") != expected_arm:
         raise SystemExit(f"基线快照属于 {snap.get('arm')}，期望 {expected_arm}")
+    arm = snap.get("arm")
+    if not isinstance(arm, str) or not arm.strip():
+        raise SystemExit("基线快照缺少有效臂名")
     ver_map = {}
     if "n_records" in snap and snap["n_records"] != len(snap["records"]):
         raise SystemExit("基线快照的记录数与声明不符")
@@ -130,12 +154,42 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not isinstance(r.get("served_models", []), list)
                 or not all(isinstance(m, str) for m in r.get("served_models", []))):
             raise SystemExit("基线快照含无效或未判分的记录")
-        if expected_arm is not None and r.get("arm", expected_arm) != expected_arm:
-            raise SystemExit(f"基线快照中的记录属于 {r.get('arm')}，期望 {expected_arm}")
+        if r.get("arm", arm) != arm:
+            raise SystemExit(f"基线快照中的记录属于 {r.get('arm')}，期望 {arm}")
+        if r.get("experiment") is not None and not isinstance(r["experiment"], dict):
+            raise SystemExit("基线快照的实验信息无效")
         key = (r["task_id"], analyze.task_version(r), r["rep"])
         if key in ver_map:
             raise SystemExit(f"基线快照重复记录：{key}")
         ver_map[key] = outcomes.normalize(r)
+    if "n_tasks" in snap and snap["n_tasks"] != len({k[0] for k in ver_map}):
+        raise SystemExit("基线快照的题数与声明不符")
+    # schema 1 早期版本曾对 task.json 而非题目版本集合计算摘要，不能套用新算法。
+    if "suite_digest_kind" in snap:
+        if snap["suite_digest_kind"] != "task_versions_v1" or snap.get("suite_sha256") != _suite_digest(snap["records"]):
+            raise SystemExit("基线快照的题目版本摘要与记录不符")
+        if "excluded" not in snap or "n_excluded" not in snap:
+            raise SystemExit("基线快照缺少排除记录清单")
+    for key in ("model", "experiment"):
+        values = [r[key] for r in snap["records"] if r.get(key) is not None]
+        # 旧版混合已知/未知值时，头部可能为 null，仍应能读取描述数据。
+        declared = snap.get(key)
+        if declared is None and "suite_digest_kind" not in snap and values:
+            declared = values[0]
+        if any(v != declared for v in values):
+            raise SystemExit(f"基线快照的 {key} 与记录不符或含多种取值")
+    omitted = snap.get("excluded", [])
+    if not isinstance(omitted, list) or snap.get("n_excluded", len(omitted)) != len(omitted):
+        raise SystemExit("基线快照的排除记录数与声明不符")
+    seen = set(ver_map)
+    for r in omitted:
+        if (not isinstance(r, dict) or r.get("arm") != arm or not isinstance(r.get("task_id"), str)
+                or not r["task_id"].strip() or type(r.get("rep")) is not int or r["rep"] < 0):
+            raise SystemExit("基线快照含无效排除记录")
+        key = (r["task_id"], analyze.task_version(r), r["rep"])
+        if key in seen:
+            raise SystemExit(f"基线快照排除记录与其他记录重复：{key}")
+        seen.add(key)
     return snap, ver_map
 
 
@@ -154,6 +208,8 @@ def main():
     snap = export_snapshot(a.runs, a.arm, a.out, cfg_path=a.config, suite_name=a.suite,
                            platform=a.platform, batch=a.batch, tasks_dir=a.suite_dir, experiment=a.experiment)
     print(f"已导出基线快照：{a.out}（臂 {snap['arm']}，{snap['n_tasks']} 题 / {snap['n_records']} 条，sha={snap['suite_sha256']}）")
+    if snap["n_excluded"]:
+        print(f"注意：另存有 {snap['n_excluded']} 条未计分记录，相关范围只作诊断。")
     return 0
 
 

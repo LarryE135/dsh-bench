@@ -1230,14 +1230,7 @@ def cmd_smoke(a):
     res = analyze.load(out, price, scope=scope, experiment=experiment_id); bad = grade_bad
     active = active_arms(cfg, a.arms)
     smoke_rows = {arm: {tid: row for (tid, rep), row in res.get(arm, {}).items() if rep == 0} for arm in active}
-    request_arms = {row.get("tag") or row.get("rid"): arm
-                    for arm, results in smoke_rows.items() for row in results.values()}
-    observed_models = {arm: set() for arm in active}
-    for p in glob.glob(os.path.join(out, "usage_*.jsonl")):
-        for u in integrity.iter_jsonl(p):
-            arm = request_arms.get(u.get("tag"))
-            if arm is not None and 200 <= (u.get("status") or 200) < 300:
-                observed_models[arm].add(u.get("resp_model"))
+    observed_models = {arm: analyze.served_models(rows) for arm, rows in smoke_rows.items()}
     print("\n== 冒烟结果")
     for arm, results in smoke_rows.items():
         for tid in ids:
@@ -1248,7 +1241,8 @@ def cmd_smoke(a):
                 continue
             u = r.get("usage", {})
             tok = analyze.token_total(u)
-            good = r["status"] == "ok" and tok > 0 and not r["usage_missing"]
+            good = (r["status"] == "ok" and tok > 0 and not r["usage_missing"]
+                    and not analyze.model_unconfirmed(r, cfg))
             bad += not good
             print(f" {OK if good else BAD} {arm:6s} {tid:32s} 判分{'对' if r['pass'] else '错'}  状态 {r['status']}  "
                   f"代理记到 {u.get('requests', 0):.0f} 次请求 / {tok/1e3:.1f}k token  事件自报 {r.get('events', {}).get('ev_total', 0)/1e3:.1f}k")
@@ -1409,15 +1403,17 @@ def cmd_calibrate(a):
     return rc
 
 
-def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False):
+def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None):
     """先筛选实验与题库，再按作答时间、重评时间取最新记录。"""
-    last = {}
+    last, owners = {}, {}
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=prefer_attempt):
+        if ambiguous_tags is not None:
+            outcomes.track_usage_owner(r, owners, ambiguous_tags)
         if arms and r.get("arm") not in arms:
             continue
         if predicate and not predicate(r):
             continue
-        k = (r.get("arm"), r.get("task_id"), r.get("rep"))
+        k = (r.get("arm"), r.get("task_id"), outcomes.checked_rep(r))
         if k not in last or outcomes.stamp(r) >= outcomes.stamp(last[k]):
             last[k] = r
     return last
@@ -1466,7 +1462,8 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
         return False
     exp = collections.Counter(arm for arm, _, _ in want_keys)
     experiment_id = (cfg.get("_experiment") or {}).get("id", "legacy")
-    recs = latest_records(out_dir, set(exp), prefer_attempt=run_bench.grading_mode(cfg) != "inline",
+    ambiguous = set()
+    recs = latest_records(out_dir, set(exp), prefer_attempt=run_bench.grading_mode(cfg) != "inline", ambiguous_tags=ambiguous,
                           predicate=lambda r:
                           provenance.experiment_id(r) == experiment_id and _rec_matches_suite(r, want_sha, want_src, is_ext))
     # 审计 R-07：timeout / exitN 是有效的失败样本（graded=True，续跑不重跑），不是“没跑完”。
@@ -1514,16 +1511,12 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
               "，".join(f"{arm} {v:.1f}%" for arm, v in sorted(rates.items())) +
               "。这是有效数据，不要用 retry 重抽这些样本（会系统性抬高正确率）；先看 _logs/<ID>/stderr.txt 找原因")
     # 上游错误率：按本轮计划项选定的运行 tag/rid 过滤计入门槛；目录历史累计单独展示，避免历史 503 误伤本轮
-    plan_tags = set()
-    for k in want_keys:
-        r = recs.get(k)
-        if r is None:
-            continue
-        if r.get("tag"):
-            plan_tags.add(r["tag"])
-        if r.get("rid"):
-            plan_tags.add(r["rid"])
-    observed_models = set()
+    plan_tags = {outcomes.usage_tag(recs[k]) for k in want_keys if k in recs} - {None}
+    if plan_tags & ambiguous:
+        print(f" {BAD} 本轮有 {len(plan_tags & ambiguous)} 个记账标签对应多个作答，无法逐格核对。")
+        ok = False
+        plan_tags -= ambiguous
+    observed_models, responded = set(), set()
     st_plan = collections.Counter()
     st_all = collections.Counter()
     for fp in glob.glob(os.path.join(out_dir, "usage_*.jsonl")):
@@ -1533,8 +1526,16 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
             if u.get("tag") in plan_tags:
                 st_plan[code] += 1
                 if type(code) is int and 200 <= code < 300:
-                    observed_models.add(u.get("resp_model") or None)
+                    responded.add(u["tag"])
+                    model = u.get("resp_model")
+                    observed_models.add(model if isinstance(model, str) and model else None)
     expected = cfg.get("model_version_expected")
+    if expected:
+        unconfirmed = sum(1 for k in want_keys if k in recs and recs[k].get("status") == "ok"
+                          and outcomes.usage_tag(recs[k]) not in responded)
+        if unconfirmed:
+            print(f" {BAD} {unconfirmed} 份正常作答缺少可归属的成功响应，无法核实模型 {expected}。")
+            ok = False
     if len(observed_models - {None}) > 1 or (expected and observed_models and observed_models != {expected}):
         print(f" {BAD} 服务端模型未通过核对：本轮 {sorted(m or '未返回' for m in observed_models)}；期望 {expected or '同一版本'}")
         ok = False
@@ -1617,7 +1618,7 @@ def cmd_retry(a):
             if not isinstance(r, dict):
                 keep.append(raw); continue
             st = str(r.get("status") or "")
-            hit = st in want or ("exit1" in want and st.startswith("exit")) or (all_mode and st != "ok")
+            hit = st in want or (all_mode and st != "ok")
             (drop if hit else keep).append(raw)
             if hit:
                 rids.append(r.get("rid"))
@@ -1661,7 +1662,12 @@ def cmd_retry(a):
 
 
 def cmd_stage(a, which):
-    cfg = cfg_load(); st = cfg["stages"][which]; plan = []
+    cfg = cfg_load(); plan = []
+    stages = cfg.get("stages") or {}
+    st = stages.get(which)
+    if not isinstance(st, dict):
+        print(f" {BAD} 缺少有效的 {which} 阶段配置")
+        return 2
     tdir = tasks_dir_of(cfg, a)
     names = st.get("arms")
     if names is not None and (not isinstance(names, list) or not names
@@ -1675,6 +1681,14 @@ def cmd_stage(a, which):
             or not 0 <= start < end or slots < 1):
         print(f" {BAD} {which} 需要启用的臂、合法遍次范围和正整数 slots_per_arm")
         return 2
+    other = stages.get("stage2" if which == "stage1" else "stage1")
+    if isinstance(other, dict):
+        lo, hi = other.get("rep_from"), other.get("rep_to")
+        other_names = other.get("arms")
+        shared = {arm for arm in arms if other_names is None or (isinstance(other_names, list) and arm in other_names)}
+        if shared and type(lo) is int and type(hi) is int and max(start, lo) < min(end, hi):
+            print(f" {BAD} stage1 与 stage2 的遍次重叠：{', '.join(sorted(shared))}，请修正计划后再运行")
+            return 2
     for arm in arms:
         for r in split_reps(list(range(start, end)), slots):
             plan.append((arm, r))
@@ -1764,7 +1778,7 @@ def cmd_report(a):
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     # 没有全臂交集时仍可有逐臂配对；不要误用上次生成的评分卡。
-    skip_card = bool(data["paired"]) and data["meta"].get("scorecard_n_items") == 0
+    skip_card = data["meta"].get("scorecard_n_items") == 0
     if not skip_card:
         rc2 = subprocess.call([sys.executable, os.path.join(HERE, "scorecard.py"), "--runs", runs_dir, "--base", base_arm,
                                "--out", os.path.join(ROOT, "scorecard")] + filt)
@@ -1782,6 +1796,9 @@ def cmd_report(a):
         if rc3 != 0:
             print(f" {BAD} 交互式 HTML 报告生成失败（html_report.py 退出码 {rc3}）")
             return 1
+    if not data["overview"]:
+        print(f" {BAD} 没有可计分的作答，已更新诊断报告：{html_path}。请核对题单与待评记录，不要引用旧评分卡。")
+        return 1
     card = "无全臂交集，本轮未生成，请勿使用历史评分卡" if skip_card else os.path.join(ROOT, "scorecard.md")
     print(f"报告：{os.path.join(ROOT, 'report.md')}，交互式报告：{html_path}，分歧诊断：{dis_path}，评分卡：{card}")
     return 0
@@ -1900,7 +1917,7 @@ def main():
                             help="没有 setup 全绿记录也开跑（例如 docker 模式做不了保真）；每条记录与报告头会标注 unverified")
         if name == "retry":
             sp.add_argument("--status", default="provider_error",
-                            help="要清掉的状态，逗号分隔；all = 除 ok 以外全清（默认 provider_error）。"
+                            help="要清掉的状态，逗号分隔，退出码精确匹配；all = 除 ok 以外全清（默认 provider_error）。"
                                  "timeout/exitN 是有效失败样本，清它们要加 --i-know-this-biases")
             sp.add_argument("--i-know-this-biases", dest="i_know_this_biases", action="store_true",
                             help="确认要清掉 timeout/exitN 这类有效失败样本并重抽（会抬高正确率，记录会带 resampled）")

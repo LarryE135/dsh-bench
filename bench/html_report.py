@@ -543,7 +543,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
               <span>横轴指标：</span>
               <div class="btn-group" role="group" aria-label="Pareto 横轴选择">
                 <button type="button" data-pareto-x="cost" aria-pressed="true">估算费用</button>
-                <button type="button" data-pareto-x="local_h" aria-pressed="false">本地工具耗时</button>
+                <button type="button" data-pareto-x="local_h" aria-pressed="false">本地耗时（估算）</button>
                 <button type="button" data-pareto-x="wall_h" aria-pressed="false">总墙钟耗时</button>
               </div>
               <span class="card-sub" style="margin:0">左上方为更优（高正确率、低消耗）；虚线连接非支配 Pareto 前沿。</span>
@@ -816,6 +816,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         `${fmt(p.tok_ratio, 2)} [${fmt(p.tok_ci[0], 2)}, ${fmt(p.tok_ci[1], 2)}]`,
         `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
         fmt(p.cost_nocache_ratio, 2),
+        p.wall_n_items ?? "-",
         fmt(p.wall_ratio, 2),
         (p.power?.skipped ? "样本太小" : fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2)),
       ];
@@ -823,7 +824,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时比", "估计功效(近似)"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时配对题", "耗时比", "估计功效(近似)"],
       pRows
     ));
   } else {
@@ -846,7 +847,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     (DATA.overview || []).map(o => [
       o.arm, o.n, `${fmt(o.acc_pct, 1)}%`, `${o.usage_ok ?? o.n}/${o.n}`,
       fmtTokM(o.hit_m), fmtTokM(o.miss_m), fmtTokM(o.write_5m_m), fmtTokM(o.write_1h_m), fmtTokM(o.out_m),
-      fmtCostCov(o.cost, 2, o), fmt(o.wall_h, 2), o.tool_calls, o.requests,
+      fmtCostCov(o.cost, 2, o), o.wall_ok < o.n ? `- (${o.wall_ok}/${o.n})` : fmt(o.wall_h, 2), o.tool_calls, o.requests,
       fmtCostCov(o.cost_per_correct, 4, o),
       typeof o.output_cost_pct === "number" && Number.isFinite(o.output_cost_pct) ? `${fmt(o.output_cost_pct, 0)}%` : "-"
     ])
@@ -856,9 +857,9 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   hlHost.appendChild(buildTable(
     "health-tbl",
     "运行健康度核查",
-    ["臂", "正常结束", "超时", "非零退出", "判分报错", "疑似偷看", "缺记账", "自检拦下"],
+    ["臂", "正常结束", "超时", "非零退出", "判分报错", "待评", "疑似偷看", "缺记账", "其他排除"],
     (DATA.health || []).map(h => [
-      h.arm, h.ok, h.timeout, h.exit_nonzero, h.grader_error,
+      h.arm, h.ok, h.timeout, h.exit_nonzero, h.grader_error, h.pending ?? "-",
       h.leak_suspect ? el("span", { class: "badge bad", text: String(h.leak_suspect) }) : "0",
       h.usage_missing, h.blocked
     ])
@@ -923,8 +924,10 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       cost: typeof o.cost === "number" && Number.isFinite(o.cost) ? o.cost : null,
       cost_partial: !!o.cost_partial,
       usage_ok: o.usage_ok ?? (o.n - (o.usage_missing || 0)),
-      local_h: dg.has_api_timing ? dg.local_h : o.wall_h,
-      wall_h: o.wall_h,
+      timed_runs: dg.timed_runs ?? null,
+      local_h: dg.has_api_timing && dg.timed_runs === o.n ? dg.local_h : null,
+      wall_h: o.wall_ok < o.n ? null : o.wall_h,
+      wall_ok: o.wall_ok ?? null,
       n: o.n,
       turns_p50: dg.turns_p50,
       pruned: dg.pruned_count || 0,
@@ -961,6 +964,10 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const skippedPts = paretoPts.filter(p => !eligible(p));
     const skipNote = paretoX === "cost" && skippedPts.length
       ? `（已跳过缺完整记账臂：${skippedPts.map(p => `${p.arm} ${p.usage_ok}/${p.n}`).join("、")}）`
+      : paretoX === "local_h" && skippedPts.length
+      ? `（已跳过计时不完整的臂：${skippedPts.map(p => `${p.arm} ${p.timed_runs ?? "?"}/${p.n}`).join("、")}）`
+      : paretoX === "wall_h" && skippedPts.length
+      ? `（已跳过墙钟不完整的臂：${skippedPts.map(p => `${p.arm} ${p.wall_ok ?? "?"}/${p.n}`).join("、")}）`
       : "";
     if (!plotPts.length) {
       const msg = paretoX === "cost"
@@ -983,7 +990,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const sy = v => mt + ph - ((v - y0) / Math.max(y1 - y0, 1e-9)) * ph;
 
     const xLabel = paretoX === "cost" ? `估算总费用 (${CUR}) ← 越低越省`
-      : (paretoX === "local_h" ? "本地工具耗时 (h) ← 越低越快" : "总墙钟耗时 (h) ← 越低越快");
+      : (paretoX === "local_h" ? "本地耗时估算 (h) ← 越低越快" : "总墙钟耗时 (h) ← 越低越快");
 
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Pareto 前沿图：正确率对比${xLabel}` },
       svgEl("title", null, "Pareto 前沿：正确率 vs 消耗"),

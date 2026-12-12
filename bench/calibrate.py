@@ -52,7 +52,7 @@ def main():
     skipped = Counter()
     for r in outcomes.ledger_rows(a.runs, arm=a.arm):
         tid, rep = r.get("task_id"), r.get("rep")
-        if tid not in tasks or rep not in range(a.repeats):
+        if tid not in tasks or (type(rep) is int and rep not in range(a.repeats)):
             continue
         if r.get("task_sha") != hashes[tid]:
             skipped["题目指纹不同或缺失"] += 1
@@ -66,7 +66,7 @@ def main():
             skipped["另一实验"] += 1
             continue
         by_rep = runs[r["task_id"]]
-        rep = r["rep"]
+        rep = outcomes.checked_rep(r)
         if rep not in by_rep or outcomes.stamp(r) >= outcomes.stamp(by_rep[rep]):
             by_rep[rep] = outcomes.normalize(r)
     for tid, rs in runs.items():
