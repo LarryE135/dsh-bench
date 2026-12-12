@@ -1021,3 +1021,60 @@ def test_provider_errors_come_from_cli_not_answer_text(tmp_path, quiet_slot, mon
     rec = jl(next(out.glob('attempts_*.jsonl')))[-1]
     assert rec['status'] == expected
     assert rec['graded'] is (expected == 'exit1')
+
+
+class _JumpingClock:
+    """模拟宿主校时；日志时间向后跳，不改变实际执行时长。"""
+    elapsed = 0.0
+
+    def time(self):
+        return 1700000000.0 - self.elapsed * 10
+
+    def monotonic(self):
+        return self.elapsed
+
+    def sleep(self, seconds):
+        self.elapsed += seconds
+
+
+def test_elapsed_time_survives_clock_adjustment(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    clock = _JumpingClock()
+    monkeypatch.setattr(run_bench, 'time', clock)
+    monkeypatch.setattr(run_bench, 'gate_wait', lambda: clock.sleep(0.5))
+    monkeypatch.setattr(run_bench, 't_sleep', lambda *a: clock.sleep(1.5))
+    attempts = iter([(0.5, 'exit1'), (2, 'ok')])
+
+    def run(cmd, cwd, env, timeout, out_path, err_path, **kwargs):
+        duration, status = next(attempts)
+        clock.sleep(duration)
+        Path(out_path).write_text('', encoding='utf-8')
+        Path(err_path).write_text('too many requests' if status == 'exit1' else '', encoding='utf-8')
+        return status
+
+    monkeypatch.setattr(run_bench, 'run_proc', run)
+    out = tmp_path / 'out'
+    run_bench.run_slot(slot_cfg(tmp_path), 'std', [0], 'all', str(tasks), str(out), 1)
+    rec = jl(next(out.glob('attempts_*.jsonl')))[-1]
+    assert rec['ts'] == 1700000000.0 and rec['attempt_windows'][0][0] == 1699999995.0
+    assert rec['wall_s'] == 2 and rec['attempts_wall_s'] == [0.5, 2]
+    assert rec['queue_s'] == 1 and rec['backoff_s'] == 1.5
+
+
+def test_proxy_duration_uses_monotonic_clock(openai_proxy, monkeypatch):
+    server, log = openai_proxy
+    ticks = iter([1000.0, 900.0])
+    elapsed = iter([1.0, 1.375])
+    monkeypatch.setattr(usage_proxy, 'time', SimpleNamespace(time=lambda: next(ticks), monotonic=lambda: next(elapsed)))
+    logged = threading.Event()
+    append = integrity.append_jsonl
+
+    def record(*args, **kwargs):
+        append(*args, **kwargs)
+        logged.set()
+
+    monkeypatch.setattr(integrity, 'append_jsonl', record)
+    assert _post(server.server_port, '/v1/chat/completions', b'{"model":"m"}') == 200
+    assert logged.wait(timeout=5)
+    row = jl(log)[0]
+    assert row['ts'] == 1000 and row['dur_s'] == 0.375

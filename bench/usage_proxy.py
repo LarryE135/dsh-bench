@@ -198,6 +198,7 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
         t0 = time.time(); tag = self.server.tag
+        started = time.monotonic()
         try:
             conn.request(method, (up.path.rstrip("/") + self.path), body=body, headers=hdrs)
             r = conn.getresponse()
@@ -231,7 +232,7 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
             tool_idx = acc.pop("_tool_idx", ())
-            rec = {"ts": t0, "dur_s": round(time.time() - t0, 3), "tag": tag, "path": self.path, "status": r.status,
+            rec = {"ts": t0, "dur_s": round(time.monotonic() - started, 3), "tag": tag, "path": self.path, "status": r.status,
                    "model": model, "tool_calls": len(tool_idx), **acc}
             if upstream_error is not None:
                 rec["incomplete"] = True

@@ -478,7 +478,7 @@ def preinstall_js(pkg_json, heartbeat=15.0, timeout=None, npm=None, kit=None):
         print(f" {BAD} 准备 {kit} 失败：{ex}；跳过 JS 预装（JS 题判分时会再试一次）")
         return False
     print(f" [1/3] 在 {kit} 执行 npm install（约 300+ 个包，冷启动常见 3~6 分钟；上限 {timeout} s，可用 DSHB_NPM_TIMEOUT 调）")
-    t0 = time.time()
+    t0 = time.monotonic()
     log_path = os.path.join(kit, "npm-install.log")
     try:
         with open(log_path, "wb") as lf:
@@ -488,10 +488,10 @@ def preinstall_js(pkg_json, heartbeat=15.0, timeout=None, npm=None, kit=None):
                                        else {"start_new_session": True}))  # 超时要整棵树一起杀，不能杀到自己
             while True:
                 try:
-                    rc = proc.wait(timeout=max(0.1, min(heartbeat, timeout - (time.time() - t0) + 0.1)))
+                    rc = proc.wait(timeout=max(0.1, min(heartbeat, timeout - (time.monotonic() - t0) + 0.1)))
                     break
                 except subprocess.TimeoutExpired:
-                    el = time.time() - t0
+                    el = time.monotonic() - t0
                     nm = os.path.join(kit, "node_modules")
                     try:
                         npk = len([d for d in os.listdir(nm) if not d.startswith(".")]) if os.path.isdir(nm) else 0
@@ -507,7 +507,7 @@ def preinstall_js(pkg_json, heartbeat=15.0, timeout=None, npm=None, kit=None):
     except OSError as ex:
         print(f" {BAD} 启动 npm 失败：{ex}；跳过 JS 预装")
         return False
-    print(f" [2/3] npm install 结束（{time.time() - t0:.0f} s，退出码 {rc}）")
+    print(f" [2/3] npm install 结束（{time.monotonic() - t0:.0f} s，退出码 {rc}）")
     try:
         if not os.path.isfile(jest):
             raise RuntimeError(f"npm install 之后仍找不到 {jest}")
@@ -851,7 +851,7 @@ class Gate:
     def note(self, ok):
         """槽侧：一次运行结束（ok=False 表示供应商错误）。"""
         with self._lock:
-            self._ev.append((time.time(), not ok))
+            self._ev.append((time.monotonic(), not ok))
 
     def _loop(self):
         while not self._stop.wait(self.probe_s):
@@ -862,13 +862,13 @@ class Gate:
                 self._fails += 1; self._streak = 0
                 self._log("probe_fail", status=code, msg=(msg or "")[:200])
             if self._fails >= self.fail_n and not self.paused.is_set():
-                self.paused.set(); self.paused_since = time.time()
+                self.paused.set(); self.paused_since = time.monotonic()
                 self._log("pause", fails=self._fails, status=code)
                 print(f" {WARN} 上游连续 {self._fails} 次不可用（{code}）：暂停所有槽，恢复后自动继续（{(msg or '')[:120]}）")
             elif self.paused.is_set() and self._streak >= 2:
                 self.paused.clear()
-                if self.paused_since:
-                    self.paused_total += time.time() - self.paused_since; self.paused_since = None
+                if self.paused_since is not None:
+                    self.paused_total += time.monotonic() - self.paused_since; self.paused_since = None
                 self._log("resume", streak=self._streak)
                 print(f" {OK} 上游恢复：继续跑（累计暂停 {self.paused_total/60:.1f} 分钟）")
             self._adapt()
@@ -876,7 +876,7 @@ class Gate:
     def _adapt(self):
         if not self.cfg.get("adaptive_slots", True):
             return
-        now = time.time()
+        now = time.monotonic()
         with self._lock:
             self._ev = [(t, e) for t, e in self._ev if now - t < 900]
             recent = [(t, e) for t, e in self._ev if now - t < 600]
@@ -905,8 +905,8 @@ class Gate:
 
     def close(self):
         self._stop.set()
-        if self.paused_since:
-            self.paused_total += time.time() - self.paused_since; self.paused_since = None
+        if self.paused_since is not None:
+            self.paused_total += time.monotonic() - self.paused_since; self.paused_since = None
         self._log("close", paused_s=round(self.paused_total, 1))
 
 

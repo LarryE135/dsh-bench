@@ -105,11 +105,11 @@ def prov_code_of(text):
 
 def t_sleep(sec, stop=None):
     """可被打断的退避睡眠；stop 置位时提前返回。"""
-    end = time.time() + sec
-    while time.time() < end:
+    end = time.monotonic() + sec
+    while time.monotonic() < end:
         if stop is not None and stop.is_set():
             return
-        time.sleep(min(2.0, max(0.0, end - time.time())))
+        time.sleep(min(2.0, max(0.0, end - time.monotonic())))
 
 
 def load_cfg(path):
@@ -465,22 +465,24 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     # 先按 provider_retry 退避重试（每次重来都换一份干净工作目录），仍失败才记 provider_error。
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
                     while True:
-                        q0 = time.time()
+                        q0 = time.monotonic()
                         gate_wait()  # 熔断期间在这里排队，不白白烧运行
-                        queue_s += time.time() - q0
+                        queue_s += time.monotonic() - q0
                         if stop is not None and stop.is_set():
                             status = "interrupted"
                             break
                         if docker:
                             isolation.register_container(rid)
+                        # 日志窗口需要真实时间戳；所有时长用单调钟，避免校时或 WSL 时钟漂移造成负值。
                         a0 = time.time()
+                        started = time.monotonic()
                         try:
                             status = run_proc(cmd, wdir, run_env, t.get("timeout_s", 1200), ev_path, err_path,
                                               on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
                         finally:
-                            a1 = time.time()
-                            attempts_wall.append(round(a1 - a0, 1)); attempt_windows.append([round(a0, 3), round(a1, 3)])
-                            wall = a1 - a0
+                            wall = time.monotonic() - started
+                            attempts_wall.append(round(wall, 1))
+                            attempt_windows.append([round(a0, 3), round(time.time(), 3)])
                             if docker:
                                 isolation.unregister_container(rid)
                         if stop is not None and stop.is_set():  # 审计 R-02：中断时不管退出码是什么都不算样本
@@ -500,9 +502,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         wait_s = backoff[min(retried - 1, len(backoff) - 1)] * (0.8 + 0.4 * random.random())
                         prov_code = prov_code_of(ptext)
                         log(f"  ! [{arm_name} r{rep}] {tid:40s} 供应商不可用（{prov_code or '?'}），{wait_s:.0f}s 后第 {retried}/{max_retry} 次重试")
-                        b0 = time.time()
+                        b0 = time.monotonic()
                         t_sleep(wait_s, stop)
-                        backoff_s += time.time() - b0
+                        backoff_s += time.monotonic() - b0
                         if stop is not None and stop.is_set():
                             status = "interrupted"
                             break
