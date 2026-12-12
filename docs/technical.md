@@ -79,6 +79,12 @@ runs/
 
 代理按请求保存用量 JSON 和 `tag`、请求别名 `model`、服务端 `resp_model`、`dur_s`、`status`。报告和快照汇总为 `usage{hit,miss,write_5m,write_1h,out}`，并按 `pricing_cny_per_mtok` 或 `pricing_usd_per_mtok` 重算。可用 `cache_write_5m`、`cache_write_1h` 单独设价，缺省按普通输入计价。Anthropic 回包只有缓存写入总量时，按默认 5 分钟计入。旧快照已经合并过的普通输入和写入，需要从原始用量日志重新生成才能拆分。
 
+`rep` 必须是非负整数，布尔值、浮点数不能当作遍号。记账 `tag` 须唯一指向一份作答，旧记录没有标签时回退到 `rid`。跨实验粘贴日志造成的标签冲突，在选择实验或导出基线之前就会检查；冲突的请求不用于验证模型、计价和推算本地耗时。没有明确成功状态的旧请求可按有效 token 计价，不能用来核实指定模型。
+
+报告 JSON 中，`paired[].n_items` 为正确率配对题数，`cost_n_items`、`wall_n_items` 分别为可计价和可比较墙钟的配对题数。`overview[].wall_ok` 是有有效墙钟的运行次数，覆盖不全则 `wall_h` 为空；`diagnostics[臂].timed_runs / n_runs` 为 API 和本地耗时归因的运行覆盖。全待评时 `report` 更新诊断页并返回非零，不嵌入旧评分卡。
+
+新快照在 schema 1 中增加 `suite_digest_kind=task_versions_v1`、`excluded`、`n_excluded`，并保留各次尝试、排队和退避时长。`suite_sha256` 是题号与版本集合摘要（截取前 16 位十六进制），不是对成绩或文件的签名。旧快照没有排除清单时仅供描述；从原始账本重新冻结，不要手工补一个空清单。
+
 外部判分器向标准输出写入一条 JSON 成绩对象，支持 `{"pass": true, "frac": 1, "detail": {}}`、`{"valid": true, "Q": 80}`、`{"exact": true, "score_percent": 100}` 和旧式 `{"passed": true, "score": 100, "score_max": 100}`。布尔字段用 JSON 布尔值，`frac` 取 0–1，百分制分数取 0–100。通过使用退出码 0，退出码 1 可搭配明确的未通过结果。缺失或无效成绩记为 `grader_error`，可重新评分。私有真值或规则有变更时，可更新配置中的 `external_grader_version` 来标记评分标准。
 
 ### 3.1 task.json 字段

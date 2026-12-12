@@ -8,7 +8,7 @@
 |---|---|
 | DSH 版本 | `config.dsh_version_pin` 写死；`doctor` 会比对，不一致直接拒绝开跑。新 DSH 版本要先在 `bench/fidelity_allow.yml` 加一节（逐条写理由与复核版本），否则 setup 的保真检查直接失败 |
 | 推理档位 | `reasoning_effort` / `reasoning_efforts` 固定档位（会进实验 id）；不填就是 provider 默认档，报告头会写明 |
-| 模型版本 | `model_version_expected` 与成功响应的 `resp_model` 比对；请求的 `model` 可能只是路由别名 |
+| 模型版本 | 指定 `model_version_expected` 后，每份正常作答都需有可归属的完整 2xx 响应，且返回的 `resp_model` 与指定版本一致；请求的 `model` 可能只是路由别名 |
 | 工具面 | 每臂一个覆盖层，`expect` 逐条断言（规则数 / PTC 开关 / 关键行参数） |
 | 预热 | 各臂统一先跑 `smoke`，不要事后丢掉正式遍次 |
 
@@ -27,6 +27,7 @@
 
 ## 3 并发与槽
 
+- 同一启用臂的两个阶段不能复用遍号。例如 `[0, 5)` 和 `[5, 8)` 合法；后一阶段从 4 开始会在探测上游前被拒绝。不同臂可用相同遍号。
 - `max_parallel` 是**全局**上限；`stages.*.slots_per_arm` 是每臂的并行槽。
 - 槽多不等于快：同机多槽会抢磁盘和网络，**工具耗时会被放大**（实测同一臂并发翻三倍后，单次工具耗时接近翻倍）。报告墙钟必须说明并发量级，否则两臂不可比。
 - `slot_shards` 把每臂的槽再分片，避免一个臂同时打开过多文件句柄。
@@ -37,13 +38,14 @@
 - `provider_retry`：503/429 时运行内重试（30/90/180 秒退避，每次换干净工作目录），避免一次抖动毁掉整个 run。
 - `provider_health_probes` / `provider_probe_s`：开跑前连续探测通过才放行。
 - `provider_fail_threshold` + `adaptive_slots`：连续失败即熔断暂停；最近 10 分钟错误率过高时自动把并发减半。
-- 事故恢复：供应商故障直接续跑即可，不必主动清理；`retry` / `forget` 清掉记录后会留下重抽标记。`timeout` / `exitN` 是有效失败样本，不要拿 `retry` 重抽；确认是环境故障（例如 DSH 启动即崩）才用 `retry --status provider_error,exit1 --i-know-this-biases`，重抽的记录带 `resampled`。
+- 事故恢复：供应商故障直接续跑即可，不必主动清理。清理 `provider_error` 不算重抽；移除有效作答再跑会留下重抽标记。`retry --status exit1` 仅匹配退出码 1，不匹配 `exit12` 或 `exit-9`。`timeout` / `exitN` 是有效失败样本，不要拿 `retry` 重抽；确认是环境故障（例如 DSH 启动即崩）才用 `retry --status provider_error,exit1 --i-know-this-biases`，重抽的记录带 `resampled`。
 - 各臂有效失败样本比例相差超过 `failure_rate_warn_pp`（默认 10 个百分点）时阶段对账会提示，先查原因再下结论。
 
 ## 5 判分与重跑
 
 - `grading: after`：全部跑完再判。归档缺失先恢复 `_logs/<rid>/work`，再 `grade` 补评。补评和重新作答不同，不应因判分故障重复付费。
-- `grade --regrade --prefix <前缀>`：只重评某类题，旧结果自动备份。
+- `grading: inline`：判分报错时即使设置 `keep_workdirs: delete` 也会归档答卷。先排查 `detail.grader_error`，修复环境后用 `grade`，不要用 `retry`。
+- `grade --regrade --prefix <前缀>`：只重评某类题，旧结果自动备份。缺失归档会报告 `work_missing`，恢复后用普通 `grade`。如果仅剩 `work_missing` 且没有原始作答状态，须先从备份恢复作答记录，不能假设原来是正常退出。
 - `forget <前缀>`：题面或判分标准发现有错时把该批作废（不删数据，只标无效）。
 - 判分器改动后先跑 `selftest`，再 `grade --regrade`。
 - 慢机 / 高负载机器：`python bench/grade.py --calibrate` 测本机系数，填 `grade_time_scale`（或 `DSHB_GRADE_TIME_SCALE`）；系数≠1 会写进 grading_id，报告把它当作不同评分标准。
