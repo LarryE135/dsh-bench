@@ -22,7 +22,21 @@
   - 新增任何第三方题目前，须先核对许可并在 `THIRD-PARTY-DATA.md`、`NOTICE` 与 `manifest/manifest.csv` 中写明 `source` / `source_id` / `license`。
 - **同步清单**：增删题目后执行 `python bench/bench.py manifest`，并更新 `manifest/workspace_files.json`。
 
-## 3. 提交前必须通过的离线检查
+## 3. 修改记忆插件基准
+
+[mem-bench](mem-bench/README.md) 是独立项目，不向根目录 `tasks/`、`suites/` 或 `manifest/` 注册题目。进入 `mem-bench/` 后运行下面的命令。Python 3.11+ 即可，无需主项目的运行依赖。
+
+```console
+python -X utf8 -B cli.py check-modules --list
+python -X utf8 -B cli.py check-modules evidence paired stability --require-all
+python -X utf8 -B cli.py check-modules
+```
+
+新增测试须在[模块清单](mem-bench/tests/modules.txt)登记唯一 ID；按[模块指南](mem-bench/docs/MODULES.md)选择相关模块。完整覆盖需要按同一版源码合并 Windows 与 Linux 的实跑报告，不能拿随包样例代替。只提交公开合成素材和审核过的样例；私有题、真实插件存储、密钥与运行目录不要入库。
+
+## 4. 提交前必须通过的离线检查
+
+回到仓库根目录执行。根目录 pytest 只收集主项目的 `tests/`，其中包含 mem-bench 子进程接入检查（Python 3.11+），不替代上面的十模块回归。
 
 ```bash
 python -m compileall -q bench tools tests

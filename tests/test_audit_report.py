@@ -554,7 +554,9 @@ def test_s22_docs_ascii_names_and_links():
     for rel in ["README.md", "CONTRIBUTING.md", *MY_FILES] + [f"docs/{n}" for n in names if n != "README.md"]:
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert not any(o in text for o in old), rel
-    for link in re.findall(r"\(?(docs/[A-Za-z0-9_.-]+\.md)", (ROOT / "README.md").read_text(encoding="utf-8")):
+    # Keep the project prefix: mem-bench/docs/MODULES.md is not docs/MODULES.md.
+    for link in re.findall(r"(?:[A-Za-z0-9_.-]+/)*docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md",
+                           (ROOT / "README.md").read_text(encoding="utf-8")):
         assert (ROOT / link).is_file(), link
 
 

@@ -3,6 +3,9 @@
 # office-self-logs 的 access.log 都是**题目的输入文件**，缺了题就不成立）。
 /config.json
 /runs/
+# Also cover invoking mem-bench/cli.py from the repository root.
+/work/checks/
+/work/lab/
 /runs_pre/
 /runs_smoke/
 /raw/

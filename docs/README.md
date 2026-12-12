@@ -1,5 +1,7 @@
 # docs 目录
 
+此处是 DSH-Bench 主项目的文档。记忆插件评测请看 [mem-bench 文档导航](../mem-bench/docs/README.md)、[十模块检查](../mem-bench/docs/MODULES.md)和[配对实验](../mem-bench/docs/LAB.md)。
+
 文件名统一用 ASCII（避免 GBK 控制台与 `git ls-files` 显示乱码），中文写在各文件的标题里。
 
 | 文件 | 内容 | 旧文件名（1.3.1 之前） |

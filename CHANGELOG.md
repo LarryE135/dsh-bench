@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **独立记忆插件基准 [mem-bench v0.2.8](mem-bench/README.md)**：新增配对检索、生命周期、稳定性复测和五维评测，附十模块回归清单、公开样例与跨平台验收记录。根目录 pytest 在 Python 3.11+ 上检查独立入口；原有 DSH 题单、计分与命令不变。
+
 - **Release 正文改为从 CHANGELOG 截取（`.github/workflows/release.yml`、新增 `tools/release_notes.py`）**：发版时截取 CHANGELOG.md 的「## X.Y.Z」段，前面加下载与校验命令（`dsh-bench-vX.Y.Z.zip`、`sha256sum -c SHA256SUMS.txt`）和 README 里「从 … 升级到 X.Y.Z」小节，用 `gh release create --notes-file` 发布，不再用 `--generate-notes`。找不到该版本段、段为空或顶部还是 Unreleased 时工作流失败；正文超过 GitHub 125000 字符上限时截断并附 CHANGELOG 链接。已存在的 Release 只补传附件、不改正文。新增 `tests/test_release_notes.py`。
 
 ## 1.3.1 — 2026-12-09 · v1.3.0 全面审计修复：判分与题库 G-01~G-24、运行与隔离 R-01~R-23、统计报告与发布 S-01~S-23，以及此前两轮深度审计的 21 项 P1/P2
