@@ -87,11 +87,14 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 
 ## 3. 跑起来
 
+**不调用在线模型的验证**：装好依赖后运行 `python bench/mock/rehearse.py --tasks 10 --three-arm`。临时副本中的两个同解臂应持平，空答卷臂应落后 100 个百分点，三臂用量相等。这是在测框架，不是插件排名。详见[多臂审计与复现](docs/audit-multi-arm.md)。
+
 ```bash
 ./run.sh suites                       # 查看 5 套分级套件（quick / v1-core / plugin-stress / permissive / full）
 ./run.sh setup                        # 建评测专用 DSH_HOME/profile，启动金丝雀与保真检查
 ./run.sh smoke                        # 2 道题的冒烟：确认整条链路与工具面实测通过
 ./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴；只看方向，题数不够不下非劣效结论）
+./run.sh report --suite quick         # 报告沿用同一套件；不要将不同筛选范围直接排名
 ./run.sh stage1                       # 正式 v1-core：2 臂 × 103 题 × 5 遍（或 --suite full 跑 113 题）
 ./run.sh grade                        # 判分（Docker 作答默认容器判分，宿主机作答可加 --docker）
 ./run.sh report                       # 输出 report.md、交互式 report.html、disagreements.md 与 scorecard.png
@@ -104,7 +107,9 @@ Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench
 ./run.sh grade --host --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
 ```
 
-`stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。
+`stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。`--suite` 是固定清单，默认 `stage1` 用当前 `role=main`（校准后可不同）。按套件、批次或外部目录运行时，`report` 请带相同选择参数。
+
+**未发布改动的迁移**：本次 `grade.py` 更新会改变 `grading_id`。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
 
 Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的容器内评分。使用外部判分器时，设置 `"manual"` 并对可信答卷显式执行 `grade --host`。判分故障后，修复评分环境并再次执行 `grade` 即可补评。
 
@@ -191,8 +196,9 @@ dsh-bench/
 │  ├─ usage_proxy.py      记账代理：OpenAI/Anthropic 兼容转发，记录 token、耗时与自定义请求头
 │  ├─ grade.py            判分器（选择/整数/文件/多文件工程/单元测试/外部命令/结构契约）
 │  ├─ answers.py          答案桶打包/解包（_answers.bin）
-│  ├─ analyze.py          配对统计：题级+簇级 bootstrap、McNemar、工具耗时归因与结构化 JSON 导出
+│  ├─ analyze.py          配对统计：题级+簇级 bootstrap、按题符号检验、工具耗时归因与结构化 JSON 导出
 │  ├─ html_report.py      单文件零依赖交互式 HTML 报告（Pareto 前沿 / 能力轴 / 工具归因 / 分歧浏览器）
+│  ├─ outcomes.py         作答、评分和续跑共用的状态与账本规则
 │  ├─ scorecard.py        多维评分卡（10 轴雷达 + 分差图 + JSON；--adjust holm 做多重比较校正）
 │  ├─ suites.py           分级套件与独立簇映射
 │  ├─ snapshot.py         冻结基线快照导出/加载
@@ -213,9 +219,10 @@ dsh-bench/
 
 - **判分全部客观**：选择题比字母、整数题比数值、文件题按脚本核对单元格/字段/目录结构、编程题跑隐藏测试用例、多步任务按检查项逐条算。
 - **配对设计**：同一道题、同一随机种子（`seed`）、同一提示词模板；各臂在同一随机题序上错开起点。
-- **唯一主终点**：配对 Δ正确率（按题等权）。题级配对 bootstrap 与簇级（按独立题簇整簇重抽）bootstrap 各给一个 95% 区间（默认 10000 次重采样）。
-- **非劣界**：默认 `margin: 5`，两个区间的下限都 > −5 个百分点才算不掉分；且配对题 ≥ 30、独立簇 ≥ 10（`analyze.py --min-items/--min-clusters`），不够时报告写「样本不足，不下结论」——`quick` 套件只看方向。
-- **描述性指标**：按题聚合的符号检验（同一道题的多遍先取平均，不当独立配对）、token/费用/耗时比、分维度表、评分卡综合分与各轴。评分卡各轴默认不做多重比较校正并在 scorecard.md / scorecard.json / HTML 报告头标明；多条轴同看时用 `scorecard.py --adjust holm`（或 `bonferroni`），给出各轴配对 bootstrap 的 p 值与校正后 p 值，区间放宽到 Bonferroni 水平。非劣效的最小样本门槛可用 `analyze.py --min-items N --min-clusters M` 调整（默认 30 / 10）。
+- **主终点**：每题先平均各遍的通过率，再等权平均候选臂减基准臂的差值 Δ。总览按作答次数汇总，不用于替代按题配对结果。每个候选臂与基准单独配对，评分卡只用所有有成绩臂的共同题。
+- **多臂判定**：题级和独立簇级各做 10000 次配对 bootstrap。默认整组标称水平 95%，有 m 个候选臂时，每一比较使用 `1−0.05/m` 的区间（Bonferroni）。两个候选臂即各 97.5%，缺测的计划臂不从校正数中扣除。两个下限均严格大于 −`margin`（默认 5 个百分点）且设计通过核对，才判非劣效。这并不证明两臂等效或候选臂更强。
+- **结论边界**：默认至少 30 道配对题和 10 个独立簇（`analyze.py --min-items N --min-clusters M`）。`quick`、`interim` 只作诊断。题目版本、评分标准、平台、遍次、已知的计划题单或服务端模型不符，存在未评、未验证或重抽记录时，不作正式非劣效宣称。请在开跑前固定停止点；`interim` 不能用来挑选最有利的停止时机。
+- **描述性指标**：按题符号检验、token/费用/耗时比、分维度表和评分卡。评分卡各轴 p 值用整簇双侧符号翻转检验，默认不校正；`scorecard.py --adjust holm` 或 `--adjust bonferroni` 对候选臂 × 轴的比较族校正 p 值，分差区间按 Bonferroni 放宽。费用比和 token 比只取双方遍次对齐且每遍都记账完整的题；以 `cost_n_items` 核对分母。
 - **报告头**：写明全局并发 `max_parallel`、每臂槽数 `slots_per_arm`、`slot_shards` 与 reasoning 档位（运行记录未写时注明来源或「provider 默认档/未记录」）；不同并发量级下的墙钟与本地工具耗时不可比。
 - **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
 
@@ -329,7 +336,8 @@ python tools/encoding_check.py        # GBK / UTF-16 编码鲁棒性
 python tools/audit_plugin_exec.py     # 插件压测套独立求解审计
 pytest -q tests/                      # 核心单元测试
 python bench/selftest.py tasks        # 题目与判分器回归（离线可设 SKIP_JS=1）
-python bench/mock/rehearse.py --tasks 10  # mock 全流程演练
+python bench/mock/rehearse.py --tasks 10              # 双臂流程
+python bench/mock/rehearse.py --tasks 10 --three-arm  # 添加等费用的空答卷负对照
 ```
 
 新增题目请同时更新 `manifest/manifest.csv`、`manifest/manifest.jsonl` 与 `manifest/workspace_files.json`。

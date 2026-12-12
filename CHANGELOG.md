@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **[原多臂基准审计](docs/audit-multi-arm.md)**：统一即时、延迟、重评和旧账本的失败口径；修复批次选择、断点续跑和有效样本覆盖；校准功效限定入选题。主报告逐臂配对并按候选臂数校正，期中只作诊断；修复缺题方向、缺账分母和快照质量标记。评分卡用全臂共同题和整簇双侧符号翻转。新增离线三臂负对照及专项回归。`grade.py` 变更会改变 `grading_id`，请按文档重评旧成绩并重新冻结基线。
+
 - **独立记忆插件基准 [mem-bench v0.2.8](mem-bench/README.md)**：新增配对检索、生命周期、稳定性复测和五维评测，附十模块回归清单、公开样例与跨平台验收记录。根目录 pytest 在 Python 3.11+ 上检查独立入口；原有 DSH 题单、计分与命令不变。
 
 - **Release 正文改为从 CHANGELOG 截取（`.github/workflows/release.yml`、新增 `tools/release_notes.py`）**：发版时截取 CHANGELOG.md 的「## X.Y.Z」段，前面加下载与校验命令（`dsh-bench-vX.Y.Z.zip`、`sha256sum -c SHA256SUMS.txt`）和 README 里「从 … 升级到 X.Y.Z」小节，用 `gh release create --notes-file` 发布，不再用 `--generate-notes`。找不到该版本段、段为空或顶部还是 Unreleased 时工作流失败；正文超过 GitHub 125000 字符上限时截断并附 CHANGELOG 链接。已存在的 Release 只补传附件、不改正文。新增 `tests/test_release_notes.py`。

@@ -30,9 +30,10 @@ bench.py stage1
 | `bench/external_suite.py` | 外部套件挂载：支持 `--suite-dir` 加载外部标准套件及公开题面/私有真值办公套件（隔离 `task_manifest.json`） |
 | `bench/usage_proxy.py` | 记账代理：OpenAI/Anthropic 兼容转发，逐次记录 cache_hit/cache_miss/output token、耗时、错误码与附加请求头 |
 | `bench/grade.py` / `bench/grade_runs.py` | 判分器：mcq / exact_int / ssb_cells / lcb_* / polyglot_* / self_* / external_cmd / office_structural；后者按目录批量评 |
-| `bench/analyze.py` | 配对统计：题级 + 簇级 bootstrap、McNemar、工具耗时与裁切返工归因，输出 `report.md` / `disagreements.md` / JSON |
+| `bench/outcomes.py` | 同一作答 ID 的续跑与计分视图、作答失败归零和有效性判定 |
+| `bench/analyze.py` | 配对统计：题级 + 簇级 bootstrap、按候选臂数校正、按题符号检验、工具耗时与裁切返工归因，输出 `report.md` / `disagreements.md` / JSON |
 | `bench/html_report.py` | 单文件零依赖交互式 HTML 报告生成器（`report.html`：Pareto 前沿、多维能力轴、工具归因、分歧题筛选浏览器） |
-| `bench/scorecard.py` | 多维评分卡（8/10 轴雷达 + 分差条形，支持 `--platform`/`--batch`/`--suite`/`--baseline`），`--demo` 可看假数据样式 |
+| `bench/scorecard.py` | 多维评分卡（10 轴雷达 + 分差图、整簇符号翻转，支持 `--platform`/`--batch`/`--suite`/`--baseline`），`--demo` 可看假数据样式 |
 | `bench/suites.py` | 分级套件（`suites/*.json`）加载、指纹计算与独立题面簇映射 |
 | `bench/snapshot.py` | 冻结基线快照导出/加载（支持仅跑新插件臂与基线对比） |
 | `bench/preset_fidelity.py` | 保真核对：把「预设应有的样子」和「覆盖层合成出来的样子」逐行比 |
@@ -59,6 +60,7 @@ bench.py stage1
 | `tools/audit_chain_exec.py` / `tools/audit_office_exec.py` / `tools/audit_plugin_exec.py` | 不读标准答案、独立按题面执行自建长链路、办公题与插件压测题，验证题面与判分器一致 |
 | `tools/encoding_check.py` | 将标准答案改写为 GBK / UTF-16 后判分，验证编码鲁棒性 |
 | `tools/check_package.py` / `tools/pack_package.py` | 发布包结构/UTF-8 标志位/模板渲染体检与 zip 打包 |
+| `tests/test_multiarm_audit.py` | 合成多臂账本、费用分母、校准、模型与统计反例，见[多臂审计](audit-multi-arm.md) |
 | `tests/test_core.py` | 判分、金丝雀、统计口径、保真门禁、校准 dry-run 等核心回归单元测试 |
 
 ## 3 文件与数据格式
@@ -67,17 +69,17 @@ bench.py stage1
 runs/
 ├─ _setup/profiles.json                 每臂的 profile 名（随机生成，映射只在这里）
 ├─ _overlays/<臂>_<端口>.route.yml       每次运行生成的 baseURL 路由层
-├─ attempts_<臂>_r<遍>_s<槽>.jsonl       每次运行的原始记录（一题一行）
-├─ results_<臂>_r<遍>_s<槽>.jsonl        判分后的结果
+├─ attempts_<臂>_r<起始遍>_p<端口>.jsonl       每次运行的原始记录（一题一行）
+├─ results_<臂>_r<遍>.jsonl               延迟评分结果（即时模式另有端口后缀）
 ├─ usage_<臂>_r<遍>.jsonl                代理侧的逐次用量
 └─ _logs/<ID>/                           会话日志、启动失败原因、工作目录（keep_workdirs: move）
 ```
 
-作答记录包含 `task_id`、`task_sha`、`rep`、`rid`、`experiment`、`status`、`exit_code` 和 `wall_s`。评分记录另含 `grading_id`，用于核对两臂的评分标准。
+作答记录包含 `task_id`、`task_sha`、`rep`、`rid`、`experiment`、`status`、`wall_s` 与并发条件。续跑按 `rid` 优先查原作答；计分优先查对应结果，未评新答卷不能被旧成绩替代。按作答时间 `ts`、重评时间 `graded_at` 去重。`timeout` / `exitN` 原件分数保存在 `detail.artifact_pass` / `artifact_frac`；正式通过率按错计。`structural_only` 不算真值。评分记录另含 `grading_id`，用于核对两臂的评分标准。
 
-代理按请求保存用量 JSON 和 `tag`、`model`、`dur_s`、`status`。报告和快照汇总为 `usage{hit,miss,write_5m,write_1h,out}`，并按 `pricing_cny_per_mtok` 或 `pricing_usd_per_mtok` 重算。可用 `cache_write_5m`、`cache_write_1h` 单独设价，缺省按普通输入计价。Anthropic 回包只有缓存写入总量时，按默认 5 分钟计入。旧快照已经合并过的普通输入和写入，需要从原始用量日志重新生成才能拆分。
+代理按请求保存用量 JSON 和 `tag`、请求别名 `model`、服务端 `resp_model`、`dur_s`、`status`。报告和快照汇总为 `usage{hit,miss,write_5m,write_1h,out}`，并按 `pricing_cny_per_mtok` 或 `pricing_usd_per_mtok` 重算。可用 `cache_write_5m`、`cache_write_1h` 单独设价，缺省按普通输入计价。Anthropic 回包只有缓存写入总量时，按默认 5 分钟计入。旧快照已经合并过的普通输入和写入，需要从原始用量日志重新生成才能拆分。
 
-外部判分器向标准输出写入一条 JSON 成绩对象，支持 `{"pass": true, "frac": 1, "detail": {}}`、`{"valid": true, "Q": 80}`、`{"exact": true, "score_percent": 100}` 和旧式 `{"passed": true, "score": 100}`。布尔字段用 JSON 布尔值，`frac` 取 0–1，百分制分数取 0–100。通过使用退出码 0，退出码 1 可搭配明确的未通过结果。缺失或无效成绩记为 `grader_error`，可重新评分。私有真值或规则有变更时，可更新配置中的 `external_grader_version` 来标记评分标准。
+外部判分器向标准输出写入一条 JSON 成绩对象，支持 `{"pass": true, "frac": 1, "detail": {}}`、`{"valid": true, "Q": 80}`、`{"exact": true, "score_percent": 100}` 和旧式 `{"passed": true, "score": 100, "score_max": 100}`。布尔字段用 JSON 布尔值，`frac` 取 0–1，百分制分数取 0–100。通过使用退出码 0，退出码 1 可搭配明确的未通过结果。缺失或无效成绩记为 `grader_error`，可重新评分。私有真值或规则有变更时，可更新配置中的 `external_grader_version` 来标记评分标准。
 
 ### 3.1 task.json 字段
 

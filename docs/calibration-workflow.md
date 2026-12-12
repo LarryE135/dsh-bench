@@ -8,9 +8,9 @@
 |---|---|
 | DSH 版本 | `config.dsh_version_pin` 写死；`doctor` 会比对，不一致直接拒绝开跑。新 DSH 版本要先在 `bench/fidelity_allow.yml` 加一节（逐条写理由与复核版本），否则 setup 的保真检查直接失败 |
 | 推理档位 | `reasoning_effort` / `reasoning_efforts` 固定档位（会进实验 id）；不填就是 provider 默认档，报告头会写明 |
-| 模型版本 | `model_version_expected` 与代理侧观察到的 model 字段比对 |
+| 模型版本 | `model_version_expected` 与成功响应的 `resp_model` 比对；请求的 `model` 可能只是路由别名 |
 | 工具面 | 每臂一个覆盖层，`expect` 逐条断言（规则数 / PTC 开关 / 关键行参数） |
-| 预热 | 每臂第一遍不要算进结论（缓存与进程冷启动），或统一先跑 `smoke` |
+| 预热 | 各臂统一先跑 `smoke`，不要事后丢掉正式遍次 |
 
 **坑 1**：某些 DSH 版本里 `tools.config.mode: ptc` 已经不生效（启动即 `ValidationError`）。判断「是不是 PTC 工具面」只能看 `tool-executor-native / tool-executor-ptc` 的 `disabled`。
 
@@ -30,19 +30,19 @@
 - `max_parallel` 是**全局**上限；`stages.*.slots_per_arm` 是每臂的并行槽。
 - 槽多不等于快：同机多槽会抢磁盘和网络，**工具耗时会被放大**（实测同一臂并发翻三倍后，单次工具耗时接近翻倍）。报告墙钟必须说明并发量级，否则两臂不可比。
 - `slot_shards` 把每臂的槽再分片，避免一个臂同时打开过多文件句柄。
-- 结论以 token/费用为主线（与并发无关），墙钟只作辅证。
+- 主终点是配对正确率差。费用和墙钟作辅证；缓存命中也会随并发和时段改变。
 
 ## 4 供应商抗故障
 
 - `provider_retry`：503/429 时运行内重试（30/90/180 秒退避，每次换干净工作目录），避免一次抖动毁掉整个 run。
 - `provider_health_probes` / `provider_probe_s`：开跑前连续探测通过才放行。
 - `provider_fail_threshold` + `adaptive_slots`：连续失败即熔断暂停；最近 10 分钟错误率过高时自动把并发减半。
-- 事故恢复：`retry`（默认 `--status provider_error`）清掉供应商故障后续跑，已完成的不重跑。`timeout` / `exitN` 是有效失败样本，不要拿 `retry` 重抽；确认是环境故障（例如 DSH 启动即崩）才用 `retry --status provider_error,exit1 --i-know-this-biases`，重抽的记录带 `resampled`。
+- 事故恢复：供应商故障直接续跑即可，不必主动清理；`retry` / `forget` 清掉记录后会留下重抽标记。`timeout` / `exitN` 是有效失败样本，不要拿 `retry` 重抽；确认是环境故障（例如 DSH 启动即崩）才用 `retry --status provider_error,exit1 --i-know-this-biases`，重抽的记录带 `resampled`。
 - 各臂有效失败样本比例相差超过 `failure_rate_warn_pp`（默认 10 个百分点）时阶段对账会提示，先查原因再下结论。
 
 ## 5 判分与重跑
 
-- `grading: after`：全部跑完再判。判分器崩溃或改判分逻辑都不会白跑采集。
+- `grading: after`：全部跑完再判。归档缺失先恢复 `_logs/<rid>/work`，再 `grade` 补评。补评和重新作答不同，不应因判分故障重复付费。
 - `grade --regrade --prefix <前缀>`：只重评某类题，旧结果自动备份。
 - `forget <前缀>`：题面或判分标准发现有错时把该批作废（不删数据，只标无效）。
 - 判分器改动后先跑 `selftest`，再 `grade --regrade`。
@@ -52,16 +52,18 @@
 
 ```
 [ ] doctor 全绿：python 依赖、dsh 可执行、版本 pin、端口空闲、磁盘 >= 20 GB
-[ ] config 里只有要比的两臂，端口不冲突；expect 断言写得能被打回（故意改错一层试试）
+[ ] config 里只有预先计划的基准臂和各候选臂，端口不冲突；expect 断言写得能被打回（故意改错一层试试）
 [ ] setup 建好 profile，runs/_setup/profiles.json 每臂一个中性名字；runs/_setup/verified_<实验id>.json 已生成（docker 模式没有，开跑加 --unverified）
 [ ] smoke 两题跑通，代理日志里能看到 token 记账
 [ ] leakcheck 通过（题目目录里没有答案明文、没有题源字样）
 [ ] 记录开跑环境：DSH 版本、模型版本、并发、时段
-[ ] 跑完先 interim 看区间，够用就别再跑（省钱）
+[ ] 预先固定题单、候选臂、margin 与最终遍数；interim 只排查异常，不作为停止规则
 ```
 
 ## 7 报告口径
 
-- 主表：每臂 正确率 / 95% 区间 / 总 token / 三类 token 拆分 / 缓存命中率 / 等价费用 / 每次答对成本。
+- 主表核对题数、簇数、缺题方向、记账配对题数和实际判定水平。两个候选臂时，整组 95% 对应每比较 97.5%。
+- `--unverified`、`resampled`、待评、评分故障等均需查明原因。旧快照没有质量字段不等于零次重抽。
+- 主报告逐臂配对，评分卡取所有有成绩臂的交集。无全臂共同题时查阅逐臂表，不沿用旧评分卡。
 - 相对量：费用比（含区间）与正确率差（含区间）必须成对出现，单看一边会误导。
 - 墙钟：只在同一并发量级下横比，并注明是否排除排队等待。

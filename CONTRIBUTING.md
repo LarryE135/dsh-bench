@@ -50,6 +50,7 @@ python tools/audit_plugin_exec.py
 pytest -q tests/
 SKIP_JS=1 python bench/selftest.py tasks   # PowerShell：$env:SKIP_JS=1; python bench/selftest.py tasks
 python bench/mock/rehearse.py --tasks 10
+python bench/mock/rehearse.py --tasks 10 --three-arm  # 等费用空答卷负对照，和上一条串行运行
 ```
 
 以上命令在 Linux / macOS / Windows（PowerShell、cmd）下写法相同：语法检查用 `compileall` 递归目录，不依赖 shell 展开 `*.py`（PowerShell 不展开通配符）。
