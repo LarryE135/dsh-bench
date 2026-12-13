@@ -31,7 +31,7 @@
 "my-plugin": {
   "profile": null,
   "plugins": ["dsh-flash-presets@0.3.5"],
-  "patches": ["overlays/my-plugin.patch.yml"],
+  "patches": ["overlays/lean-v3.patch.yml"],
   "proxy_port": 8703,
   "preset": "flash-lean-ptc-v3",
   "expect": {
@@ -56,8 +56,10 @@ python tools/preset_to_overlay.py \
   --print-expect
 ```
 
+**三臂模板需要先准备覆盖层。** `overlays/lean-v3.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。示例的插件包名、版本与断言不是已验证的推荐配置。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
+
 场景配置模板见 `configs/official-deepseek.example.json`（官方 API）、`configs/plugin-ab.example.json`（三臂插件对照）、`configs/openai-compatible.example.json`（OpenAI 兼容跨模型评测）与 `configs/anthropic.example.json`（Anthropic Messages 跨模型评测），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。
-`bench.py` 在建会话前会做「合成配置金丝雀」与「预设保真检查」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
+`bench.py setup` 会做「合成配置金丝雀」与「预设保真检查」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
 
 ## 2. 获取与环境
 
@@ -75,41 +77,68 @@ export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.jso
 ### 方式二：从源码克隆
 
 - Python 3.9+，`pip install -r requirements.txt`
-- 一个可用的 `dsh`（headless CLI）：`dsh --version` 能跑
+- Node.js 20+、npm，以及一个可用的 `dsh`（headless CLI）：`dsh --version` 能跑。正式测试建议锁定已核实的版本；本轮离线验收用 `0.2.2-rc.5`
 - 判分用到的 `pytest`（Python 题）、`openpyxl`（表格题）；`matplotlib` 只有画评分卡才需要
 
 ```bash
 cp config.example.json config.json      # 首次运行也会自动生成
-./run.sh doctor                          # 环境自检：python 依赖、dsh 可执行、端口、磁盘
+./run.sh doctor                          # 环境自检：Python 依赖、dsh 可执行、端口；另行核对可用磁盘
 ```
 
-Windows 用 `run.bat` 代替 `./run.sh`（两者等价，都只是 `python bench/bench.py "$@"`）。
+Windows 用 `.\run.bat` 代替 `./run.sh`。前者使用 `python` 并开启 UTF-8，后者使用 `python3`。
 
 ## 3. 跑起来
 
 **不调用在线模型的验证**：装好依赖后运行 `python bench/mock/rehearse.py --tasks 10 --three-arm`。临时副本中的两个同解臂应持平，空答卷臂应落后 100 个百分点，三臂用量相等。这是在测框架，不是插件排名。详见[多臂审计与复现](docs/audit-multi-arm.md)。
 
+### 真实测试：先预览，再决定是否付费
+
+默认配置只对比 `std` 和 `ptc`，**不包含第三方插件**。若目标是插件对照，先按第 1 节配置插件、覆盖层、正式阶段的臂列表与实际工具断言。
+
+以下命令从项目根目录运行；WSL 若没有 `python` 命令，请换用 `python3`。在**单独的解压目录**内运行，选定一个平台后不要混用。默认 `env` 是软隔离，建议用只放测试资料的专用账号或虚拟机。为每份实验设置包外、独立且名称中性的 `dsh_home`、`work_root` 和 `state_root`。先确认 `dsh --version`，核对 `config.json` 的上游、模型、价表、候选臂、`base_arm` 和 `margin`，并在供应商侧设置独立额度。不要把密钥写入要分享的配置。
+
+```text
+python bench/bench.py doctor
+python bench/bench.py setup
+python bench/bench.py smoke --plan
+```
+
+逐步检查返回码。首次 `doctor` 可从样例生成配置，编辑后再运行体检。`setup` 可能联网安装插件与 JS 依赖；宿主模式还会把用户 DSH_HOME 下已有的凭据文件复制到评测目录（同名文件已存在则跳过）。请使用独立测试账号，不要分享这些目录。宿主启动探针以占位密钥访问临时回环服务，不转发上游。若使用独立配置，每条命令都要在子命令**前**带 `--config 路径`。
+
+**从下面的 `smoke` 开始可能收费。** 默认两臂 × 两题为 4 份，三臂 × 两题为 6 份；以 `--plan` 为准。先只执行这一条：
+
+```text
+python bench/bench.py smoke --max-new 4
+```
+
+检查每臂有交付物、正确的服务端模型、工具调用和非零用量。冒烟检查的是链路，不要求全答对；若某臂全错、工具面不符、代理缺账或模型对不上，先排查，不要直接上量。第一次确认响应中的版本后，可设置 `model_version_expected` 固定版本；若实验 ID 改变，重新 `setup` 和预览，之前的冒烟不会自动复用。
+
+**正式和快速回归二选一。** 正式套件默认 `final_stage: "stage1"`（5 遍）。如预定 8 遍，必须在第一次正式作答前改为 `"stage2"`；完成第一段后用相同套件预览并完成第二段，不能根据期中得分临时追加。
+
+```text
+python bench/bench.py stage1 --suite v1-core --plan
+```
+
+- 默认正式计划是 103 题 × 2 臂 × 5 遍 = **1,030 份**。不带 `--plan` 或 `--max-new` 直接执行时，默认会跑完全部缺口。确认预算后，再用同一命令把 `--plan` 换成 `--max-new N`，N 填你批准的待作答份数。想先试一题，可保留完整套件，将 `--plan` 替换为 `--only know-mmlupro-10359 --max-new 10`（默认双臂 5 遍）。这一题会计入正式结果，不能按结果重抽。
+- 若只想快速诊断，在另一份干净副本运行 `python bench/bench.py stage1 --suite quick --plan`（默认 240 份）。不要在同一实验内先跑 `quick` 再切到 `v1-core`；换题单要用独立副本。`pre` / `calibrate` 是另选题单的可选流程，不是固定套件必经步骤。
+- 默认 `grading: after` 会自动评分。若选 `manual` 或需补评，执行 `python bench/bench.py grade --runs runs`。完成预定阶段后运行 `python bench/bench.py report --suite v1-core`（快速诊断改用 `quick`）。需要冻结基线时用 `python bench/bench.py snapshot --suite v1-core --arm std --out baselines/std.json`。
+
+`--plan` 不探测上游、不作答、不评分；`--max-new` 超限会**整批拒绝**，不是只跑前 N 份。`--max-new 0` 只复用或补评。一次作答可能有工具往返、辅助请求与重试，健康探测也可能计费；**份数不是 API 请求或金额上限**。`--no-gate` 仍会真实作答。恢复步骤见[流程与校准](docs/calibration-workflow.md)。
+
+### 外部套件（使用独立副本）
+
 ```bash
-./run.sh suites                       # 查看 5 套分级套件（quick / v1-core / plugin-stress / permissive / full）
-./run.sh setup                        # 建评测专用 DSH_HOME/profile，启动金丝雀与保真检查
-./run.sh smoke                        # 2 道题的冒烟：确认整条链路与工具面实测通过
-./run.sh stage1 --suite quick         # 快速回归（24 题，覆盖全部 10 个能力轴；只看方向，题数不够不下非劣效结论）
-./run.sh report --suite quick         # 报告沿用同一套件；不要将不同筛选范围直接排名
-./run.sh stage1                       # 正式 v1-core：2 臂 × 103 题 × 5 遍（或 --suite full 跑 113 题）
-./run.sh grade                        # 判分（Docker 作答默认容器判分，宿主机作答可加 --docker）
-./run.sh report                       # 输出 report.md、交互式 report.html、disagreements.md 与 scorecard.png
-./run.sh snapshot --arm std --out baselines/std.json  # 可选：冻结基准臂，后续迭代只跑新臂 + --baseline 对比
 # 挂载仓库外测试集（例如公开题面 / 私有真值办公套件）：
 ./run.sh suites --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
 # 方式 A（推荐）：先在 config.json 配好 external_grader_cmd（或设 "grading": "manual"），再跑 stage1 + grade：
-./run.sh stage1 --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1
-# 方式 B：若 stage1 默认以内置结构校验完成初评，事后换用私有真值判分器时务必加 --runs runs --regrade（否则已评 rid 会被跳过）：
+./run.sh stage1 --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --plan  # 核准后换成 --max-new N
+# 方式 B：已做过结构校验时，可用以下命令指定私有真值判分器并备份、重评；只在可信环境中使用 --host：
 ./run.sh grade --host --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
 ```
 
 `stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。`--suite` 是固定清单，默认 `stage1` 用当前 `role=main`（校准后可不同）。按套件、批次或外部目录运行时，`report` 请带相同选择参数。
 
-**未发布改动的迁移**：本次 `grade.py` 更新会改变 `grading_id`。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
+**未发布改动的迁移**：从原始 1.3.1 升级时，首轮审计的 `grade.py` 更新会改变 `grading_id`。本轮相对 `20889f8` 没有改动判分器。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
 
 Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的容器内评分。使用外部判分器时，设置 `"manual"` 并对可信答卷显式执行 `grade --host`。判分故障后，修复评分环境并再次执行 `grade` 即可补评。
 
@@ -119,19 +148,19 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 ### 开跑门禁、重跑与运行目录
 
-- **setup 通行证**：`setup` 全绿（金丝雀断言 + 预设保真检查都过）时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希与保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、插件、DSH 版本或 `reasoning_effort`，实验 id 会变，要重新 `setup`。
-- **`--unverified`**：确实要在没有通行证时开跑（例如 `isolation: docker` 做不了保真检查、不发通行证），给 `smoke` / `pre` / `stage1` / `stage2` 加 `--unverified`；这时每条运行记录带 `unverified: true`，报告头会标出来。
-- **`retry` 默认只清 `provider_error`**：供应商故障（503/429、熔断）不是模型能力，清掉重跑即可：
+- **setup 通行证**：升级本审计版后请重新 `setup`。通过配置、保真、启动和题面检查时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希与保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、插件、DSH 版本或 `reasoning_effort`，实验 id 会变，要重新 `setup`。更改 `expect`、启用臂、平台或配置导出文件也会使校验失效。重新设置共享环境会更新验证批次，失败时旧通行证不能继续用。
+- **`--unverified`**：确实要在没有通行证时开跑（例如 Docker 下启用臂声明了 `preset`，无法完成保真检查，不发通行证），给 `smoke` / `pre` / `stage1` / `stage2` 加 `--unverified`；新作答带 `unverified: true`，只能做诊断。缺少原始计划、验证或重抽证据的历史记录可以重评和描述，不能靠事后补配置升级成正式结论。
+- **`retry` 默认只清 `provider_error`**：明确的供应商故障不算有效作答，核对原因后可直接续跑，不需要先删记录：
 
   ```bash
   ./run.sh retry --dry-run                 # 先看会清多少条（默认 --status provider_error）
-  ./run.sh retry && ./run.sh stage1        # 清掉 provider_error 后续跑，已完成的不重跑
+  ./run.sh stage1 --suite v1-core --plan   # 无需清理即可预览缺口；续跑沿用原套件、阶段与批准上限
   ```
 
   `timeout` / `exitN` 是**有效失败样本**，阶段对账把它们算作完成；清掉重抽会抬高正确率，所以 `--status` 里带了它们（或 `--status all`）时必须再加 `--i-know-this-biases`，否则拒绝执行（退出码 2，文件不动）。重抽后的新记录带 `resampled`（这一格被重抽的次数）。各臂有效失败样本比例相差超过 `failure_rate_warn_pp`（默认 10 个百分点）时，阶段对账会提示（只提示，不判失败）。
-- **运行目录锁**：`runs/` 下有独占锁 `_run.lock`，同一个运行目录同时只能跑一个 bench，第二个直接退出（退出码 2）并提示占用者。
-- **中断**：Ctrl+C / 关窗口（Windows 还处理注销、关机）收尾时杀掉的运行记为 `interrupted`，不判分，续跑会补跑，不再被记成 `exit1` 答错。
-- **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次成功尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
+- **运行目录锁**：设置、作答与评分共享启动锁。运行目录另有作答锁和评分锁，维护或生成报告时也会检查占用。同一副本不要并行启动这些命令，不要手工删除锁文件。
+- **中断和异常**：正常收尾的 `interrupted` 可按缺口补跑。强制中止可能留下登记无终态，归档失败可能记录 `archive_error`；先保留原件、日志与用量，按[异常恢复步骤](docs/calibration-workflow.md)核查。不要用重抽代替补评。
+- **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
 
 ### 从 1.3.0 升级到 1.3.1
 
@@ -140,8 +169,8 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **旧成绩先重评再比较**：判分器与答案包都改了，所有题的 grading_id 都变了，报告只配对同一评分标准的成绩。用 1.3.0 跑出的作答先 `./run.sh grade --regrade` 重评（默认评 `runs_smoke` / `runs_pre` / `runs` 三个目录，可用 `--runs runs` 只评一个；挂外部套件的照旧带上 `--suite-dir`），再和新成绩一起出报告；旧快照（`--baseline`）也要在新判分器下重新导出。
 - **套件成员**：know-mmlupro-1706 移到候补，`v1-core` 103 题、`full` 113 题、`permissive` 90 题、候补 57；候选池 160、随包 170、完整题单 178 不变。
 - **`retry` 新默认**：只清 `provider_error`；要清 `timeout` / `exitN` 必须加 `--i-know-this-biases`。
-- **开跑要 setup 通行证**：没有通行证（含 docker 模式）时 `smoke` / `pre` / `stage1` / `stage2` 需加 `--unverified`。
-- **保真放行表**：`bench/fidelity_allow.yml` 目前只有 DSH 0.2.2 一节，换任何其它 DSH 版本都要先在这里登记，否则 setup 保真检查失败。
+- **开跑要 setup 通行证**：没有通行证（例如 Docker 下有臂声明 `preset`）时 `smoke` / `pre` / `stage1` / `stage2` 需加 `--unverified`。
+- **保真放行表**：`bench/fidelity_allow.yml` 目前匹配 DSH `0.2.2` 和 `0.2.2-rc.*`，其它 DSH 版本须先在这里复核登记，否则 setup 保真检查失败。
 
 ## 4. 配置速查
 
@@ -152,12 +181,12 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 | `model` / `llm_provider` / `upstream` / `provider_config` | 被测模型、协议（`deepseek` / `wb` / `openai` / `anthropic`）、上游地址与自定义 provider 参数（`api_key_env`、`context_window`、`max_tokens`、`extra_headers` 等） |
 | `suite_dir` / `external_grader_cmd` | 可选：挂载外部测试集目录与外部判分命令模板（也可通过 `--suite-dir` / `--grader-cmd` 命令行传入） |
 | `dsh_version_pin` / `dsh_command` | 期望的 DSH 版本；`dsh_command` 非空时用这条绝对路径启动（桌面客户端用） |
-| `permission_mode` | 建议 `danger-full-access`：headless 没有审批通道，`workspace-write` 遇到需确认的操作会一直卡住 |
-| `isolation` | `env`（默认，断网变量 + 随机工作目录）或 `docker`（只挂载本题目录、只能连记账代理） |
+| `permission_mode` | 默认 `danger-full-access`，只在专用环境运行可信的插件和题目。headless 没有交互审批通道 |
+| `isolation` | `env`（默认，代理变量和随机目录，非沙箱）或 `docker`（工作区、会话状态和 profile 分开挂载，每槽独立网络） |
 | `work_root` / `state_root` / `dsh_home` | 工作目录、会话目录、评测专用 DSH_HOME（默认都在系统临时目录或用户目录下，与日常使用隔离） |
 | `arms` / `base_arm` | 每个臂：`plugins`（要装的插件）、`patches`（覆盖层）、`proxy_port`（记账代理端口）、`expect`（金丝雀断言）；`base_arm` 指定报告配对基准臂（默认 `std`） |
-| `stages` | 每阶段跑哪些臂、哪几遍、每臂几个并行槽 |
-| `max_parallel` / `slot_shards` | 全局并发上限；同一臂的槽是否分片排队（防止占满文件句柄） |
+| `stages` / `final_stage` | 各阶段的臂、遍次范围和槽数；正式开跑前必须指定终点 `stage1` 或 `stage2` |
+| `max_parallel` / `slot_shards` | 同时作答上限；每个重复组按题目切成几片，每个非空分片会增加槽、端口和句柄需求 |
 | `pricing_cny_per_mtok` | 计价口径（元/百万 token），一律按高峰价从 token 重算 |
 | `provider_retry` / `adaptive_slots` | 供应商 503/429 时的重试、熔断探测、错误率高时自动降并发 |
 | `reasoning_effort` / `reasoning_efforts` | 固定推理档位。`null`（默认）= 不固定，跑在 provider/网关默认档，运行记录与报告头写「provider 默认档」；填了（如 `"high"`）同时写进 `agent-default-model.config.reasoningEffort` 和模型条目的 `reasoningEfforts` 声明（deepseek 路线只写前者），并进入实验 id。`reasoning_efforts` 是模型条目声明的可用档位列表，`null` 时只声明 `reasoning_effort` 本身 |
@@ -171,7 +200,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 |---|---|
 | `DSHB_GRADE_TIME_SCALE` | 同 `grade_time_scale`（`grade_runs.py --time-scale` 也可以），范围 0.25–20 |
 | `DSHB_GRADE_UID` | 宿主机判分时让被测代码换成另一个系统用户运行（POSIX，判分进程须为 root，不能是 root 本身） |
-| `DSHB_NPM_TIMEOUT` | `setup` 预装 JS 测试依赖（npm install）的超时秒数，默认 900。安装分 [1/3]~[3/3] 打印进度、每 15 秒一行心跳，日志在 `npm-install.log`；超时或失败只提示并跳过预装，setup 不中断 |
+| `DSHB_NPM_TIMEOUT` | `setup` 预装 JS 测试依赖（npm install）的超时秒数，默认 900。安装分 [1/3]~[3/3] 打印进度、每 15 秒一行心跳，日志在 `npm-install.log`；失败不影响非 JS 题；有新增 JS 作答且缺 Node/Jest 时，预览告警，执行在上游探测前停止 |
 | `DSHB_ANSWERS` / `DSHB_KEY` | 答案包位置与混淆键（见 §6「答案放在哪里」） |
 
 ## 5. 目录结构
@@ -221,14 +250,14 @@ dsh-bench/
 - **配对设计**：同一道题、同一随机种子（`seed`）、同一提示词模板；各臂在同一随机题序上错开起点。
 - **主终点**：每题先平均各遍的通过率，再等权平均候选臂减基准臂的差值 Δ。总览按作答次数汇总，不用于替代按题配对结果。每个候选臂与基准单独配对，评分卡只用所有有成绩臂的共同题。
 - **多臂判定**：题级和独立簇级各做 10000 次配对 bootstrap。默认整组标称水平 95%，有 m 个候选臂时，每一比较使用 `1−0.05/m` 的区间（Bonferroni）。两个候选臂即各 97.5%，缺测的计划臂不从校正数中扣除。两个下限均严格大于 −`margin`（默认 5 个百分点）且设计通过核对，才判非劣效。这并不证明两臂等效或候选臂更强。
-- **结论边界**：默认至少 30 道配对题和 10 个独立簇（`analyze.py --min-items N --min-clusters M`）。`quick`、`interim` 只作诊断。题目版本、评分标准、平台、遍次、已知的计划题单或服务端模型不符，存在未评、未验证或重抽记录时，不作正式非劣效宣称。请在开跑前固定停止点；`interim` 不能用来挑选最有利的停止时机。
+- **结论边界**：默认至少 30 道配对题和 10 个独立簇（`analyze.py --min-items N --min-clusters M`）。`quick`、`interim` 只作诊断。题目版本、评分标准、平台、遍次、计划题单或服务端模型不符，证据不全、同格多份有效答卷、基准全错、任一对照臂没有正常退出、存在未评/未验证/重抽记录或放松门槛时，不作正式非劣效宣称。请在开跑前固定停止点；`interim` 不能用来挑选最有利的停止时机。
 - **描述性指标**：按题符号检验、token/费用/耗时比、分维度表和评分卡。评分卡各轴 p 值用整簇双侧符号翻转检验，默认不校正；`scorecard.py --adjust holm` 或 `--adjust bonferroni` 对候选臂 × 轴的比较族校正 p 值，分差区间按 Bonferroni 放宽。费用比和 token 比只取双方遍次对齐且每遍都记账完整的题；以 `cost_n_items` 核对分母。
 - **报告头**：写明全局并发 `max_parallel`、每臂槽数 `slots_per_arm`、`slot_shards` 与 reasoning 档位（运行记录未写时注明来源或「provider 默认档/未记录」）；不同并发量级下的墙钟与本地工具耗时不可比。
 - **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
 
 ### 判分隔离与防改测试（canary）
 
-- **被测代码读不到隐藏测试**：编程题（LCB / Polyglot / 工程题）先由判分进程把本题隐藏文件读进内存、算好 grading_id，答案视图随即删除，然后才起被测进程；期望输出与比对都只在判分进程里。被测进程只在一个只含答卷副本的临时目录里运行，LCB 每次只喂一组输入；`DSHB_KEY`、`DSHB_ANSWERS`、私有真值库路径、外部判分命令和各类密钥环境变量都不传给它。
+- **判分时的可见范围**：判分器按题取出隐藏文件，在临时目录中运行答卷副本。LCB 每次提供一组输入，由判分器比对输出；pytest / Jest 需要实际执行测试代码。宿主模式不隔离同一用户的文件读取权限，不要在日常账号下运行不可信插件或答卷。
 - **Docker 判分**：编程题的判分进程留在宿主机，被测代码在只挂判分临时目录（`/work`）的一次性断网容器里，由容器里的 `grade.py --exec-server` 逐个起进程、回传输出与用时；容器里没有 `/task` 和 `_answers.bin`。其它题型照旧整个判分器进容器。宿主机判分可另设 `DSHB_GRADE_UID` 把被测进程换成另一个用户。
 - **哨兵用例（canary）**：单元测试型题目的测试文件末尾插入随机命名、随机字面量的哨兵用例（4 条必败、2 条必过）。被测代码若在导入时把断言换成空函数、改写 pytest 报告或把 jest 的 `test()` 换掉，哨兵结果对不上，整题判错，detail 标 `tampered` 与 `canary_problems`。哨兵不计入 passed / failed。同进程单元测试的固有限制：只针对某个测试类打补丁、或返回“永远相等”的对象，哨兵拦不住。
 - **超时**：超时用例的 detail 带 `timeout=true`、`elapsed_s`、`cpu_s`、`limit_s`；墙钟超时的用例按 CPU 时间重跑一次，CPU 时间不超时限就不算超时（慢机不再把正确解判错），死循环仍判错。慢机可用 `grade_time_scale` / `DSHB_GRADE_TIME_SCALE` / `grade_runs.py --time-scale` 放宽时限，系数用 `python bench/grade.py --calibrate` 测。
@@ -246,10 +275,7 @@ python bench/answers.py unpack tasks     # 展开成 tasks/<题>/hidden/ 明文�
 python bench/answers.py pack tasks
 ```
 
-**为什么答案跟着仓库发**：和 SWE-bench 把 `test_patch`／金标准一起公开是同一套逻辑——被测 agent 看到的是
-**工作目录**，看不到这份包；只要用 `isolation: docker` 跑，答案与题号在容器里物理不可达。公开答案换来的是
-任何人能复核判分、能离线复现「这道题为什么算错」，这比藏起来更有价值。读这份包需要一层异或，那只是防止
-被误当成任务数据顺手加载，**不是安全边界**，别当初级加密用它。
+**为什么答案跟着仓库发**：便于离线复核每一道题。作答时只复制本题工作区，不主动提供答案包。`env` 仍可读取同一用户有权限访问的文件；Docker 作答默认不挂载题库。混淆**不是安全边界**。
 
 两条环境变量供需要时把答案挪出代码树：
 
@@ -268,11 +294,11 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 **能保证什么、不能保证什么**：`isolation: env` 是软隔离——断网变量 + 随机 ID + 启动前泄漏自检（工作目录里出现答案文件、
 题号、判分脚本关键词就跳过这次运行），它挡的是"顺手看到"，**挡不住**主动读盘：同一台机器上 `bench/`、`tasks/`、`~/.dsh`
 对 agent 都可读（`permission_mode: danger-full-access` 时更是如此）。要真隔离就把 `isolation` 改成 `docker`
-（容器里只挂载工作目录，答案与题号物理不可达）。报告里"正确率"的可信度与这个前缀一致：env 模式适合自查，docker 模式才适合对外结论。
+（工作目录、专用状态和 profile 单独挂载）。隔离和预设保真是不同条件：Docker 下带 `preset` 的臂目前无法完成保真检查，`--unverified` 的结果不能用于正式判定。
 
-工作目录默认在判分后移到 `runs/_logs/<ID>/work` 以便复查。
+默认 `grading: after` 在作答结束后先把工作目录移到对应运行目录的 `_logs/<ID>/work`，再统一判分。
 
-- **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器；当前路由的密钥只以 `-e 名字` 传递，值不出现在命令行或 `docker inspect` 里。
+- **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器；当前路由的密钥只以 `-e 名字` 传递，不要分享容器环境或未经检查的运行日志。
 - **env 模式**：`clean_env` 按前缀剥离 `DSHB_*` / `DSHBENCH_*`；JS 题的 `node_modules` 链到一份只读副本，运行后核对指纹，被改动的运行记为 `nodekit_tampered`；`grading: inline` 会在公共临时目录解出明文答案，所以 env 模式下只允许 `max_parallel: 1`。
 - **预设保真放行表 `bench/fidelity_allow.yml`**：setup 的保真检查按实际 `dsh --version` 选一节（`versions` 通配），**一节都对不上就失败**（返回 2，不发通行证）——换 DSH 版本必须有人看过差异、在这个文件里加一节并逐条写理由（`reason`）和复核版本（`until`）。`allow` 放行“行在、取值不同”（可逐键 `keys`），`absent_allow` 单独放行“预设要求、合成配置里没有”的行。
 - **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 160 题（主测 103+候补 57）/ 题目目录共 170 题（另有 plugin_v1 套件 10 题）」。
@@ -281,23 +307,24 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 | 现象 | 处理 |
 |---|---|
-| 起动即 `ValidationError` | 覆盖层里的行 id 与 DSH 版本不匹配；用 `doctor` 打印当前 base 组合包的行 id |
-| 一直卡住不结束 | `permission_mode` 不是 `danger-full-access`，headless 下没有审批通道 |
+| 起动即 `ValidationError` | 覆盖层里的行 id 与 DSH 版本不匹配；检查 `runs/_setup/<臂>.dump.txt` 和对应的保真记录 |
+| 一直卡住不结束 | 检查上游熔断、超时和 headless 下等待审批的操作，不要直接重抽 |
 | 某臂所有题都失败 | 先看 `runs/_logs` 里的启动日志；多数是 profile 没建好或代理端口冲突 |
-| 供应商 503/429 一片 | 保留默认 `provider_retry` / `adaptive_slots`；或把 `max_parallel` 降到 2~3 后 `./run.sh retry`（默认只清 `provider_error`）再续跑 |
-| 开跑提示没有 setup 通行证 | setup 之后改了覆盖层 / 插件 / DSH 版本 / reasoning 档位，实验 id 变了，重新 `setup`；docker 模式加 `--unverified` |
+| 供应商 503/429 一片 | 先查供应商服务和额度。保留日志，用原阶段和套件的 `--plan` 确认缺口；故障解除后按核准上限续跑 |
+| 开跑提示没有 setup 通行证 | setup 之后改了覆盖层 / 插件 / DSH 版本 / reasoning 档位，实验 id 变了，重新 `setup`；Docker 下带 preset 无法保真，`--unverified` 仅限诊断 |
 | setup 报保真检查找不到对应 DSH 版本 | 新 DSH 版本还没在 `bench/fidelity_allow.yml` 里登记，核对差异后加一节再跑 |
 | 慢机上编程题大量超时 | `python bench/grade.py --calibrate` 测系数，填 `grade_time_scale` 后 `grade --regrade` |
 | 路径里带 bench/ops/presets 等词时行为异常 | 某些 DSH 构建会对路径关键词做泄漏拦截，把整包放到中性路径再跑（例如 `D:\E1\pkg`） |
-| 想省时间 | `stages.*.slots_per_arm` 提到 3、`pre_repeats` 降到 1；正式结论建议仍跑满 5 遍以上 |
+| WSL 的 PNG 中文显示方框 | 查看 HTML / Markdown，或准备 Noto Sans CJK 等中文字体并给 `bench/scorecard.py` 传 `--font 字体文件路径` |
+| 想省时间 | 先用 `--plan` 看规模；按机器容量调并发，正式测试保持各臂条件一致，不要中途按分数缩短实验 |
 
 ## 9. 规模与耗时
 
 | 项 | 参考值（单机、32 核、本机记账代理） |
 |---|---|
 | 题量 | 随包 170 道 = 候选池 160（103 主测：编程 38 / 办公 25 / 知识 7 / 长任务注意力 33；+ 57 候补）+ 10 道插件压测；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 178 道 |
-| 一遍全跑 | 2 臂 × 103 题，2 槽/臂下约 1–2.5 小时 |
-| 5 遍 | 约 7–12 小时（这是默认；r=3 时的检验把握只有 0.38，见 §9） |
+| 一遍全跑 | 2 臂 × 103 题，历史条件为每臂 2 槽，约 1–2.5 小时；当前分片、限流和模型会改变实耗 |
+| 5 遍 | 历史参考约 7–12 小时，不是时限或费用承诺，建议按本机冒烟与首批耗时重新估算 |
 | 单题 token | 1 万–40 万；长任务题可达 60 万 |
 
 ## 10. 数据来源与许可

@@ -4,19 +4,28 @@
 
 ## 1 一次运行的完整链路
 
+```text
+bench.py setup
+  ├─ 在写入共享环境前更新 runs/_setup/setup.id，建 profile，准备依赖
+  ├─ 逐臂导出合成配置，核对 expect 和预设保真，进行启动探针
+  └─ 扫描题面和工作区；检查通过且未跳过保真时写当前实验通行证
+
+bench.py stage1 --suite v1-core [--plan | --max-new N]
+  ├─ 按完整题单、臂、遍次和 final_stage 构造计划；--only 只限定本次派发
+  ├─ 核对路径、版本、通行证、账本与题目指纹；计算已有和待作答份数
+  ├─ 超过上限则整批拒绝；--plan 到此结束。无缺口则直接对账或补评
+  ├─ 有新增时才探测上游（--no-gate 跳过探测，不跳过作答）
+  ├─ 按臂和重复组分槽，再按 slot_shards 分片；每槽启动一个记账代理
+  ├─ 每个待答格使用独立 rid、工作区、会话目录和临时覆盖层
+  │    登记 _map.jsonl → 启动前自检 → 代理确认标签 → 取得并发许可 → 启动 DSH
+  │    记录每次尝试和请求用量，归档工作区和会话、核查日志，写作答记录
+  ├─ 所有槽结束后对账；after 自动统一评分并复核，manual 待手动评分
+  └─ 阶段汇总核对完成量、失败分布、请求异常和服务端模型
 ```
-bench.py stage1
-  ├─ 读 config.json → 选臂 → 建 profile（setup 已完成）
-  ├─ 每臂起一个记账代理 usage_proxy.py（端口 = arms.<臂>.proxy_port）
-  ├─ 生成 route 覆盖层：runs/_overlays/<臂>_<端口>.route.yml（把 baseURL 指到本机代理）
-  ├─ 每（臂, 题, 遍）起一次 headless 会话：
-  │    dsh --profile <臂profile> --patch overlays/common.patch.yml --patch <臂覆盖层>
-  │        --patch <route覆盖层> --json "<题面>"
-  │    工作目录 = 随机 ID 的空目录，题面里的 workspace 已拷进去
-  ├─ 会话结束：抓 usage（代理侧逐次记录）→ 写 attempts_*.jsonl
-  ├─ 隔离检查：工作目录里不能出现答案/题号/别的运行痕迹
-  └─ 判分（grading: after 时留到 grade 命令）
-```
+
+正式命令省略 `--plan` 且未设 `--max-new` 时，没有新增份数上限。请先阅读[首次实测流程](calibration-workflow.md)。限额按尚缺的（臂、题、遍）计算，不含探测、重试和工具往返；服务端金额上限须另行设置。`smoke` 和 `pre` 使用各自目录，不抵扣正式份数。
+
+`slots_per_arm` 控制重复组数，`slot_shards` 把每组的题按下标分成互不重叠的子集，跳过空片。每臂首槽优先使用配置的 `proxy_port`，后续槽另选端口；端口占用时顺延。`max_parallel` 限制同时作答量，不限制代理数量。默认双臂正式全量有 2 × 2 × 2 个槽，最多同时作答 6 份。
 
 ## 2 脚本职责
 
@@ -25,7 +34,9 @@ bench.py stage1
 | 文件 | 职责 |
 |---|---|
 | `bench/bench.py` | 主编排：参数解析、臂配置、并发调度、金丝雀核对、调用下面这些脚本 |
-| `bench/run_bench.py` | 单次运行：拼命令行、设环境变量、超时、抓日志；可单独用来调试一题 |
+| `bench/run_bench.py` | 槽内逐题执行、代理标签、供应商故障判定、超时、中断与归档；单独调用属于未验证调试 |
+| `bench/launch_probe.py` | 在宿主机上接收 setup 的本机请求，校验路径、模型、随机提示词，返回本次探针专用标记，不转发 |
+| `bench/provenance.py` | 计算实验标识、运行环境标识和正式计划摘要；核对冻结基线的计划 |
 | `bench/events.py` | 事件级解析器：解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，输出工具级耗时、裁切返工率与真实压缩事件 |
 | `bench/external_suite.py` | 外部套件挂载：支持 `--suite-dir` 加载外部标准套件及公开题面/私有真值办公套件（隔离 `task_manifest.json`） |
 | `bench/usage_proxy.py` | 记账代理：OpenAI/Anthropic 兼容转发，逐次记录 cache_hit/cache_miss/output token、耗时、错误码与附加请求头 |
@@ -46,7 +57,7 @@ bench.py stage1
 | `bench/fetch_data.py` | 按 `manifest/upstream.json` 本地抓回受限第三方题并校验哈希 |
 | `bench/check_tasks.py` | 题目包自检：manifest.csv / manifest.jsonl / tasks/ / `_answers.bin` / workspace 清单五方一致（不联网、不跑模型，可进 CI） |
 | `bench/selftest.py` | 自检：判分器对已知答案与空答卷的回归测试 |
-| `bench/integrity.py` | `runs/` 调试工具：把写坏的 jsonl 行摘出来备份（`*.bad`），并统计各臂各遍覆盖与 status 分布 |
+| `bench/integrity.py` | 跨进程锁、账本读写、损坏行与未收尾运行检查；命令行默认只读，`--fix` 先备份坏行再摘出。行数仅供排错，不等于有效覆盖 |
 | `bench/mock/` | 离线全流程演练：`fake_api.py` / `fake_dsh.py` / `rehearse.py`，在无额度时端到端验证整条链路 |
 
 ### `tools/`（题库构建、维护与 QA 工具）与 `tests/`
@@ -60,6 +71,7 @@ bench.py stage1
 | `tools/audit_chain_exec.py` / `tools/audit_office_exec.py` / `tools/audit_plugin_exec.py` | 不读标准答案、独立按题面执行自建长链路、办公题与插件压测题，验证题面与判分器一致 |
 | `tools/encoding_check.py` | 将标准答案改写为 GBK / UTF-16 后判分，验证编码鲁棒性 |
 | `tools/check_package.py` / `tools/pack_package.py` | 发布包结构/UTF-8 标志位/模板渲染体检与 zip 打包 |
+| `tests/test_launch_audit.py` / `tests/test_decision_audit.py` | 开跑限额和恢复故障注入、正式证据与统计判定反例 |
 | `tests/test_multiarm_audit.py` | 合成多臂账本、费用分母、校准、模型与统计反例，见[多臂审计](audit-multi-arm.md) |
 | `tests/test_core.py` | 判分、金丝雀、统计口径、保真门禁、校准 dry-run 等核心回归单元测试 |
 
@@ -68,14 +80,21 @@ bench.py stage1
 ```
 runs/
 ├─ _setup/profiles.json                 每臂的 profile 名（随机生成，映射只在这里）
-├─ _overlays/<臂>_<端口>.route.yml       每次运行生成的 baseURL 路由层
+├─ _setup/setup.id                       当前设置批次
+├─ _setup/verified_<实验id>.json           通行证：设置批次、平台、DSH 版本、策略和合成配置摘要
+├─ _map.jsonl                            启动登记：rid、实验、臂、题目、指纹和遍号
+├─ _forgotten.jsonl                      按需出现：已移出的作答与结果，用于核查重抽
 ├─ attempts_<臂>_r<起始遍>_p<端口>.jsonl       每次运行的原始记录（一题一行）
 ├─ results_<臂>_r<遍>.jsonl               延迟评分结果（即时模式另有端口后缀）
-├─ usage_<臂>_r<遍>.jsonl                代理侧的逐次用量
+├─ usage_<臂>_r<起始遍>[_s<槽号>].jsonl     代理侧的逐次用量
 └─ _logs/<ID>/                           会话日志、启动失败原因、工作目录（keep_workdirs: move）
 ```
 
+正式答卷的 `plan` 记录完整题号集合摘要、题数、基准臂、启用臂的阶段区间、预定停止点、模型和非劣界。题号集合摘要不代表题面内容，单题版本另由 `task_sha` 核对。配置变更若产生不同实验标识，旧答卷不会抵扣新实验预算。
+
 作答记录包含 `task_id`、`task_sha`、`rep`、`rid`、`experiment`、`status`、`wall_s` 与并发条件。续跑按 `rid` 优先查原作答；计分优先查对应结果，未评新答卷不能被旧成绩替代。按作答时间 `ts`、重评时间 `graded_at` 去重。`timeout` / `exitN` 原件分数保存在 `detail.artifact_pass` / `artifact_frac`；正式通过率按错计。`structural_only` 不算真值。评分记录另含 `grading_id`，用于核对两臂的评分标准。
+
+`ts`、`graded_at` 和 `attempt_windows` 是用于对齐日志的系统时间。作答、排队、退避和代理耗时用单调时钟测量。`wall_s` 只记录最后一次尝试，`attempts_wall_s` 逐次记录，`queue_s` 和 `backoff_s` 另列。时钟倒序导致有效答卷与故障记录冲突时，不依靠时间戳自动重抽。
 
 代理按请求保存用量 JSON 和 `tag`、请求别名 `model`、服务端 `resp_model`、`dur_s`、`status`。报告和快照汇总为 `usage{hit,miss,write_5m,write_1h,out}`，并按 `pricing_cny_per_mtok` 或 `pricing_usd_per_mtok` 重算。可用 `cache_write_5m`、`cache_write_1h` 单独设价，缺省按普通输入计价。Anthropic 回包只有缓存写入总量时，按默认 5 分钟计入。旧快照已经合并过的普通输入和写入，需要从原始用量日志重新生成才能拆分。
 
@@ -98,7 +117,7 @@ runs/
 | `dimension` | 全部 | 编程 / 长任务注意力 / 日常办公 / 知识 |
 | `source` / `source_id` | 全部 | 题源与题源内 ID（自建题为 `self`） |
 | `license` | 全部 | 见 `THIRD-PARTY-DATA.md`；非商用与仅研究题在 README 第 10 节单独标注 |
-| `stratum` / `role` | 全部 | 分层（选题用）与 `main` / `reserve` |
+| `stratum` / `role` | 全部 | 分层（选题用）与 `main` / `reserve` / `suite` |
 | `grader` | 全部 | 判分器之一，名单由 `bench/grade.py` 的 `GRADERS` 决定（`check_tasks.py` 会打印当前种数） |
 | `prompt` | 全部 | 题面本体（模板变量在 `bench/prompting.py` 里拼） |
 | `timeout_s` | 全部 | 单题墙钟上限（600–2400 秒，取值 600/1200/1500/1800/2400）；超时记 `status=timeout`，按答错进分母（审计 R4） |
@@ -119,16 +138,16 @@ runs/
 - `overlays/common.patch.yml`：各臂共用（固定模型、关会话日志上传、关联网工具）
 - `overlays/standard.patch.yml`：std 臂（补子代理的 modelSelection/modelDiscovery）
 - `overlays/native-ptc.patch.yml`：ptc 臂（关原生执行器、开 PTC 执行器、停用 workflow 两行）
-- `runs/_overlays/*.route.yml`：每次自动生成，把模型 baseURL 指到本臂的记账代理
+- `<会话状态目录>/c/1.yml`、`2.yml` 等：前几份是公共层和臂覆盖层的中性副本，最后一份是本次生成的路由和存储配置，指向本槽代理。正常收尾时清理临时目录。
 
-`config.arms.<臂>.expect` 是「金丝雀」：建会话前把合成后的配置读出来，逐条断言——有没有 persona 规则、工具面是不是 PTC、某行有没有/不该有某个参数。断言失败即判该臂不可信，直接停。
+`setup` 读取每臂的合成配置，按 `config.arms.<臂>.expect` 核对规则数、执行器和关键行。宿主启动探针用占位密钥向本机临时服务发送随机提示，匹配请求后返回带随机标记的模拟错误，只有 CLI 按预期退出并回显该标记才算成功。Docker 使用断网启动检查，不等同于宿主回环；带 `preset` 时无法检查保真，不发通行证。`smoke` 另按实际结构化调用事件检查 `toolsAny` 和 `toolsNone`。
 
 ## 5 排错顺序
 
-1. `doctor`：Python 依赖、dsh 可执行、版本 pin、端口占用、磁盘
-2. `setup` 是否建好 profile（`runs/_setup/profiles.json`）
-3. `smoke`：2 道题跑通再上量
-4. 单题复现：`python bench/run_bench.py --arm ptc --task <task_id> --rep 0`
-5. 看 `runs/_logs/<ID>/`：里面是 dsh 的原始 stdout/stderr
-6. 供应商问题：代理日志里 429/503 的分布、`provider_fail_threshold` 是否触发
-7. 判分问题：`grade --regrade --prefix <前缀>`，旧结果自动备份
+1. `doctor` 检查 Python 依赖、DSH、版本、路径和端口。自行检查磁盘空间、账号额度和服务端价表。
+2. `setup` 后核对 `runs/_setup/setup.json`、`profiles.json`、当前批次与通行证。setup 可能联网安装依赖；首次实测请用专用账号。
+3. 先用 `smoke --plan` 检查新增量。批准后再冒烟，逐臂核实交付物、服务端模型、工具和用量；不要仅凭退出码扩跑。
+4. 单题预览：`python bench/bench.py stage1 --suite v1-core --only know-mmlupro-10359 --plan`。付费执行须另行批准，执行后计入正式计划；切勿直接调用底层槽脚本补正式样本。
+5. 查对应运行目录中的 `_map.jsonl` 和 `_logs/<rid>/`。`archive_error` 表示可能已作答但收尾失败；强制终止也可能留下登记无终态。保留原工作目录和日志，从备份恢复，不要当作空格补跑。
+6. 供应商问题先看 `usage_*.jsonl` 与 `_gate.jsonl`。明确的 `provider_error` 可在恢复后按原计划补跑；`timeout`、`exitN` 是有效失败。`retry` 和 `forget` 会改变后续作答范围，不是补评命令。
+7. 评分故障先修复环境或恢复原件，运行 `python bench/bench.py grade --runs runs`。需要替换已出成绩时才加 `--regrade`，可用 `--prefix` 或 `--experiment` 限定范围。损坏账本的抢救和正式放行是两回事，详见[异常恢复](calibration-workflow.md)。

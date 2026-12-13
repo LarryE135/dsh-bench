@@ -1,6 +1,22 @@
 # 流程与校准
 
-这份文档记录「要让结论可信，哪些条件必须先钉死」。全是我们自己踩过的坑，按开跑顺序排列。
+## 首次真实测试：按步骤决定是否继续
+
+以下命令从项目根目录执行。Windows 可用 `python -X utf8` 或 `.\run.bat`，WSL 可用 `python3` 或 `./run.sh`。示例中的 `python` 指已装好依赖的解释器。每一步先看退出码和警告，不要把整页当作一条脚本执行。用独立配置时把 `--config 路径` 放在每个子命令前，不能省略。
+
+1. **隔离环境。** 用独立账号或虚拟机和干净副本。默认 `env` 使用断网变量，不是操作系统沙箱；默认权限是 `danger-full-access`。为每个实验指定包外、中性且不同的 `dsh_home`、`work_root`、`state_root`，不要从 Windows 和 WSL 共用一个运行目录。宿主 `setup` 会尝试把原 DSH_HOME 中已有的凭据文件复制到评测专用目录；建议使用仅供测试、有限额的独立凭据，不要分享这些目录。自行检查磁盘、单题时间预算、上游地址和真实价表。需要无模型预演时先运行 `python bench/mock/rehearse.py --tasks 10 --three-arm`。
+2. **检查配置。** 首次 `python bench/bench.py doctor` 可生成 `config.json`，修改后重新体检。先确定对照臂、模型、版本、价表、非劣界、题单、并发和停止点。再执行 `python bench/bench.py setup`。这一步可能联网安装插件和 JS 工具；宿主机的模型启动检查只使用本机回环服务。确认发出了当前实验的通行证。如果 JS 依赖未就绪，含新增 JS 作答的批次会在访问上游前停止；检查 Node 及 `DSHB_NODEKIT` 中的 Jest。
+3. **看预算。** `python bench/bench.py smoke --plan` 不探测上游、不作答、不评分。默认两臂各两题为 4 份，三臂为 6 份。预览不保证上游可用。`smoke`、`pre`、`stage1`、`stage2` 都支持 `--plan` 和 `--max-new N`：若缺口大于 N 则整批拒绝；N=0 只能复用或补评。它不是“只跑前 N 份”，也不限制模型请求数、重试或金额。健康探测不在作答用量里，仍可能收费；请另设供应商侧硬额度。`--no-gate` 不会关闭真实作答。
+4. **第一次可能产生模型费用。** 默认双臂只执行 `python bench/bench.py smoke --max-new 4`。逐臂确认交付文件、正确的服务端模型、工具和非零用量。全错警告不改变链路退出码，但应暂停排查，不能自动扩跑。若随后固定 `model_version_expected` 导致实验 ID 改变，请重新设置、预览和冒烟。
+5. **决定正式规模。** `python bench/bench.py stage1 --suite v1-core --plan` 默认共 1,030 份。可先按下面的单题命令验证一题 × 双臂 × 5 遍。它仍是正式计划的一部分，不允许看分后挑题、重抽或更改停止点。
+
+```text
+python bench/bench.py stage1 --suite v1-core --only know-mmlupro-10359 --plan
+```
+
+只有在该题缺口和费用都已核准后，才把末尾的 `--plan` 换成 `--max-new 10`。该题做完后，去掉 `--only` 和题号再次预览，默认还差 1,020 份。核准剩余量后用相同套件执行，按预定终点完成所有阶段，最后运行 `python bench/bench.py report --suite v1-core`。退出码 0 表示生成了报告，不代表通过非劣效检验。
+
+**选题路线不要混用。** 固定 `--suite v1-core` 无需预跑校准。`quick` 默认 24 题 × 两臂 × 5 遍 = 240 份，仅适合诊断，请另开副本。若确实要校准，在独立副本先 `pre --plan`（默认 160 题 × 基准臂 × 2 遍），再带核准上限预跑、评分。用 `calibrate --dry` 检查日志；不带 `--dry` 会写入题目角色和清单。校准后用不带 `--suite` 的 `stage1 --plan` 核对主测题，不要在正式作答后再选题。
 
 ## 1 先钉死被测对象
 
@@ -9,33 +25,34 @@
 | DSH 版本 | `config.dsh_version_pin` 写死；`doctor` 会比对，不一致直接拒绝开跑。新 DSH 版本要先在 `bench/fidelity_allow.yml` 加一节（逐条写理由与复核版本），否则 setup 的保真检查直接失败 |
 | 推理档位 | `reasoning_effort` / `reasoning_efforts` 固定档位（会进实验 id）；不填就是 provider 默认档，报告头会写明 |
 | 模型版本 | 指定 `model_version_expected` 后，每份正常作答都需有可归属的完整 2xx 响应，且返回的 `resp_model` 与指定版本一致；请求的 `model` 可能只是路由别名 |
+| 题单与终点 | 配置 `final_stage`：默认 `stage1` 为 5 遍；若预定 8 遍，在首次正式作答前设为 `stage2`，按同一题单完成两阶段。不允许看期中分数再决定是否追加。 |
 | 工具面 | 每臂一个覆盖层，`expect` 逐条断言（规则数 / PTC 开关 / 关键行参数） |
 | 预热 | 各臂统一先跑 `smoke`，不要事后丢掉正式遍次 |
 
 **坑 1**：某些 DSH 版本里 `tools.config.mode: ptc` 已经不生效（启动即 `ValidationError`）。判断「是不是 PTC 工具面」只能看 `tool-executor-native / tool-executor-ptc` 的 `disabled`。
 
-**坑 2**：覆盖层写错一行 id，DSH 会静默忽略（甚至整层不生效），两臂跑出来一模一样还不报错。所以每次建会话前都要读回合成配置做金丝雀断言。
+**坑 2**：覆盖层写错一行 id，DSH 会静默忽略（甚至整层不生效），两臂跑出来一模一样还不报错。所以由 setup 读回合成配置逐臂断言，再用冒烟核对实际调用的工具。
 
 **坑 3**：预设的差异一半在参数上（压缩阈值、结果裁剪、搜索抽样），只对齐「规则文本」是不够的——那会得到「规则一致、参数不一致」的假对照。
 
 ## 2 记账：不要相信面板
 
-- 每个臂单独一个记账代理端口（`arms.<臂>.proxy_port`），代理逐次记录 `cache_hit / cache_miss / output` 与耗时。
-- 用运行期生成的 route 覆盖层把模型 `baseURL` 指过去；命令行覆盖层优先级高于网页保存的地址，因此不会串。
+- 每个运行槽独占一个代理，首槽优先用 `arms.<臂>.proxy_port`。每份作答启动前先确认代理登记了本次 `rid`。代理按请求记录用量、模型与耗时。
+- 用运行期生成的 route 覆盖层把模型 `baseURL` 指过去；仍要检查 `usage_*.jsonl` 是否有对应的 `tag`、完整响应和正确模型。
 - 费用一律**按 token 重算**，不取面板里的金额；面板金额受时段折扣与缓存口径影响，跨臂不可比。
 - 半价时段：若某臂恰好跑在折扣时段，钱会凭空少一半。统一按高峰价折算即可消除。
 
 ## 3 并发与槽
 
 - 同一启用臂的两个阶段不能复用遍号。例如 `[0, 5)` 和 `[5, 8)` 合法；后一阶段从 4 开始会在探测上游前被拒绝。不同臂可用相同遍号。
-- `max_parallel` 是**全局**上限；`stages.*.slots_per_arm` 是每臂的并行槽。
+- `max_parallel` 是**全局**上限；`stages.*.slots_per_arm` 是每臂的重复组数上限，实际槽数还取决于分片。
 - 槽多不等于快：同机多槽会抢磁盘和网络，**工具耗时会被放大**（实测同一臂并发翻三倍后，单次工具耗时接近翻倍）。报告墙钟必须说明并发量级，否则两臂不可比。
-- `slot_shards` 把每臂的槽再分片，避免一个臂同时打开过多文件句柄。
+- `slot_shards` 将每个重复组按题号列表切成不重叠的分片，可能增加槽数、端口和文件句柄需求；`max_parallel` 限制同时执行的作答。
 - 主终点是配对正确率差。费用和墙钟作辅证；缓存命中也会随并发和时段改变。
 
 ## 4 供应商抗故障
 
-- `provider_retry`：503/429 时运行内重试（30/90/180 秒退避，每次换干净工作目录），避免一次抖动毁掉整个 run。
+- `provider_retry`：对识别为供应商故障的请求运行内重试（退避基数 30/90/180 秒并加随机抖动，每次换干净工作目录），避免一次抖动毁掉整个 run。
 - `provider_health_probes` / `provider_probe_s`：开跑前连续探测通过才放行。
 - `provider_fail_threshold` + `adaptive_slots`：连续失败即熔断暂停；最近 10 分钟错误率过高时自动把并发减半。
 - 事故恢复：供应商故障直接续跑即可，不必主动清理。清理 `provider_error` 不算重抽；移除有效作答再跑会留下重抽标记。`retry --status exit1` 仅匹配退出码 1，不匹配 `exit12` 或 `exit-9`。`timeout` / `exitN` 是有效失败样本，不要拿 `retry` 重抽；确认是环境故障（例如 DSH 启动即崩）才用 `retry --status provider_error,exit1 --i-know-this-biases`，重抽的记录带 `resampled`。
@@ -43,19 +60,26 @@
 
 ## 5 判分与重跑
 
-- `grading: after`：全部跑完再判。归档缺失先恢复 `_logs/<rid>/work`，再 `grade` 补评。补评和重新作答不同，不应因判分故障重复付费。
+- `grading: after`：本次作答完成且对账通过后自动统一评分。归档缺失先恢复 `_logs/<rid>/work`，再 `grade` 补评。补评和重新作答不同，不应因判分故障重复付费。
 - `grading: inline`：判分报错时即使设置 `keep_workdirs: delete` 也会归档答卷。先排查 `detail.grader_error`，修复环境后用 `grade`，不要用 `retry`。
 - `grade --regrade --prefix <前缀>`：只重评某类题，旧结果自动备份。缺失归档会报告 `work_missing`，恢复后用普通 `grade`。如果仅剩 `work_missing` 且没有原始作答状态，须先从备份恢复作答记录，不能假设原来是正常退出。
-- `forget <前缀>`：题面或判分标准发现有错时把该批作废（不删数据，只标无效）。
-- 判分器改动后先跑 `selftest`，再 `grade --regrade`。
+- `forget <前缀>` 会把匹配的作答和评分从原账本移至 `_forgotten.jsonl`，可能影响同一目录内的多个实验；不是预览命令。先备份，勿用它清理低分样本。
+- 判分器改动后先跑 `selftest`，再 `grade --regrade`。若仅 `results_*.jsonl` 含损坏行，显式重评会警告、保留坏行并在改写前备份旧结果，可抢救其余可读记录。它不会修复坏行；普通评分、付费续跑与正式报告仍拒绝损坏账本，其他账本损坏或登记缺失终态也不允许强制重评。
 - 慢机 / 高负载机器：`python bench/grade.py --calibrate` 测本机系数，填 `grade_time_scale`（或 `DSHB_GRADE_TIME_SCALE`）；系数≠1 会写进 grading_id，报告把它当作不同评分标准。
+
+### 发生中断或异常时
+
+1. 停止派发，保留原目录、运行时配置和题库。等进程退出后执行 `python bench/integrity.py --runs runs`（冒烟为 `runs_smoke`、预跑为 `runs_pre`）。不要靠删除锁文件解决占用。备份整个目录并核对后才考虑 `--fix`：它将损坏行追加到 `.bad` 后原子替换账本，不能还原缺失答案、请求或终态。
+2. `interrupted` 或明确的 `provider_error` 不占有效答卷。使用原命令的 `--plan` 看缺口，然后按核准上限续跑。即使没形成有效样本，前次请求也可能已计费。`timeout`、`exitN` 算已答错；评分问题用 `grade` 补评，不要为了补评分而重新作答。
+3. `archive_error`、登记无终态、同一格的作答与故障时间冲突：先核对 `_map.jsonl`、`_logs/<rid>/work`、原工作目录、请求和备份。不要伪造终态、删账或手填通过标志。确认只是较早的供应商故障时间倒序时，先用 `retry --dry-run` 看影响范围，再决定是否移出这些故障记录。无法核实的运行请保留现场，另开独立副本，不把它当作有效的正式对照。
+4. 新一轮 `setup` 更新共享批次后，即使中途失败也不能复用旧通行证。先前版本缺少正式计划、验证或重抽记录时，可以统一重评和描述，不能通过修改配置或快照追认有效。
 
 ## 6 开跑前 checklist
 
 ```
-[ ] doctor 全绿：python 依赖、dsh 可执行、版本 pin、端口空闲、磁盘 >= 20 GB
+[ ] doctor 无阻断项：Python 依赖、dsh 可执行、版本 pin、端口；另行检查磁盘、JS 依赖和供应商额度
 [ ] config 里只有预先计划的基准臂和各候选臂，端口不冲突；expect 断言写得能被打回（故意改错一层试试）
-[ ] setup 建好 profile，runs/_setup/profiles.json 每臂一个中性名字；runs/_setup/verified_<实验id>.json 已生成（docker 模式没有，开跑加 --unverified）
+[ ] setup 建好 profile，runs/_setup/profiles.json 每臂一个中性名字；runs/_setup/verified_<实验id>.json 已生成（Docker 带 preset 时不发证；--unverified 仅用于诊断）
 [ ] smoke 两题跑通，代理日志里能看到 token 记账
 [ ] leakcheck 通过（题目目录里没有答案明文、没有题源字样）
 [ ] 记录开跑环境：DSH 版本、模型版本、并发、时段
@@ -64,7 +88,7 @@
 
 ## 7 报告口径
 
-- 主表核对题数、簇数、缺题方向、记账配对题数和实际判定水平。两个候选臂时，整组 95% 对应每比较 97.5%。
+- 主表核对题数、簇数、缺题方向、记账配对题数、`design_issues` 和实际判定水平。两个候选臂时，整组 95% 对应每比较 97.5%。
 - `--unverified`、`resampled`、待评、评分故障等均需查明原因。旧快照没有质量字段不等于零次重抽。
 - 主报告逐臂配对，评分卡取所有有成绩臂的交集。无全臂共同题时查阅逐臂表，不沿用旧评分卡。
 - 相对量：费用比（含区间）与正确率差（含区间）必须成对出现，单看一边会误导。
