@@ -242,6 +242,12 @@ def d_score_b(samples: Sequence[Any], weights=None, log_access=True) -> Dict[str
         st, gr = _g(s, "stratum_id"), _g(s, "fact_group_id")
         strata.add(st)
         n_inj = int(_g(s, "injected_tokens_count", 0))
+        over_raw = _g(s, "over_budget_tokens", 0)
+        if over_raw is None:
+            over_raw = 0
+        if isinstance(over_raw, bool) or not isinstance(over_raw, int) or over_raw < 0:
+            raise ValueError("over_budget_tokens must be a non-negative int")
+        n_over = int(over_raw)
         if n_inj <= 0 or _g(s, "id_only_without_text", False):
             c = f = p = Fraction(0)
         else:
@@ -263,9 +269,11 @@ def d_score_b(samples: Sequence[Any], weights=None, log_access=True) -> Dict[str
                 sup = d_supporting_tokens(toks, _g(s, "support_spans"), rs)
             else:
                 sup = 0
-            if sup > n_inj:
+            # MBC-02 / DEVIATIONS §6.2: the over-budget tail stays in the precision denominator.
+            denominator = n_inj + n_over
+            if sup > denominator:
                 raise ValueError("precision > 1")
-            p = Fraction(sup, n_inj)
+            p = Fraction(sup, denominator)
         cov.append((st, gr, c)); full.append((st, gr, f)); prec.append((st, gr, p))
     if not cov:
         return {"score": None}

@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDERS_SERVICE_TIMEOUT_MS = 5664
 
 def parse_worker(order, beta=None):
     """order limit billing billing metric alpha batch user worker invoice stream batch."""

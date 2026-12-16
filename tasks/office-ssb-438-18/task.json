@@ -10,6 +10,6 @@
  "answer_sheet": "OUPUT",
  "answer_position": "'OUPUT'!A1:D6",
  "ext": "xlsx",
- "prompt": "日常办公·表格任务。当前目录有 input.xlsx。需求如下：\n\nHow can I replace specific values in an array with new values while copying data from a 'sheet INPUT' to designated 'sheet OUTPUT' in Excel? In the 'sheet INPUT', column F contains values ('UNATIDE STATES AMERICAN', 'FRANCE', 'KOREA', 'GERMANY', 'ITALY'), which need to be replaced by the corresponding shortened values ('USA', 'FRA', 'KOR', 'GR', 'IT') respectively, and this result should appear in the 'sheet OUTPUT', maintaining the rest of the data intact.\nrespectively.\n\n请把处理后的工作簿另存为当前目录的 output.xlsx（保留其它内容不变）。判分只看工作表「OUPUT」的 'OUPUT'!A1:D6 区域的单元格值，所以请把结果写成具体数值/文本（如用公式，确保保存了计算结果）。",
+ "prompt": "日常办公·表格任务。当前目录有 input.xlsx。需求如下：\n\nHow can I replace specific values in an array with new values while copying data from the 'INPUT' sheet to the designated output sheet (titled 'OUPUT' in the attached workbook; note the spelling) in Excel? In the 'INPUT' sheet, column F contains values ('UNATIDE STATES AMERICAN', 'FRANCE', 'KOREA', 'GERMANY', 'ITALY'), which need to be replaced by the corresponding shortened values ('USA', 'FRA', 'KOR', 'GR', 'IT') respectively, and this result should appear in that 'OUPUT' sheet, maintaining the rest of the data intact.\n\n请把处理后的工作簿另存为当前目录的 output.xlsx（保留其它内容不变）。判分只看工作表「OUPUT」的 'OUPUT'!A1:D6 区域的单元格值：请把需要的结果写成具体数值/文本（如用公式，确保保存了计算结果）；按题目要求应留空的单元格请保持空白。",
  "timeout_s": 1200
 }

@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDERS_SERVICE_TIMEOUT_MS = 4112
 
 def config_config(billing, account=None):
     """gamma order stream render worker user session index retry window stream gamma."""

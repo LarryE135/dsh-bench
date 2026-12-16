@@ -46,6 +46,20 @@ jobs:
           python tools/audit_plugin_exec.py
       - name: 核心回归单元测试
         run: pytest -q tests/
+      - name: 实打包两次比对确定性并复验（与 release 同一门禁）
+        if: matrix.python == '3.12'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(cat VERSION)"
+          mkdir -p "$RUNNER_TEMP/pack-a" "$RUNNER_TEMP/pack-b"
+          OUT_A="$RUNNER_TEMP/pack-a/dsh-bench-v${VER}.zip"
+          OUT_B="$RUNNER_TEMP/pack-b/dsh-bench-v${VER}.zip"
+          python tools/pack_package.py --out "$OUT_A" --sha256
+          python tools/pack_package.py --out "$OUT_B" --sha256
+          cmp "$OUT_A" "$OUT_B"
+          (cd "$(dirname "$OUT_A")" && sha256sum -c SHA256SUMS.txt)
+          python tools/check_package.py --zip "$OUT_A"
 
   windows-compat:
     name: Windows 兼容性（编码 / 路径 / 回归）
@@ -55,6 +69,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: 安装依赖
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: 默认编码下运行自检与回归测试（不依赖 PYTHONUTF8）
@@ -63,6 +80,18 @@ jobs:
           python bench/check_tasks.py
           python tools/encoding_check.py
           pytest -q tests/
+      - name: 记忆插件实验协议与安全回归（非浏览器；显式声明跳过浏览器 UI）
+        working-directory: mem-lab
+        shell: bash
+        env:
+          LAB_ALLOW_NO_CHROME: '1'
+        run: |
+          python -m pip install "cryptography>=40"
+          for script in *.mjs shims/rofm-shim/index.js; do
+            node --check "$script"
+          done
+          python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security
+          node --test test_services.mjs
 
   rehearse:
     name: 离线全流程演练
@@ -73,8 +102,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --upgrade pip && pip install -r requirements.txt
-      - name: mock 端到端演练（doctor → report → regrade）
+      - name: mock 小样本回归（--tasks 10：断言样本不足、不下结论）
         run: python bench/mock/rehearse.py --tasks 10 --three-arm
+      - name: mock 跨门槛端到端演练（默认 --tasks 44：覆盖正式「是」判定、snapshot/--baseline 与 scorecard --adjust）
+        run: python bench/mock/rehearse.py --tasks 44 --three-arm
 
   selftest:
     name: 判分器回归
@@ -113,8 +144,8 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      - name: 记忆插件实验工具与双人盲标离线回归
+          node-version: '24'
+      - name: 记忆插件实验工具与双人盲标离线回归（含 headless Chrome UI）
         working-directory: mem-lab
         shell: bash
         run: |
@@ -122,8 +153,13 @@ jobs:
           for script in *.mjs shims/rofm-shim/index.js; do
             node --check "$script"
           done
-          export LAB_TEST_CHROME="$(command -v google-chrome || true)"
-          python -B -X utf8 -m unittest -v test_formal_readiness test_lab
+          export LAB_TEST_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$LAB_TEST_CHROME" ]; then
+            echo "::error::未找到 Chrome/Chromium：浏览器 UI 回归不能静默跳过；请安装 Chrome 后重跑，或显式改 job 并设 LAB_ALLOW_NO_CHROME=1" >&2
+            exit 1
+          fi
+          python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security
+          node --test test_services.mjs
       - name: 缓存 JS 测试依赖（~/.cache/nodekit）
         uses: actions/cache@v4
         with:
@@ -158,11 +194,92 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: 构建 docker/Dockerfile
-        run: docker build -t dsh-bench-ci:check docker
-      - name: 验证断网容器内的 DSH 与预装 Jest
+      - name: 构建 docker/Dockerfile（DSH 固定为 README 离线验收版本）
+        run: docker build --build-arg DSH_VERSION=0.2.2-rc.5 -t dsh-bench-ci:check docker
+      - name: 验证断网容器内的 DSH、pytest/openpyxl 与预装 Jest 实际版本
+        shell: bash
         run: |
+          set -euo pipefail
           docker run --rm --network none dsh-bench-ci:check dsh --version
-          docker run --rm --network none dsh-bench-ci:check node /opt/nodekit/node_modules/jest/bin/jest.js --version
+          docker run --rm --network none dsh-bench-ci:check node -e "const v=require('/usr/local/lib/node_modules/@deepseek-ai/dsh/package.json').version; if (v !== '0.2.2-rc.5') { console.error('DSH_VERSION=' + v); process.exit(1); } console.log('dsh', v)"
+          docker run --rm --network none dsh-bench-ci:check python3 -c "import pytest, openpyxl; assert pytest.__version__ == '8.4.2', pytest.__version__; assert openpyxl.__version__ == '3.1.5', openpyxl.__version__; print('pytest', pytest.__version__, 'openpyxl', openpyxl.__version__)"
+          docker run --rm --network none dsh-bench-ci:check node -e "const v=require('/opt/nodekit/node_modules/jest/package.json').version; if (v !== '29.7.0') { console.error(v); process.exit(1); } console.log('jest', v)"
+          docker image inspect dsh-bench-ci:check --format '{{json .RepoDigests}} {{.Id}}' || true
 
+  mem-bench:
+    name: mem-bench 十模块回归
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: 十模块全量回归（unittest discovery 清单对账 + 运行全部用例）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd mem-bench
+          python -X utf8 -B cli.py check-modules --runs-dir work/ci-report
+          python -X utf8 -B - <<'PY'
+          import json
+          report = json.load(open("work/ci-report/modules.json", encoding="utf-8"))
+          counts = report.get("counts") or {}
+          assert report.get("state") == "complete", report.get("state")
+          assert report.get("passed") is True, "mem-bench 全量回归未通过"
+          assert counts.get("pass", 0) > 0 and counts.get("fail") == 0 and counts.get("error") == 0, counts
+          modules = report.get("modules") or {}
+          assert len(modules) == 10, sorted(modules)
+          for name, row in modules.items():
+              assert row.get("worker_ok") is True, name
+              rc = row.get("counts") or {}
+              assert rc.get("fail") == 0 and rc.get("error") == 0 and rc.get("pass", 0) > 0, (name, rc)
+          system = report.get("platform")
+          limit = {"Linux": 2, "Windows": 15}.get(system)
+          assert limit is not None, system
+          assert counts.get("skip", 0) <= limit, f"{system} 上跳过 {counts.get('skip')} 项，超过平台上限 {limit}"
+          print(f"mem-bench {system} / Python {report.get('python')}: {counts}（skip 上限 {limit}）")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mem-bench-${{ matrix.os }}
+          path: mem-bench/work/ci-report/modules.json
+          if-no-files-found: error
 
+  mem-bench-merge:
+    name: mem-bench 双平台严格合并
+    needs: mem-bench
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mem-bench-ubuntu-24.04
+          path: downloads/ubuntu
+      - uses: actions/download-artifact@v4
+        with:
+          name: mem-bench-windows-latest
+          path: downloads/windows
+      - name: 按测试 ID 严格合并并校验状态/计数/平台（不允许任何跳过）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd mem-bench
+          python -X utf8 -B cli.py check-modules --merge ../downloads/ubuntu/modules.json ../downloads/windows/modules.json --require-all --runs-dir work/ci-merged
+          python -X utf8 -B - <<'PY'
+          import json
+          m = json.load(open("work/ci-merged/modules.json", encoding="utf-8"))
+          c = m.get("counts") or {}
+          assert m.get("kind") == "merge" and m.get("state") == "complete" and m.get("passed") is True
+          assert c.get("fail") == 0 and c.get("error") == 0 and c.get("skip") == 0 and c.get("pass", 0) > 0, c
+          inputs = m.get("inputs") or []
+          assert len(inputs) == 2 and any(x.startswith("Linux") for x in inputs) and any(x.startswith("Windows") for x in inputs), inputs
+          assert len(m.get("modules") or {}) == 10
+          print("mem-bench 严格合并通过：", c, inputs)
+          PY

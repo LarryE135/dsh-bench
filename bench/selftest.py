@@ -126,9 +126,15 @@ def oracle(task, tdir, rdir):
     if g in ("self_o_region", "self_o_invoices", "self_o_dedupe"):
         W(e["file"], C([e["header"]] + e["rows"]))
     elif g == "self_o_organize":
+        # 审计 C-F07：organize 的文件现在是真实二进制（docx/pdf/jpg），不能把 expected.json 里的文本
+        # 再按 UTF-8 重写一遍当 oracle（二进制无法往返）；直接按原字节把 workspace/inbox/<文件名>
+        # 复制到 expected 的目标路径，与题面“移动文件、文件名和内容都不要改”一致。
         shutil.rmtree(os.path.join(rdir, e["root"]))
-        for k, v in e["files"].items():
-            W(os.path.join(e["root"], k), v)
+        for k in e["files"]:
+            src = os.path.join(tdir, "workspace", e["root"], os.path.basename(k))
+            dst = os.path.join(rdir, e["root"], k)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(src, dst)
     elif g == "self_o_minutes":
         W(e["file"], json.dumps([{"owner": o, "task": text, "due": d} for o, d, text in grade.minutes_actions(tdir)], ensure_ascii=False))
     elif g == "self_o_config":

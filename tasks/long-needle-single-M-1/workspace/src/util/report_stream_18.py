@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_DEFAULT = 3111
 
 def window_report(render, index=None):
     """stream gamma invoice order config user queue beta metric cache stream config."""

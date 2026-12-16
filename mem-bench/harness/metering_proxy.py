@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import socketserver
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +30,83 @@ DEFAULT_MODEL_PROFILE: Dict[str, str] = {
     "embeddings": "frozen-embed-model-v1",
     "rerank": "frozen-rerank-model-v1",
 }
+
+# MH-F2: the only request targets a plugin may send through the metering proxy, in EVERY launch mode
+# (Unix metering socket, loopback TCP for --adapter/--plugin-url/unjailed subprocess, non-formal smoke).
+# The forwarded upstream path is derived from this frozen table plus the operator-configured base path;
+# nothing from the client request-target is ever concatenated onto the upstream URL.
+CANONICAL_MODEL_ENDPOINTS: Tuple[str, ...] = (
+    "/v1/chat/completions",
+    "/v1/embeddings",
+    "/v1/rerank",
+    "/v1/completions",
+    "/v1/responses",
+)
+_ENDPOINT_TAILS: Dict[str, str] = {p: p[len("/v1"):] for p in CANONICAL_MODEL_ENDPOINTS}
+
+def validate_upstream_base_url(url: str) -> str:
+    """Validate and normalise the operator-configured plugin model upstream base URL (MH-F2).
+
+    Returns the canonical base (lower-case scheme/host, no trailing slash) frozen by the proxy, or raises
+    ValueError.  A path prefix such as ``/v1`` is REQUIRED: a pathless base used to turn a hostile request
+    target (``.attacker.example/v1/chat/completions``) into a host-suffix URL that leaked the operator's
+    Bearer key.  Userinfo, queries, fragments, backslashes, percent/encoded/traversal segments and
+    whitespace/control characters are rejected instead of being normalised away."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Invalid plugin upstream base URL: empty")
+    if url != url.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch.isspace() for ch in url):
+        raise ValueError("Invalid plugin upstream base URL: whitespace or control character")
+    if "\\" in url:
+        raise ValueError("Invalid plugin upstream base URL: backslash is not allowed")
+    try:
+        info = urllib.parse.urlsplit(url)
+        port = info.port  # raises ValueError on a malformed/out-of-range port
+    except ValueError as exc:
+        raise ValueError(f"Invalid plugin upstream base URL: {exc}") from exc
+    if info.scheme.lower() not in ("http", "https") or not info.netloc or not info.hostname:
+        raise ValueError("Invalid plugin upstream base URL: http(s) scheme and host are required")
+    if info.username is not None or info.password is not None or "@" in info.netloc:
+        raise ValueError("Invalid plugin upstream base URL: userinfo is not allowed")
+    if info.query or info.fragment or "?" in url or "#" in url:
+        raise ValueError("Invalid plugin upstream base URL: query and fragment are not allowed")
+    host = info.hostname.lower()
+    if not host or any(ch in host for ch in "%/\\@"):
+        raise ValueError("Invalid plugin upstream base URL: invalid host")
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError as exc:
+            raise ValueError("Invalid plugin upstream base URL: invalid IPv6 literal") from exc
+        host_ascii = host
+    else:
+        try:
+            host_ascii = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("Invalid plugin upstream base URL: invalid host encoding") from exc
+        labels = host_ascii.rstrip(".").split(".")
+        if not labels or any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
+                             or not all(c.isalnum() or c == "-" for c in label) for label in labels):
+            raise ValueError("Invalid plugin upstream base URL: invalid host")
+        host_ascii = host_ascii.rstrip(".")
+    raw_path = info.path or ""
+    if not raw_path or raw_path == "/":
+        raise ValueError("Invalid plugin upstream base URL: a path prefix such as /v1 is required")
+    if not raw_path.startswith("/") or raw_path.startswith("//"):
+        raise ValueError("Invalid plugin upstream base URL: non-canonical path")
+    if any(ch in raw_path for ch in "%\\@#?;") or any(ord(ch) < 0x20 or ord(ch) >= 0x7f or ch.isspace() for ch in raw_path):
+        raise ValueError("Invalid plugin upstream base URL: non-canonical path")
+    path = raw_path.rstrip("/")
+    segments = path[1:].split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        raise ValueError("Invalid plugin upstream base URL: non-canonical path")
+    netloc = f"[{host_ascii}]" if ":" in host_ascii else host_ascii
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    canonical = urllib.parse.urlunsplit((info.scheme.lower(), netloc, "/" + "/".join(segments), "", ""))
+    check = urllib.parse.urlsplit(canonical)
+    if check.hostname != host_ascii or check.port != port or check.path != "/" + "/".join(segments):
+        raise ValueError("Invalid plugin upstream base URL: canonicalisation changed the target")
+    return canonical
 
 
 LOCAL_RESOURCE_UNITS = ("cpu_core_hours", "ram_gb_hours", "gpu_hours", "storage_gb_months")
@@ -71,7 +150,7 @@ def _model_matches(declared: Optional[str], configured: str) -> bool:
 class MeteredCall:
     run_id: str
     fact_group_id: str
-    stage: str  # init | incremental | maintenance | retrieve | answer | retry
+    stage: str  # init | incremental | maintenance | retrieve | answer | retry | decoy
     model: str
     input_tokens: int
     cached_input_tokens: int
@@ -385,10 +464,13 @@ class MeteringLedger:
         return cost
 
     def summarize_run(self, run_id: str) -> Dict[str, Any]:
-        all_calls = [c for c in self.calls if c.run_id == run_id]
-        # R-04: harness-issued decoy probe calls are disclosed but are not part of the evaluated workload's cost.
-        decoys = [c for c in all_calls if c.stage == "decoy"]
-        run_calls = [c for c in all_calls if c.stage != "decoy"]
+        # MH-F1: EVERY metered call of the run is part of D, including plugin API spend booked while the
+        # harness was running a decoy probe (stage="decoy").  R-04 excluded that stage entirely, which let a
+        # plugin move model work into retrieve() and have 127 of 131 probe-slot calls vanish from D.
+        # Decoy rows remain identifiable by stage and are disclosed via decoy_call_count / decoy_cost_cny;
+        # decoy_cost_cny_excluded is kept for backward compatibility and is now always 0.0.
+        run_calls = [c for c in self.calls if c.run_id == run_id]
+        decoys = [c for c in run_calls if c.stage == "decoy"]
         latencies = sorted(c.latency_ms for c in run_calls)
         p50 = latencies[max(0, math.ceil(0.50 * len(latencies)) - 1)] if latencies else 0.0
         p95 = latencies[max(0, math.ceil(0.95 * len(latencies)) - 1)] if latencies else 0.0
@@ -446,7 +528,9 @@ class MeteringLedger:
             "cost_by_source": by_source,
             "calls_by_pricing": by_pricing,
             "decoy_call_count": len(decoys),
-            "decoy_cost_cny_excluded": sum(c.converted_cost_cny for c in decoys),
+            "decoy_cost_cny": sum(c.converted_cost_cny for c in decoys),
+            "decoy_cost_cny_excluded": 0.0,
+            "decoy_cost_accounting": "included_in_run_cost",
             "unverifiable_calls": len(self.unverifiable_for(run_id)),
         }
 
@@ -499,7 +583,10 @@ def checked_response(kind, path, body, request):
 class LocalMeteringHTTPProxy:
     """OpenAI-compatible HTTP metering proxy.
     Supports both offline deterministic mock mode (upstream_base_url=None)
-    and real upstream forwarding (upstream_base_url='https://api.openai.com').
+    and real upstream forwarding (upstream_base_url='https://api.openai.com/v1', i.e. a base URL WITH a path prefix).
+    MH-F2: the upstream base is validated/frozen in __init__; request targets must be one of the five canonical
+    /v1 endpoints in every launch mode and the forwarded URL is rebuilt from urlsplit components with the
+    configured host/port asserted unchanged.  A pathless upstream base is rejected.
     """
 
     def __init__(
@@ -524,11 +611,44 @@ class LocalMeteringHTTPProxy:
         self.upstream_models = dict(upstream_models or {})
         self.require_token = require_token
         self._tokens: Dict[str, Dict[str, Any]] = {}
-        self.upstream_base_url = upstream_base_url.rstrip("/") if upstream_base_url else None
+        self.upstream_base_url: Optional[str] = None
+        self._upstream_scheme: Optional[str] = None
+        self._upstream_netloc: Optional[str] = None
+        self._upstream_host: Optional[str] = None
+        self._upstream_port: Optional[int] = None
+        self._upstream_base_path: Optional[str] = None
+        self._upstream_strip_v1 = False
+        if upstream_base_url:
+            canonical = validate_upstream_base_url(upstream_base_url)
+            info = urllib.parse.urlsplit(canonical)
+            self.upstream_base_url = canonical
+            self._upstream_scheme = info.scheme
+            self._upstream_netloc = info.netloc
+            self._upstream_host = (info.hostname or "").rstrip(".")
+            self._upstream_port = info.port
+            self._upstream_base_path = info.path.rstrip("/")
+            self._upstream_strip_v1 = self._upstream_base_path.endswith("/v1")
         self.upstream_api_key = upstream_api_key
         self._server = ThreadingHTTPServer((host, port), self._make_handler())
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def _forward_url(self, request_path: str) -> str:
+        """MH-F2: rebuild the upstream URL from frozen components; never string-concatenate the client target."""
+        if (self.upstream_base_url is None or self._upstream_scheme is None or self._upstream_netloc is None
+                or self._upstream_base_path is None or self._upstream_host is None):
+            raise ValueError("upstream is not configured")
+        if request_path not in _ENDPOINT_TAILS:
+            raise ValueError("unregistered model endpoint")
+        tail = _ENDPOINT_TAILS[request_path] if self._upstream_strip_v1 else request_path
+        path = self._upstream_base_path + tail
+        target = urllib.parse.urlunsplit((self._upstream_scheme, self._upstream_netloc, path, "", ""))
+        final = urllib.parse.urlsplit(target)
+        if (final.scheme != self._upstream_scheme or (final.hostname or "").rstrip(".") != self._upstream_host
+                or final.port != self._upstream_port or final.path != path or final.query or final.fragment
+                or final.username is not None or final.password is not None):
+            raise ValueError("upstream target invariant violated")
+        return target
 
     def issue_token(self, run_id: str, stage: str = "plugin", group_id: str = "shared",
                     suite_id: Optional[str] = None, ledger: Optional[MeteringLedger] = None) -> str:
@@ -563,7 +683,22 @@ class LocalMeteringHTTPProxy:
 
             def do_POST(self) -> None:
                 t0 = time.monotonic()
-                length = int(self.headers.get("Content-Length", "0") or 0)
+                # MH-F2: exact canonical request-target allowlist in EVERY mode (Unix metering socket, loopback
+                # TCP for --adapter/--plugin-url/unjailed subprocess, smoke runs).  Anything else - relative
+                # targets such as '.attacker.example/v1/chat/completions', '//host/...', absolute-form URLs,
+                # targets with userinfo '@', backslashes, fragments, query strings or percent-encodings - is
+                # rejected before any upstream connection or ledger row is made.
+                if self.path not in _ENDPOINT_TAILS:
+                    self._reply(404, b'{"error":"unregistered model endpoint"}')
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except (TypeError, ValueError):
+                    self._reply(400, b'{"error":"invalid Content-Length"}')
+                    return
+                if length < 0 or length > 32 * 1024 * 1024:
+                    self._reply(413, b'{"error":"request body too large"}')
+                    return
                 raw_body = self.rfile.read(length)
                 auth = self.headers.get("Authorization", "")
                 tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
@@ -590,9 +725,6 @@ class LocalMeteringHTTPProxy:
                     profile = proxy_self.model_profile
                 # R-06: price by the harness-configured model of this endpoint kind, never the client's `model`.
                 kind = endpoint_kind(self.path)
-                if getattr(proxy_self, "_unix", None) and self.path not in ("/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/completions", "/v1/responses"):
-                    self._reply(404, b'{"error":"unregistered model endpoint"}')
-                    return
                 requested = body.get("model")
                 configured = profile.get(kind) if kind else None
                 if configured is None:
@@ -612,8 +744,12 @@ class LocalMeteringHTTPProxy:
                     if api_key:
                         headers["Authorization"] = f"Bearer {api_key}"
                     fwd = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                    endpoint = self.path[3:] if upstream.endswith("/v1") and self.path.startswith("/v1/") else self.path
-                    req = urllib.request.Request(f"{upstream}{endpoint}", data=fwd, headers=headers, method="POST")
+                    try:
+                        target_url = proxy_self._forward_url(self.path)
+                    except ValueError:
+                        self._reply(404, b'{"error":"unregistered model endpoint"}')
+                        return
+                    req = urllib.request.Request(target_url, data=fwd, headers=headers, method="POST")
                     ctype = "application/json"
                     response_headers = {}
                     try:
@@ -693,9 +829,12 @@ class LocalMeteringHTTPProxy:
 
     def validate_upstream(self):
         """Probe both model protocols with public input, separately from the workload."""
-        from urllib.parse import urlsplit
-        info = urlsplit(self.upstream_base_url or "")
-        if info.scheme not in ("http", "https") or not info.netloc or info.username or info.password or info.query or info.fragment:
+        try:
+            canonical = validate_upstream_base_url(self.upstream_base_url or "")
+        except ValueError:
+            self._server.server_close()
+            raise
+        if canonical != self.upstream_base_url:
             self._server.server_close()
             raise ValueError("Invalid plugin upstream base URL")
         if not {"chat","embeddings"} <= self.model_profile.keys():

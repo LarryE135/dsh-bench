@@ -5,6 +5,8 @@
 !/RESULTS.zh-CN.md
 !/REVIEW.zh-CN.md
 !/test_lab.py
+!/test_security.py
+!/test_services.mjs
 !/audit_run.py
 !/blind_sampling.py
 !/blind_review.py
@@ -16,10 +18,13 @@
 !/test_formal_readiness.py
 !/suzu_http_adapter.py
 !/dsh_mem_bridge.mjs
+!/lab_attribution.mjs
+!/lab_auth.mjs
 !/lab_paths.mjs
 !/local_embeddings_shim.mjs
 !/local_openai_proxy.mjs
 !/memos_supervisor.mjs
+!/mnemon_reset.mjs
 !/smoke_client.mjs
 !/tools/
 /tools/*

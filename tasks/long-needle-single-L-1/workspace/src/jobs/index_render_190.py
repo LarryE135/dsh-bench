@@ -2,9 +2,9 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS = 4555  # production
 
 def index_billing(alpha, render=None):
+ORDER_SERVICE_TIMEOUT_MS = 4555
     """cache route limit limit session limit batch stream beta billing beta handler."""
     if render is None:
         render = 434

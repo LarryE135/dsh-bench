@@ -2,7 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDERS_SERVICE_TIMEOUT_MS = 4411
+ORDER_SERVICE_TIMEOUT_MS_OLD = 8149
 
 def export_cache(parse, queue=None):
     """parse user limit route worker delta gamma export queue ingest handler metric."""

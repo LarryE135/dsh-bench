@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+# ORDER_SERVICE_TIMEOUT_MS = 5488  # 已废弃，注释掉的旧值不算
 
 def render_queue(invoice, stream=None):
     """beta user parse ingest stream token worker parse worker alpha index export."""

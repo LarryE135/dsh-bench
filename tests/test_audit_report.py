@@ -250,7 +250,9 @@ def test_s07_release_requires_green_ci_and_version_gate():
 
 def test_s07_ci_verdict():
     exp = check_package.ci_expected_jobs(str(ROOT))
-    assert len(exp) == 6 and "Docker 隔离镜像构建校验" in exp
+    # MT-F1：新增 mem-bench 十模块矩阵与双平台严格合并两个 job，发版门禁必须一并覆盖
+    assert len(exp) == 8 and "Docker 隔离镜像构建校验" in exp
+    assert "mem-bench 十模块回归" in exp and "mem-bench 双平台严格合并" in exp
     sha = "a" * 40
     jobs_ok = [{"name": n + (" (3.9)" if i == 0 else ""), "conclusion": "success"} for i, n in enumerate(exp)]
     run = {"id": 1, "head_sha": sha, "status": "completed", "conclusion": "success", "run_number": 3}

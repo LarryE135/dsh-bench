@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDERS_SERVICE_TIMEOUT_MS = 4474
 
 def stream_index(config, retry=None):
     """billing token handler batch worker worker retry delta export account render parse."""

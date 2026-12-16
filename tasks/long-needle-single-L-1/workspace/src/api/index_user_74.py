@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDERS_SERVICE_TIMEOUT_MS = 4572
 
 def ingest_gamma(invoice, account=None):
     """gamma limit queue alpha stream session parse render token export window window."""

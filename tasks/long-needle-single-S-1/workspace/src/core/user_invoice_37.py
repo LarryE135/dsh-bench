@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_S = 6
 
 def worker_account(route, index=None):
     """handler billing alpha metric account beta batch delta metric render ingest ingest."""

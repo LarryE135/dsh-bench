@@ -11,10 +11,10 @@ DSH 的 DeepSeek 适配器走 Anthropic Messages 协议，默认地址 https://a
 runner 每跑一道题前会 POST /__tag 设置“当前题号”，日志里每行都带这个标签。
 只用标准库，Windows/macOS/Linux 都能跑。一个臂一个端口、一个代理进程，臂内题目串行，所以标签不会串。
 """
-import argparse, hmac, http.client, json, os, secrets, ssl, threading, time
+import argparse, base64, hmac, http.client, json, os, secrets, ssl, sys, threading, time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import integrity
 
@@ -70,6 +70,62 @@ def derived_fields(acc):
         return {"prompt_cache_miss_tokens": pt - hit, "method": "prompt_tokens - prompt_cache_hit_tokens",
                 "note": "推导值，不是上游返回的原值"}
     return None
+
+
+def check_log_writable(path):
+    """审计 RT-07：启动前预打开用量日志（不写内容），不可写立即拒绝启动（在付费请求之前暴露问题）。"""
+    if not path:
+        raise OSError("用量日志路径为空")
+    p = os.path.abspath(path)
+    d = os.path.dirname(p) or "."
+    if not os.path.isdir(d):
+        raise OSError(f"用量日志目录不存在：{d}")
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.fstat(fd)
+    finally:
+        os.close(fd)
+    return p
+
+
+def load_secrets(path):
+    """读取只读挂载的代理 secret 文件（headers + upstream userinfo）；失败抛 ValueError/OSError。"""
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    if not isinstance(doc, dict):
+        raise ValueError("secret 文件必须是 JSON 对象")
+    headers = doc.get("headers") or {}
+    if not isinstance(headers, dict):
+        raise ValueError("secret.headers 必须是对象")
+    auth = doc.get("upstream_auth")
+    if auth is not None:
+        if not isinstance(auth, dict):
+            raise ValueError("secret.upstream_auth 必须是对象")
+        auth = {"username": str(auth.get("username") or ""), "password": str(auth.get("password") or "")}
+    return {"headers": {str(k): str(v) for k, v in headers.items()}, "upstream_auth": auth}
+
+
+def split_upstream(upstream, auth=None):
+    """把 upstream URL 里的 userinfo 剥出来单独保存（不进日志/命令行/Host 头）。"""
+    raw = str(upstream)
+    url = urlsplit(raw)
+    if url.username is None and url.password is None:
+        return raw, auth
+    if auth is None:
+        auth = {"username": unquote(url.username or ""), "password": unquote(url.password or "")}
+    host = url.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"
+    safe = urlunsplit((url.scheme, host + (f":{url.port}" if url.port else ""), url.path, url.query, url.fragment))
+    return safe, auth
+
+
+def _init_server(srv, log, error_marker=None):
+    srv.log = log; srv.tag = None; srv.upstream_auth = None
+    srv.dropped = 0; srv.tag_rejected = 0
+    srv.log_errors = 0; srv.fatal = False; srv.unwritten_records = []
+    srv.log_error = 0
+    srv.last_log_error = None; srv.error_marker = error_marker; srv._log_error_printed = False
 
 
 def decoded_chunks(chunks, encoding):
@@ -151,6 +207,47 @@ class H(BaseHTTPRequestHandler):
     def handle_error(self, *a):
         self.close_connection = True; self.server.dropped = getattr(self.server, "dropped", 0) + 1
 
+    def _record_log_error(self, ex, rec):
+        """审计 RT-07：记账失败显式告警 + fatal + 保留未落盘记录（供收尾补救），绝不伪装成连接 dropped。"""
+        srv = self.server
+        srv.log_errors = getattr(srv, "log_errors", 0) + 1
+        srv.log_error = srv.log_errors
+        srv.fatal = True
+        srv.last_log_error = repr(ex)[:300]
+        if isinstance(rec, dict):
+            pend = getattr(srv, "unwritten_records", None)
+            if pend is None:
+                pend = []; srv.unwritten_records = pend
+            pend.append(dict(rec, log_write_failed=repr(ex)[:200]))
+        marker = getattr(srv, "error_marker", None)
+        if marker:
+            try:
+                with open(marker, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"ts": time.time(), "error": repr(ex)[:200],
+                                        "tag": (rec or {}).get("tag") if isinstance(rec, dict) else None,
+                                        "status": (rec or {}).get("status") if isinstance(rec, dict) else None,
+                                        "path": (rec or {}).get("path") if isinstance(rec, dict) else None},
+                                       ensure_ascii=True) + "\n")
+            except Exception:
+                pass
+        if not getattr(srv, "_log_error_printed", False):
+            srv._log_error_printed = True
+            try:
+                print(f"[usage_proxy] 记账失败：用量日志写入失败（log={getattr(srv, 'log', None)!r}, {ex!r}）；"
+                      "已成功转发的请求未落盘并保存在内存待补救，代理进入 fatal 状态、拒绝新的上游请求",
+                      file=sys.stderr, flush=True)
+            except Exception:
+                pass
+
+    def _account(self, rec):
+        """写一条用量记录；写失败在转发路径内显式处理（不让 OSError 冒泡成 dropped）。"""
+        try:
+            integrity.append_jsonl(self.server.log, rec, ensure_ascii=True, fsync=False)
+            return True
+        except Exception as ex:
+            self._record_log_error(ex, rec)
+            return False
+
     def do_POST(self):
         if self.path == "/__tag":
             n = int(self.headers.get("Content-Length", 0)); raw = self.rfile.read(n) if n else b""
@@ -176,6 +273,16 @@ class H(BaseHTTPRequestHandler):
         self._forward("GET")
 
     def _forward(self, method):
+        if getattr(self.server, "fatal", False):
+            # 记账不可用时不再向上游转发（避免继续产生无法记账的付费请求）
+            b = json.dumps({"error": {"type": "proxy_accounting_unavailable",
+                                     "message": "usage log write failed; refusing new upstream requests"}}).encode()
+            try:
+                self.send_response(503); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            except OSError:
+                pass
+            return
         up = urlsplit(self.server.upstream)
         n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n) if n else None
         cls = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
@@ -183,6 +290,10 @@ class H(BaseHTTPRequestHandler):
         conn = cls(up.hostname, up.port or (443 if up.scheme == "https" else 80), timeout=900, **kw)
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "accept-encoding", "connection")}
         hdrs["Host"] = up.netloc
+        auth = getattr(self.server, "upstream_auth", None)
+        if auth and not any(k.lower() == "authorization" for k in hdrs):
+            token = base64.b64encode(f"{auth.get('username', '')}:{auth.get('password', '')}".encode("utf-8")).decode("ascii")
+            hdrs["Authorization"] = "Basic " + token
         extra_hdrs = getattr(self.server, "extra_headers", None) or {}
         existing_low = {k.lower() for k in hdrs}
         for hk, hv in extra_hdrs.items():
@@ -207,9 +318,7 @@ class H(BaseHTTPRequestHandler):
             b = json.dumps({"error": {"type": "proxy_upstream_error", "message": repr(ex)}}).encode()
             self.send_response(502); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
             self.end_headers(); self.wfile.write(b)
-            integrity.append_jsonl(self.server.log, {"ts": t0, "tag": tag, "path": self.path,
-                                                     "status": 502, "error": repr(ex)[:200]},
-                                   ensure_ascii=True, fsync=False)
+            self._account({"ts": t0, "tag": tag, "path": self.path, "status": 502, "error": repr(ex)[:200]})
             return
         acc = {}; upstream_error = None
         try:
@@ -241,7 +350,7 @@ class H(BaseHTTPRequestHandler):
             if der:
                 rec["derived"] = der
             # 保持原先 json.dumps 的 ASCII 转义，Windows 默认代码页也能读含本地化错误信息的日志。
-            integrity.append_jsonl(self.server.log, rec, ensure_ascii=True, fsync=False)
+            self._account(rec)
 
     def _relay(self, response):
         gone = False
@@ -278,11 +387,16 @@ class Server(ThreadingHTTPServer):
         self.dropped = getattr(self, "dropped", 0) + 1
 
 
-def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, extra_headers=None, tag_token=None):
+def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, extra_headers=None, tag_token=None,
+          error_marker=None, upstream_auth=None):
     """在后台线程里起一个代理（bench.py 用）。每个代理有自己的“当前题号”，互不串。返回 server，用完调 shutdown()。
-    tag_token：/__tag 必须带 X-Tag-Token 头（None = 自动生成一个，放在 srv.tag_token 上给 runner 用）。"""
+    tag_token：/__tag 必须带 X-Tag-Token 头（None = 自动生成一个，放在 srv.tag_token 上给 runner 用）。
+    审计 RT-07：启动前先验证用量日志可写，不可写直接抛 OSError 拒绝启动（在付费之前）。"""
+    check_log_writable(log)
+    safe_upstream, upstream_auth = split_upstream(upstream, upstream_auth)
     srv = Server(("127.0.0.1", port), H)
-    srv.upstream = upstream; srv.log = log; srv.tag = None
+    _init_server(srv, log, error_marker=error_marker)
+    srv.upstream = safe_upstream; srv.upstream_auth = upstream_auth
     srv.tag_token = tag_token or secrets.token_hex(16)
     srv.inject_usage = inject_usage; srv.extra_headers = dict(extra_headers or {})
     try:
@@ -300,13 +414,29 @@ if __name__ == "__main__":
     ap.add_argument("--bind", default="127.0.0.1", help="监听地址；docker 严格模式在容器里用 0.0.0.0")
     ap.add_argument("--inject-usage", action="store_true", help="OpenAI 兼容流式：自动加 stream_options.include_usage 才能记账")
     ap.add_argument("--headers-json", default=None, help="附加转发请求头 JSON 对象（如 OpenRouter/自定义网关头）")
+    ap.add_argument("--secrets-file", default=None, help="只读挂载的 secret JSON（headers 与 upstream_auth；docker 严格模式用，避免明文进 argv）")
+    ap.add_argument("--error-marker", default=None, help="记账写失败时追加错误标记的文件（docker 模式由 runner 检查）")
     ap.add_argument("--tag-token-env", default=None,
                     help="从这个环境变量读 /__tag 的令牌（不放命令行）；不给则 /__tag 不鉴权（只用于手动调试）")
     a = ap.parse_args()
-    srv = Server((a.bind, a.port), H); srv.upstream = a.upstream; srv.log = a.log; srv.tag = None
+    try:
+        check_log_writable(a.log)
+    except OSError as ex:
+        print(f"usage proxy 无法写用量日志 {a.log!r}：{ex}", file=sys.stderr); raise SystemExit(2)
+    headers = json.loads(a.headers_json) if a.headers_json else {}
+    upstream_auth = None
+    if a.secrets_file:
+        try:
+            sec = load_secrets(a.secrets_file)
+        except (OSError, ValueError) as ex:
+            print(f"usage proxy 读不了 secret 文件 {a.secrets_file!r}：{ex}", file=sys.stderr); raise SystemExit(2)
+        headers.update(sec["headers"]); upstream_auth = sec["upstream_auth"]
+    safe_upstream, upstream_auth = split_upstream(a.upstream, upstream_auth)
+    srv = Server((a.bind, a.port), H); _init_server(srv, a.log, error_marker=a.error_marker)
+    srv.upstream = safe_upstream; srv.upstream_auth = upstream_auth
     srv.tag_token = os.environ.get(a.tag_token_env) if a.tag_token_env else None
     if a.tag_token_env and not srv.tag_token:
         raise SystemExit(f"环境变量 {a.tag_token_env} 为空：拒绝在不鉴权的情况下开代理")
     srv.inject_usage = a.inject_usage
-    srv.extra_headers = json.loads(a.headers_json) if a.headers_json else {}
-    print(f"usage proxy :{a.port} -> {a.upstream}, log {a.log}"); srv.serve_forever()
+    srv.extra_headers = headers
+    print(f"usage proxy :{a.port} -> {safe_upstream}, log {a.log}"); srv.serve_forever()

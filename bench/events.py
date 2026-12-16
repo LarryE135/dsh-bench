@@ -15,11 +15,12 @@
   - `llm_retries`: 模型重试/流超时重试次数
 """
 import datetime
-import glob
 import json
 import os
 import re
 import sys
+
+import leakcheck
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -252,40 +253,69 @@ def _flatten_text(val, limit=65536):
 
 
 def _read_zstd(path, limit):
-    """Read concatenated frames and bound the decompressed size."""
+    """Read concatenated frames and bound the decompressed size.
+
+    审计 S-F1：zstandard 的 stream_reader(read_across_frames=True) 遇到截断的尾帧会静默返回 EOF。
+    这里逐帧解压（decompressobj），只有 eof=True 的完整帧才提交输出；输入耗尽但尾帧未结束 →
+    返回 (已完整帧的输出, "truncated_zstd")；帧头/校验非法或完整帧后跟垃圾 → (已完整帧的输出, "invalid_zstd")。
+    """
     try:
         from compression import zstd
     except ImportError:
         import zstandard
         try:
             with open(path, "rb") as source:
-                with zstandard.ZstdDecompressor().stream_reader(source, read_across_frames=True) as reader:
-                    # RawIOBase may stop at a frame boundary before reaching EOF.
-                    chunks = bytearray()
-                    while len(chunks) < limit:
-                        chunk = reader.read(min(65536, limit - len(chunks)))
-                        if not chunk:
-                            if not chunks and os.path.getsize(path):
-                                raise ValueError("invalid_zstd")
-                            break
-                        chunks.extend(chunk)
-                    return chunks
-        except zstandard.ZstdError as exc:
-            raise ValueError("invalid_zstd") from exc
+                raw = source.read()
+        except OSError:
+            raise ValueError("read_failed")
+        if not raw:
+            return bytearray(), None
+        out = bytearray()
+        pos, n = 0, len(raw)
+        try:
+            while pos < n:
+                obj = zstandard.ZstdDecompressor().decompressobj()
+                frame = bytearray()
+                while True:
+                    chunk = raw[pos:pos + 65536]
+                    if not chunk:
+                        # 帧头之后输入耗尽但解压器还没到帧尾：尾帧被截断（不提交半帧输出）
+                        return out, "truncated_zstd"
+                    pos += len(chunk)
+                    piece = obj.decompress(chunk)
+                    if piece:
+                        frame.extend(piece)
+                        if len(out) + len(frame) > limit:
+                            out.extend(frame[: limit - len(out)])
+                            return out, None  # 超限：交给调用方报 size_limit
+                    if obj.eof:
+                        left = len(obj.unused_data)
+                        pos = max(0, pos - left)  # 回退本帧之后同块里的下一帧字节
+                        break
+                out.extend(frame)
+            return out, None
+        except zstandard.ZstdError:
+            return out, "invalid_zstd"
     try:
         with zstd.open(path, "rb") as reader:
-            return reader.read(limit)
-    except (zstd.ZstdError, EOFError) as exc:
+            return bytearray(reader.read(limit)), None
+    except EOFError:
+        # Python 3.14 compression.zstd 对不完整帧报 EOFError：按截断尾帧处理（已读部分不提交）
+        return bytearray(), "truncated_zstd"
+    except zstd.ZstdError as exc:
         raise ValueError("invalid_zstd") from exc
 
 
-def _json_rows(lines):
+def _json_rows(lines, bad=None):
+    """逐行解析 JSON；以 `{` 开头却解析失败的非空行（例如被截断的尾行）计入 bad[0]，不再完全静默。"""
     for line in lines:
         line = line.lstrip()
         if line.startswith("{"):
             try:
                 obj = json.loads(line)
             except ValueError:
+                if bad is not None:
+                    bad[0] += 1
                 continue
             if isinstance(obj, dict):
                 yield obj
@@ -295,26 +325,28 @@ def iter_jsonl(path, max_bytes=40_000_000, read_errors=None):
     """逐行产出 JSON 对象，支持 .jsonl 与 .jsonl.zstd。"""
     if not path:
         return
+    reason = None
     try:
         if os.path.getsize(path) > max_bytes:
             raise ValueError("size_limit")
+        bad = [0]
         if os.fspath(path).lower().endswith((".zstd", ".zst")):
-            data = _read_zstd(path, max_bytes + 1)
+            data, zerr = _read_zstd(path, max_bytes + 1)
             if len(data) > max_bytes:
                 raise ValueError("size_limit")
-            yield from _json_rows(data.decode("utf-8", "replace").splitlines())
-            return
-        with open(path, encoding="utf-8", errors="replace") as source:
-            yield from _json_rows(source)
+            yield from _json_rows(data.decode("utf-8", "replace").splitlines(), bad)
+            reason = zerr or ("bad_jsonl_line" if bad[0] else None)
+        else:
+            with open(path, encoding="utf-8", errors="replace") as source:
+                yield from _json_rows(source, bad)
+            reason = "bad_jsonl_line" if bad[0] else None
     except ImportError:
         reason = "missing_zstd_decoder"
     except ValueError as exc:
         reason = str(exc)
     except OSError:
         reason = "read_failed"
-    else:
-        return
-    if read_errors is not None:
+    if reason and read_errors is not None:
         read_errors[path] = reason
 
 
@@ -643,29 +675,80 @@ def analyze_events(events):
 
 
 def _session_files(session_dir):
+    return _session_scan(session_dir)[0]
+
+
+def _session_scan(session_dir, issues=None):
+    """审计 RT-02：用安全遍历器找 session 文件（不跟随符号链接/目录联接、realpath 校验、防自环、文件数/字节上限）。
+    发现链接/越界/自环/截断上限时记入 issues，绝不静默跟随。"""
+    if issues is None:
+        issues = []
     if not session_dir or not os.path.isdir(session_dir):
-        return []
+        return [], list(issues)
+    if leakcheck.is_link_like(session_dir):
+        if issues is not None:
+            issues.append(("link", ".", "session 目录本身是符号链接/目录联接：拒绝"))
+        return [], list(issues)
     found = []
-    for pat in ("**/*.jsonl", "**/*.jsonl.zstd", "**/*.jsonl.zst"):
-        found.extend(glob.glob(os.path.join(session_dir, pat), recursive=True))
-    return sorted({os.path.abspath(p) for p in found if os.path.isfile(p)})
+    root_real = os.path.realpath(session_dir)
+    def on_issue(kind, rel, detail):
+        if issues is not None:
+            issues.append((kind, rel, detail))
+    try:
+        for d, dirs, files in leakcheck.safe_walk(session_dir, on_issue=on_issue):
+            for f in files:
+                if not f.lower().endswith((".jsonl", ".jsonl.zstd", ".jsonl.zst")):
+                    continue
+                p = os.path.join(d, f)
+                try:
+                    if leakcheck.is_link_like(p):
+                        on_issue("link", os.path.relpath(p, session_dir), "链接文件：拒绝读取"); continue
+                    rp = os.path.realpath(p)
+                    if os.path.commonpath([os.path.normcase(rp), os.path.normcase(root_real)]) != os.path.normcase(root_real):
+                        on_issue("escape", os.path.relpath(p, session_dir), "realpath 越出 session 根目录：拒绝读取"); continue
+                    if os.path.isfile(p):
+                        found.append(os.path.abspath(p))
+                except (OSError, ValueError):
+                    on_issue("unreadable", os.path.relpath(p, session_dir), "无法校验：跳过")
+    except Exception as ex:  # 遍历器自身异常也必须显式上报，不能当成空会话
+        on_issue("unreadable", ".", repr(ex)[:120])
+    return sorted(set(found)), list(issues)
 
 
 def summarize_run(ev_path, session_dir=None):
     """汇总单次运行的 events.jsonl 与 session/ 目录。
 
     - `final` / `status_events` / `ev_*` 优先取 `events.jsonl`（保持 v1.1/v1.2 口径一致）；
-    - 工具调用耗时、裁切返工与真实压缩事件优先取 `session/`（更完整），若 session 里没有工具/压缩事件则回退 `events.jsonl`。
+    - 审计 RT-01：events.jsonl 由宿主进程直接捕获，是可信来源；session/ 位于 agent 可写目录，只作不可信诊断数据。
+      任何字段组只要宿主 events.jsonl 有该类事件，就保留 events.jsonl 的值，绝不被 session 覆盖；
+      session 仅在 events 缺失/无该组事件时补齐，并把被采用的输出键列入 untrusted_fields。
+    - 审计 S-F1：session 读取错误（truncated_zstd/invalid_zstd/bad_jsonl_line/unsafe_link/...）记入
+      event_read_errors；session_partial=True 表示 session 统计不完整；部分 session 统计不会静默覆盖完整 events.jsonl。
     """
     has_ev = bool(ev_path and os.path.isfile(ev_path))
     ev_errors = {}
     ev_s = analyze_events(iter_jsonl(ev_path, read_errors=ev_errors)) if has_ev else analyze_events(())
-    has_ev = has_ev and not ev_errors
-    ev_s["source"] = "events" if has_ev else "none"
+    ev_fatal = any(v in FATAL_EVENT_ERRORS for v in ev_errors.values())
+    ev_trusted = has_ev and not ev_fatal
+    ev_s["source"] = "events" if ev_trusted else "none"
     ev_s["event_read_errors"] = {os.path.basename(p): reason for p, reason in ev_errors.items()}
-    sfiles = _session_files(session_dir)
+    ev_s["untrusted_fields"] = []
+    ev_s["session_partial"] = False
+    session_issues = []
+    sfiles = _session_scan(session_dir, session_issues)[0] if session_dir else []
+    sess_dir_errors = {}
+    for kind, rel, _detail in session_issues:
+        key = "session/" + str(rel or ".").replace(os.sep, "/")
+        sess_dir_errors[key] = {"link": "unsafe_link", "cycle": "unsafe_link", "escape": "unsafe_link"}.get(
+            kind, "scan_limit" if kind.startswith("limit_") else "read_failed")
+
+    def finish(out):
+        if sess_dir_errors:
+            out["event_read_errors"].update(sess_dir_errors)
+            out["session_partial"] = True
+        return out
     if not sfiles:
-        return ev_s
+        return finish(ev_s)
 
     session_errors = {}
     # 审计 S-13：逐个会话文件单独解析再相加。拼成一条流时，主会话与子 agent 会话的 seq 会互相冲突，
@@ -677,30 +760,45 @@ def summarize_run(ev_path, session_dir=None):
         for p, reason in session_errors.items()
     })
     if len(session_errors) == len(sfiles):
-        return ev_s
+        ev_s["session_partial"] = True
+        return finish(ev_s)
     out = dict(ev_s)
-    out["source"] = "session+events" if has_ev else "session"
-    if not has_ev:
+    out["source"] = "session+events" if ev_trusted else "session"
+    out["session_partial"] = bool(session_errors) or bool(sess_dir_errors)
+    untrusted = []
+    if not ev_trusted:
         out["status_events"] = sess_s["status_events"]
         out["final"] = sess_s["final"]
-    if not has_ev or out["ev_total"] == 0:
+        untrusted += ["status_events", "final"]
+    # events 可用且自报用量为 0 时，只有 session 真有非零用量才补（否则补一堆 0 也被标不可信，噪声太大）
+    if not ev_trusted or (out["ev_total"] == 0 and sess_s.get("ev_total", 0) > 0):
         for k in ("ev_input", "ev_cache_read", "ev_output", "ev_total"):
             out[k] = sess_s[k]
+            untrusted.append(k)
 
-    # 按字段组分别决定口径：session 里有哪一组事件，就只用 session 的那一组覆盖，避免两边重复相加；
-    # session 只有 prune 时，events.jsonl 里的工具统计照常保留（审计 S-13）。
-    for present, keys in ((sess_s["tool_calls_ev"] > 0, TOOL_KEYS), (sess_s["pruned_count"] > 0, PRUNE_KEYS),
-                          (sess_s["compaction_events"] > 0, COMPACTION_KEYS), (sess_s["llm_retries"] > 0, RETRY_KEYS)):
-        if present:
-            for k in keys:
-                out[k] = sess_s[k]
-    return out
+    # 审计 RT-01：events.jsonl 有该组证据时以它为权威，session 一律不覆盖（即使 events 有坏尾行）；
+    # 只有 events 完全缺失/不可用或没有该组事件时，才用 session 补齐并标为不可信诊断值。
+    for keys, has_group in ((TOOL_KEYS, lambda t: t.get("tool_calls_ev", 0) > 0),
+                            (PRUNE_KEYS, lambda t: t.get("pruned_count", 0) > 0 or t.get("pruned_chars", 0) > 0 or t.get("pruned_tokens", 0) > 0),
+                            (COMPACTION_KEYS, lambda t: t.get("compaction_events", 0) > 0 or t.get("compaction_dur_s", 0) > 0),
+                            (RETRY_KEYS, lambda t: t.get("llm_retries", 0) > 0)):
+        if not has_group(sess_s):
+            continue
+        if ev_trusted and has_group(ev_s):
+            continue  # 宿主捕获的 events.jsonl 已覆盖该组，不用 agent 可写 session 覆盖
+        for k in keys:
+            out[k] = sess_s[k]
+            untrusted.append(k)
+    out["untrusted_fields"] = sorted(set(untrusted))
+    return finish(out)
 
 
 TOOL_KEYS = ("tool_stats", "tool_calls_ev", "tool_dur_ms_total", "tool_errors")
 PRUNE_KEYS = ("pruned_count", "pruned_chars", "pruned_tokens", "reread_after_prune")
 COMPACTION_KEYS = ("compaction_events", "compaction_dur_s")
 RETRY_KEYS = ("llm_retries",)
+# 致命读取错误：文件不可用或数据不完整，不能当作可信 events；bad_jsonl_line 只降级标记、不丢弃已解析行。
+FATAL_EVENT_ERRORS = {"size_limit", "missing_zstd_decoder", "read_failed", "invalid_zstd", "truncated_zstd"}
 
 
 def merge_summaries(parts):

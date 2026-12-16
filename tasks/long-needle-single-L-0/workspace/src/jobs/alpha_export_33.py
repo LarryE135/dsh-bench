@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_OLD = 3091
 
 def ingest_delta(billing, parse=None):
     """render limit account metric cache worker window delta render token billing account."""

@@ -4,7 +4,10 @@
 # 换 DSH 版本就得改代码。现在 setup 把实际 `dsh --version` 传进来，按 versions 里的通配模式选一节；
 # 一节都对不上就 fail-closed（保真检查返回 2，setup 不发通行证）——新版本必须有人看过差异、写好理由再放行。
 #
-# 每条放行都必须写 reason（为什么这个差异不影响“这一臂就是它声称的预设”）和 until（预计在哪个版本前复核/到期）。
+# 每条放行都必须写 reason（为什么这个差异不影响“这一臂就是它声称的预设”）和 until（复核版本上限，DSH 版本命名空间，
+# 格式 X.Y.Z[-pre]，按 semver 比较：0.2.2-rc.5 < 0.2.2 < 0.2.3 < 0.3.0）。当前 DSH 版本 < until 时条目有效；
+# 当前版本 >= until 即视为到期，preset_fidelity.load_policy 抛 PolicyError（保真检查 rc=2 fail-closed，setup 不发通行证），
+# 必须复核后更新 until 或删除该条。缺 reason 或缺/非法 until 同样直接拒绝（审计 RT-06/MT-F4）。
 #
 #   allow          —— 行存在但取值不同时放行。写了 keys 就只放行这些 config 键上的差异（逐键放行），
 #                     别的键再有差异照样判 mismatch；不写 keys = 整行放行（只用于与任务无关的整行差异）。

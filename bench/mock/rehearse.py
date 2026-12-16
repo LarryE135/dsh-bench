@@ -6,7 +6,9 @@
 为什么要有它：真跑一次要几十小时和真金白银，而绝大多数“流程坏掉”都是接线问题（覆盖层没生效、
 代理没记到、判分崩了、选题把题全剔光、报告里区间是 NaN）。这些问题在一分钟内就能演练出来。
 
-用法：python bench/mock/rehearse.py [--keep] [--tasks 14] [--three-arm]
+用法：python bench/mock/rehearse.py [--keep] [--tasks 44] [--three-arm]
+  --tasks 44（默认）用大样本配额，校准后应跨过正式 30 题/10 簇门槛，断言同解臂「是」、空答卷臂「未能证明」；
+  --tasks 10/14 保留为低于门槛的小样本场景，断言候选臂必须是「样本不足，不下结论」而不是「是」。
 """
 import argparse, glob, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from contextlib import ExitStack, contextmanager
@@ -33,6 +35,15 @@ WANT = [
     ("ssb_cells", 1),   # 故意留着：本机缺 openpyxl 时它必然报错，用来验证“坏题剔除”
 ]
 
+# --tasks <= 14 保留旧配额：校准后只有 7~9 题、5~10 簇，故意低于正式门槛，用来验证小样本不给「是」。
+# --tasks >= 30 用大样本配额（按判分器类别分配、优先 main），让演练真正跨过 30 题/10 簇门槛。
+SMALL_TASKS = 14
+DEFAULT_TASKS = 44
+
+
+def _grader_kind(grader):
+    return "self_o" if str(grader).startswith("self_o_") else str(grader)
+
 
 def pick_tasks(pkg, limit):
     rows = []
@@ -41,19 +52,34 @@ def pick_tasks(pkg, limit):
         if os.path.isfile(p):
             rows.append((tid, json.load(open(p, encoding="utf-8"))))
     out, used = [], set()
-    for kind, n in WANT:
-        got = 0
+    if limit <= SMALL_TASKS:
+        for kind, n in WANT:
+            got = 0
+            for tid, t in rows:
+                if got >= n or tid in used:
+                    continue
+                if _grader_kind(t["grader"]) == kind:
+                    out.append(tid); used.add(tid); got += 1
+        # 补两个同组候补，让 calibrate 有东西可以补位
         for tid, t in rows:
-            if got >= n or tid in used:
-                continue
-            g = t["grader"]
-            if (kind == "self_o" and g.startswith("self_o_")) or g == kind:
-                out.append(tid); used.add(tid); got += 1
-    # 补两个同组候补，让 calibrate 有东西可以补位
-    for tid, t in rows:
+            if len(out) >= limit:
+                break
+            if tid not in used and t.get("role") == "reserve":
+                out.append(tid); used.add(tid)
+        return out[:limit]
+    quotas = {"mcq": round(limit * 0.40), "exact_int": round(limit * 0.15),
+              "self_chain": round(limit * 0.10), "self_o": round(limit * 0.25)}
+    quotas["ssb_cells"] = max(0, limit - sum(quotas.values()))
+    for kind in ("mcq", "exact_int", "self_chain", "self_o", "ssb_cells"):
+        cand = [(tid, t) for tid, t in rows if _grader_kind(t["grader"]) == kind]
+        cand.sort(key=lambda x: (x[1].get("role") != "main", x[0]))
+        for tid, _ in cand[:quotas.get(kind, 0)]:
+            if tid not in used:
+                out.append(tid); used.add(tid)
+    for tid, t in sorted(rows, key=lambda x: (x[1].get("role") != "main", x[0])):
         if len(out) >= limit:
             break
-        if tid not in used and t.get("role") == "reserve":
+        if tid not in used:
             out.append(tid); used.add(tid)
     return out[:limit]
 
@@ -181,6 +207,62 @@ def jl(path):
     return out
 
 
+def gate_verdict_errors(data):
+    """核对非劣效判定是否守住最小样本门槛（审计 S-F3；演练与回归测试共用，返回问题列表）。
+
+    低于门槛（配对题 < min_items 或独立簇 < min_clusters）的候选臂不得判「是」；
+    未放宽门槛、非期中且设计一致的报告里，低于门槛必须明确标成「样本不足」。"""
+    meta = data.get("meta") or {}
+    try:
+        min_items, min_clusters = int(meta.get("min_items") or 0), int(meta.get("min_clusters") or 0)
+    except (TypeError, ValueError):
+        return [f"meta 里的样本门槛无效：{meta.get('min_items')!r}/{meta.get('min_clusters')!r}"]
+    rows = data.get("paired")
+    if not isinstance(rows, list) or not rows:
+        return ["报告没有 paired 配对行，无法核对非劣效判定"]
+    problems = []
+    for row in rows:
+        arm, ni = row.get("arm"), row.get("non_inferior")
+        n_items, n_clusters = int(row.get("n_items") or 0), int(row.get("n_clusters") or 0)
+        below = n_items < min_items or n_clusters < min_clusters
+        if below and ni == "是":
+            problems.append(f"{arm} 仅 {n_items} 题/{n_clusters} 簇（门槛 {min_items}/{min_clusters}）却被判「是」")
+        elif below and "样本不足" not in str(ni) and not row.get("design_issues") and not meta.get("interim"):
+            problems.append(f"{arm} 低于门槛却未标「样本不足」：{ni!r}")
+    return problems
+
+
+def _close(a, b, tol=1e-9):
+    """递归比较快照重算与 live 结果里的数值（浮点给相对/绝对容差）。"""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a) == set(b) and all(_close(a[k], b[k], tol) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_close(x, y, tol) for x, y in zip(a, b))
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(a - b) <= tol * max(1.0, abs(a), abs(b))
+    return a == b
+
+
+def verdict_mismatches(data):
+    """按样本门槛推导每个候选臂应有的 non_inferior 实际值，返回 (是否跨过门槛, 不一致列表)。
+
+    低于门槛 → 「样本不足，不下结论」；跨过门槛 → 同解臂（非 empty）「是」、空答卷负对照「未能证明」。"""
+    meta = data.get("meta") or {}
+    rows = data.get("paired") or []
+    min_items, min_clusters = int(meta.get("min_items") or 0), int(meta.get("min_clusters") or 0)
+    gate_met = bool(rows) and all((r.get("n_items") or 0) >= min_items and (r.get("n_clusters") or 0) >= min_clusters
+                                  for r in rows)
+    bad = []
+    for row in rows:
+        arm = row.get("arm")
+        want = ("未能证明" if arm == "empty" else "是") if gate_met else "样本不足，不下结论"
+        if row.get("non_inferior") != want:
+            bad.append(f"{arm}: {row.get('non_inferior')!r} != {want!r}")
+    return gate_met, bad
+
+
 def prepare_root(arg_root):
     """准备演练根目录：绝不递归删除已有目录或已有文件。
 
@@ -239,7 +321,7 @@ def exact_grid(rows, arms, tids, repeats):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--keep", action="store_true")
-    ap.add_argument("--tasks", type=int, default=14); ap.add_argument("--root", default=None)
+    ap.add_argument("--tasks", type=int, default=DEFAULT_TASKS); ap.add_argument("--root", default=None)
     ap.add_argument("--three-arm", action="store_true", help="增加等费用、空答卷的负对照臂")
     a = ap.parse_args()
     if a.tasks < 1:
@@ -431,6 +513,22 @@ def main():
             data = json.load(f)
         paired = {r["arm"]: r for r in data["paired"]}
         candidates = set(arm_names) - {cfg["base_arm"]}
+        min_items, min_clusters = data["meta"].get("min_items", 30), data["meta"].get("min_clusters", 10)
+        gate_problems = gate_verdict_errors(data)
+        results.append(check(f"report: 低于样本门槛（{min_items} 题/{min_clusters} 簇）的候选臂不会被判「是」",
+                             not gate_problems, "；".join(gate_problems) or "全部守门"))
+        gate_met, ni_bad = verdict_mismatches(data)
+        _gate_desc = "；".join(f"{arm}: {r.get('n_items')} 题/{r.get('n_clusters')} 簇" for arm, r in paired.items())
+        if a.tasks >= min_items:
+            # 大样本演练：必须真正跨过门槛，才能验证正式「是」这条路径
+            results.append(check(f"report: 演练题量达到正式门槛（≥{min_items} 题、≥{min_clusters} 簇）", gate_met,
+                                 _gate_desc + f"（--tasks {a.tasks}；不足请加大 --tasks）"))
+        else:
+            results.append(check("report: 小样本演练确实低于正式门槛（用于验证不给「是」）", not gate_met, _gate_desc))
+        results.append(check("report: non_inferior 实际判定值与门槛/负对照一致（"
+                             + ("达到门槛：同解臂「是」、空答卷臂「未能证明」" if gate_met else "低于门槛：样本不足，不下结论") + "）",
+                             not ni_bad and set(paired) == candidates,
+                             "；".join(ni_bad) or ",".join(f"{arm}={paired[arm].get('non_inferior')}" for arm in sorted(paired))))
         results.append(check("report: 核对正式题单、运行条件与服务端模型",
                              data["meta"]["planned_n_items"] == data["meta"]["scorecard_n_items"] == n_keep
                              and data["meta"]["same_runs"] and all(not r["design_issues"] for r in paired.values())
@@ -444,6 +542,76 @@ def main():
                                  paired.get("empty", {}).get("delta_pp") == -100 and
                                  paired.get("ptc", {}).get("delta_pp") == 0 and
                                  data["meta"]["decision_conf"] == .975))
+
+        # 快照 / --baseline 与评分卡 --adjust 的关键分支（审计 S-F3 覆盖缺口）
+        snap_path = os.path.join(side, "baseline_std.json")
+        p_snap = run(root, "snapshot", ["--arm", cfg["base_arm"], "--out", snap_path])
+        snap = json.load(open(snap_path, encoding="utf-8")) if os.path.exists(snap_path) else {}
+        snap_records = snap.get("records") or []
+        results.append(check("snapshot: 冻结基准臂并保留事件级诊断",
+                             p_snap.returncode == 0 and snap.get("arm") == cfg["base_arm"]
+                             and snap.get("events_saved") is True and snap.get("n_tasks") == n_keep
+                             and len(snap_records) == n_keep * 4
+                             and all(isinstance(r.get("events"), dict) for r in snap_records),
+                             f"rc={p_snap.returncode} {snap.get('n_tasks')} 题 / {len(snap_records)} 条"))
+        base_json = os.path.join(side, "_baseline_report.json")
+        p_base = subprocess.run([PY, os.path.join(root, "bench", "analyze.py"), "--runs", os.path.join(root, "runs"),
+                                 "--base", cfg["base_arm"], "--baseline", snap_path, "--json-out", base_json,
+                                 "--out", os.path.join(side, "_baseline_report.md")],
+                                cwd=root, capture_output=True, encoding="utf-8", errors="replace", env=child_env)
+        bdata = json.load(open(base_json, encoding="utf-8")) if os.path.exists(base_json) else {}
+        bpaired = {r["arm"]: r for r in bdata.get("paired", [])}
+        _cmp_keys = ("n_items", "n_clusters", "delta_pp", "item_ci", "cluster_ci", "non_inferior",
+                     "tok_ratio", "cost_ratio", "cost_n_items", "wall_n_items")
+        _pdiff = [f"{arm}.{k}: {paired[arm].get(k)!r} != {bpaired.get(arm, {}).get(k)!r}"
+                  for arm in paired for k in _cmp_keys if paired[arm].get(k) != bpaired.get(arm, {}).get(k)]
+        results.append(check("baseline: 冻结快照与直接报告逐臂关键字段一致",
+                             p_base.returncode == 0 and not _pdiff and set(bpaired) == set(paired),
+                             "；".join(_pdiff[:4]) or f"{len(bpaired)} 个候选臂 × {len(_cmp_keys)} 字段"))
+        _ev_keys = ("ev_tool_calls", "ev_tool_dur_s", "ev_tool_errors", "pruned_count", "reread_after_prune",
+                    "real_comp_events", "llm_retries", "event_read_errors")
+        _base_arm = cfg["base_arm"]
+        _dd, _bd = data["diagnostics"].get(_base_arm, {}), bdata.get("diagnostics", {}).get(_base_arm, {})
+        _ediff = [k for k in _ev_keys if _dd.get(k) != _bd.get(k)]
+        results.append(check("baseline: 冻结快照保留基准臂的事件级工具/裁切/压缩诊断，且与直接报告一致",
+                             p_base.returncode == 0 and not _ediff and (_bd.get("ev_tool_calls") or 0) > 0
+                             and bdata.get("meta", {}).get("baseline_notes")
+                             and any("使用冻结基线快照" in n for n in bdata["meta"]["baseline_notes"]),
+                             ("诊断字段不一致：" + "、".join(_ediff)) if _ediff else
+                             f"ev_tool_calls={_bd.get('ev_tool_calls')} pruned={_bd.get('pruned_count')}"))
+        sc_holm = os.path.join(side, "scorecard_holm")
+        p_h = subprocess.run([PY, os.path.join(root, "bench", "scorecard.py"), "--runs", os.path.join(root, "runs"),
+                              "--base", cfg["base_arm"], "--out", sc_holm, "--adjust", "holm"],
+                             cwd=root, capture_output=True, encoding="utf-8", errors="replace", env=child_env)
+        sh = json.load(open(sc_holm + ".json", encoding="utf-8")) if os.path.exists(sc_holm + ".json") else {}
+        shr = sh.get("result") or {}
+        sadj = shr.get("adjust") or {}
+        snt = sadj.get("n_tests", 0)
+        _h_md = open(sc_holm + ".md", encoding="utf-8").read() if os.path.exists(sc_holm + ".md") else ""
+        _holm_infos = [it for info in (shr.get("delta_info") or {}).values() for it in info.values()]
+        _holm_ok = (p_h.returncode == 0 and sh.get("adjust") == "holm" and snt > 0
+                    and abs(sadj.get("delta_conf", 0) - (1 - 0.05 / snt)) < 1e-9
+                    and "Holm" in _h_md and bool(_holm_infos)
+                    and all(it.get("p_adj", -1) >= it.get("p", 1) - 1e-12 for it in _holm_infos))
+        results.append(check("scorecard: --adjust holm 校正 p 值并按 Bonferroni 水平放宽 Δ 区间",
+                             _holm_ok, f"rc={p_h.returncode} n_tests={snt} delta_conf={sadj.get('delta_conf')}"))
+        sc_base = os.path.join(side, "scorecard_base")
+        p_b = subprocess.run([PY, os.path.join(root, "bench", "scorecard.py"), "--runs", os.path.join(root, "runs"),
+                              "--base", cfg["base_arm"], "--out", sc_base, "--baseline", snap_path,
+                              "--adjust", "bonferroni"],
+                             cwd=root, capture_output=True, encoding="utf-8", errors="replace", env=child_env)
+        sb = json.load(open(sc_base + ".json", encoding="utf-8")) if os.path.exists(sc_base + ".json") else {}
+        sbr = sb.get("result") or {}
+        _b_md = open(sc_base + ".md", encoding="utf-8").read() if os.path.exists(sc_base + ".md") else ""
+        _b_infos = [it for info in (sbr.get("delta_info") or {}).values() for it in info.values()]
+        _axes_same = _close(shr.get("axes"), sbr.get("axes"))
+        _b_ok = (p_b.returncode == 0 and sb.get("adjust") == "bonferroni" and "Bonferroni" in _b_md
+                 and bool(_b_infos) and all(abs(it.get("p_adj", -1) - min(1.0, it.get("p", 0) * snt)) < 1e-9
+                                             for it in _b_infos)
+                 and _axes_same and _close(shr.get("overall"), sbr.get("overall"))
+                 and _close(shr.get("dims"), sbr.get("dims")))
+        results.append(check("scorecard: --baseline 冻结快照重算与 live 结果一致，--adjust bonferroni 给出校正 p 值",
+                             _b_ok, f"rc={p_b.returncode} axes={'一致' if _axes_same else '不一致'} n_tests={snt}"))
 
         # 重评不能只比总分或把重复 rid 折叠掉；同时核对格子、成绩、判分标准和请求数。
         def grade_signatures(rows):

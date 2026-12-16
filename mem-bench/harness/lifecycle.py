@@ -20,7 +20,9 @@ def run_lifecycle_audit(adapter, *, seed=20261206, cases=8, budget=128, capture_
     pid = adapter.metadata().plugin_id
     try:
         return _execute(adapter, pid, seed, cases, budget, rows, position)
-    except (Exception, KeyboardInterrupt) as exc:
+    # Capture SystemExit as an execution error as well: an in-process adapter
+    # that calls sys.exit(0) must not turn --strict into a silent success.
+    except BaseException as exc:
         if not capture_errors:
             raise
         # A provisional pass may still await its companion. Preserve direct failures only.

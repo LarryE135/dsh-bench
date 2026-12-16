@@ -29,22 +29,101 @@ SYSTEMS = (
     'hippo-eval-tuned', 'meow-eval-tuned',
 )
 PUBLIC_FIELDS = ('question_type', 'question', 'required_facts', 'forbidden_terms')
-FINGERPRINT = re.compile(
-    r'(?i)(?:pilot-|[a-z]:[\\/]|<\!--|session[:.]|\.jsonl|bridge-sessions|mb-[0-9a-f]{5}|'
-    r'memos_|episodeId|mem-[a-z0-9]+-|libraryId|lib_[a-f0-9]+|view=snippet|source_kind|'
+# Hard source/infrastructure markers only. These are never ordinary answer text.
+HARD_FINGERPRINT = re.compile(
+    r'(?i)(?:bridge-sessions|<\!--|\.jsonl(?![a-z0-9])|mb-[0-9a-f]{5,}|memos_|episodeId|'
+    r'mem-[a-z0-9]+-[a-z0-9]+|libraryId|lib_[a-f0-9]{6,}|view=snippet|source_kind|'
     r'想起来了|有点像是这一段|最近这一段还有这些事|出处：会话|你记得的事|〔事实:|'
-    r'source_system|source_qid|FUTURE_CANARY|q_core_fg_|q_audit_cross|deepseek|opencode-go|'
-    + '|'.join(r'\b' + name.split('-')[0] + r'\b' for name in SYSTEMS) + ')'
+    r'source_system|source_qid|FUTURE_CANARY|q_core_fg_|q_audit_cross|opencode-go|'
+    r'pilot-(?:memsearch|memos|fish|rofm|memu|keeper|dream|hippo|meow|lingshu|neo4j|mnemon|reme|suzu|pmem|openai-proxy)(?![a-z0-9])'
+    r')'
 )
+# Ambiguous tokens that are legitimate in free text (URLs, 'DeepSeek', the
+# English word 'dream', plugin names used as ordinary words). They never abort
+# an export; hits are recorded in the private review queue for a human to
+# inspect. URLs and Windows drive paths are deliberately not patterns at all.
+SOFT_FINGERPRINT = re.compile(
+    r'(?i)(?:\bdeepseek\b|\bpilot-[a-z0-9-]+|'
+    + '|'.join(r'\b' + re.escape(name.split('-')[0]) + r'\b' for name in SYSTEMS) + r')'
+)
+# Backward-compatible name: only hard markers are enforced by check_blind.
+FINGERPRINT = HARD_FINGERPRINT
+BLIND_FIELDS = ('question', 'retrieved_context', 'model_answer', 'required_facts', 'forbidden_terms')
 
 
 def digest(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
+def _iter_text_fields(data):
+    """Yield (field, text) only for the item fields that can reach reviewers."""
+    if isinstance(data, str):
+        yield 'text', data
+        return
+    if isinstance(data, dict):
+        rows = data.get('items') if isinstance(data.get('items'), list) else None
+        if rows is not None:
+            for i, row in enumerate(rows):
+                if not isinstance(row, dict):
+                    continue
+                for field in BLIND_FIELDS:
+                    value = row.get(field)
+                    if isinstance(value, str):
+                        yield f'items[{i}].{field}', value
+                    elif isinstance(value, list):
+                        for j, v in enumerate(value):
+                            if isinstance(v, str):
+                                yield f'items[{i}].{field}[{j}]', v
+            return
+        for field in BLIND_FIELDS:
+            value = data.get(field)
+            if isinstance(value, str):
+                yield field, value
+            elif isinstance(value, list):
+                for j, v in enumerate(value):
+                    if isinstance(v, str):
+                        yield f'{field}[{j}]', v
+
+
+def scan_blind(data):
+    """Return {'hard': [...], 'soft': [...]} hits for the scannable fields only."""
+    hard, soft = [], []
+    for field, text in _iter_text_fields(data):
+        for m in HARD_FINGERPRINT.finditer(text):
+            hard.append({'field': field, 'marker': m.group(0)[:80]})
+        for m in SOFT_FINGERPRINT.finditer(text):
+            soft.append({'field': field, 'marker': m.group(0)[:80]})
+    return {'hard': hard, 'soft': soft}
+
+
 def check_blind(data):
-    if FINGERPRINT.search(json.dumps(data, ensure_ascii=False)):
-        raise ValueError('Source or infrastructure marker in blind data. Review before export.')
+    """Reject hard source markers. Soft/ambiguous hits are returned for review."""
+    hits = scan_blind(data)
+    if hits['hard']:
+        markers = sorted({h['marker'] for h in hits['hard']})[:8]
+        raise ValueError('Source or infrastructure marker in blind data: ' + ', '.join(markers) + '. Review before export.')
+    return hits['soft']
+
+
+def _request_texts(payload):
+    out = []
+    for message in payload.get('messages', []) if isinstance(payload, dict) else []:
+        if isinstance(message, dict) and isinstance(message.get('content'), str):
+            out.append(message['content'])
+    return out
+
+
+def check_blind_request(payload):
+    """Validate the prompt BEFORE any paid model call; hard markers abort with no receipt written."""
+    hard, soft = [], []
+    for text in _request_texts(payload):
+        for m in HARD_FINGERPRINT.finditer(text):
+            hard.append(m.group(0)[:80])
+        for m in SOFT_FINGERPRINT.finditer(text):
+            soft.append(m.group(0)[:80])
+    if hard:
+        raise ValueError('Source or infrastructure marker in blind request; no model call made: ' + ', '.join(sorted(set(hard))[:8]))
+    return soft
 
 
 def run_rows(name, suites):
@@ -126,10 +205,39 @@ def valid_usage(usage):
                                            for k in ('prompt_tokens', 'completion_tokens'))
 
 
-def fetch_answer(url, payload):
+def resolve_proxy_token(token=None, token_file=None, url=None):
+    """Resolve the local proxy bearer token: explicit arg, env, token file, or default file."""
+    if token:
+        return str(token).strip()
+    env = os.environ.get('MEM_LAB_PROXY_TOKEN')
+    if env and env.strip():
+        return env.strip()
+    candidates = []
+    if token_file:
+        candidates.append(str(token_file))
+    if os.environ.get('MEM_LAB_PROXY_TOKEN_FILE'):
+        candidates.append(os.environ['MEM_LAB_PROXY_TOKEN_FILE'])
+    if url:
+        m = re.fullmatch(r'http://127\.0\.0\.1:(\d+)', str(url).rstrip('/'))
+        if m:
+            candidates.append(str(RUNS / f'openai-proxy-{m.group(1)}.token'))
+    candidates.append(str(RUNS / 'openai-proxy-18900.token'))
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_file():
+            value = path.read_text(encoding='utf-8').strip()
+            if value:
+                return value
+    raise ValueError('Proxy bearer token not found: pass --token-file, set MEM_LAB_PROXY_TOKEN, or use the token file written by local_openai_proxy.mjs')
+
+
+def fetch_answer(url, payload, token=None, token_file=None):
+    headers = {'Content-Type': 'application/json', 'X-Bench-Stage': 'answer'}
+    bearer = resolve_proxy_token(token=token, token_file=token_file, url=url)
+    headers['Authorization'] = 'Bearer ' + bearer
     req = urllib.request.Request(url + '/v1/chat/completions', method='POST',
                                  data=json.dumps(payload).encode(),
-                                 headers={'Content-Type': 'application/json', 'X-Bench-Stage': 'answer'})
+                                 headers=headers)
     with net.urlopen(req, timeout=130) as response:
         body = json.load(response)
     choice = body['choices'][0]
@@ -139,20 +247,41 @@ def fetch_answer(url, payload):
             or choice.get('finish_reason') != 'stop' or not isinstance(answer, str) or not answer.strip()
             or not valid_usage(usage)):
         raise ValueError('Incomplete, simulated, unmetered or wrong-model completion')
-    check_blind(answer)
+    # Ambiguous hits are queued for human review; only hard markers quarantine
+    # the already-paid receipt. The caller persists the receipt before aborting.
+    hits = scan_blind(answer)
     return {'model_answer': answer, 'model': body['model'], 'request_id': body.get('id'),
             'reported_revision': body.get('model_version'), 'usage': usage,
-            'answer_sha256': digest(answer), 'received_at': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+            'answer_sha256': digest(answer), 'received_at': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+            'blind_hard_hits': hits['hard'], 'blind_soft_hits': hits['soft']}
 
 
-def complete(url, payload):
+def complete(url, payload, token=None, token_file=None):
     for attempt in range(3):
         try:
-            return fetch_answer(url, payload)
+            return fetch_answer(url, payload, token=token, token_file=token_file)
         except OSError:
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
+
+
+def _queue_soft(manifest, qid, field, hits):
+    queue = manifest.setdefault('review_queue', [])
+    for hit in hits or []:
+        entry = {'qid': qid, 'field': field, 'marker': hit.get('marker', ''), 'status': 'pending',
+                 'reviewer': '', 'conclusion': ''}
+        if not any(e.get('qid') == qid and e.get('field') == field and e.get('marker') == entry['marker'] for e in queue):
+            queue.append(entry)
+
+
+def _quarantine_pending(rec):
+    # A hard-marker answer is never auto-released: the paid receipt stays in the
+    # private manifest (so no repeat model call) and the batch is blocked until
+    # a reviewer records a conclusion and starts a fresh batch. Soft hits never
+    # block; they are listed in manifest['review_queue'] with reviewer/conclusion
+    # fields for the human review record.
+    return bool(rec.get('quarantine'))
 
 
 def export_blind(args, build):
@@ -167,6 +296,7 @@ def export_blind(args, build):
     url = args.answer_url.rstrip('/')
     if not re.fullmatch(r'http://127\.0\.0\.1:\d+', url):
         raise ValueError('Use the local lab proxy URL')
+    token_file = getattr(args, 'token_file', None)
     if record.exists():
         manifest = read_json(record)
         if (manifest['answer_model'] != args.answer_model or manifest['url'] != url
@@ -174,24 +304,58 @@ def export_blind(args, build):
             raise ValueError('Cannot change settings during a resumed export')
     else:
         manifest = {'seed': args.seed if args.seed is not None else secrets.randbits(128),
-                    'answer_model': args.answer_model, 'url': url, 'items': []}
+                    'answer_model': args.answer_model, 'url': url, 'items': [], 'review_queue': []}
     specs = list(samples(manifest['seed']))
-    completed = manifest['items']
-    result = []
-    for i, (item, source) in enumerate(specs):
+    # Build and validate every prompt BEFORE the first paid call. A hard marker
+    # in any item aborts here with no model call and no receipt written.
+    prepared = []
+    for item, source in specs:
         payload = request_payload(item['question'], source['reader_context'], args.answer_model)
         source['request_sha256'] = digest(json.dumps(payload, sort_keys=True))
+        soft_req = check_blind_request(payload)
+        prepared.append((item, source, payload, soft_req))
+    completed = manifest['items']
+    result = []
+    for i, (item, source, payload, soft_req) in enumerate(prepared):
         if i < len(completed):
             rec = completed[i]
-            if (any(rec.get(k) != v for k, v in source.items()) or rec['answer_sha256'] != digest(rec['model_answer'])
+            if (any(rec.get(k) != v for k, v in source.items()) or rec.get('answer_sha256') != digest(rec.get('model_answer', ''))
                     or rec['model'] != args.answer_model or not valid_usage(rec.get('usage'))):
                 raise ValueError('Changed input or completion in the private resume file')
+            if 'blind_hard_hits' not in rec or 'blind_soft_hits' not in rec:
+                # Receipts written by an older exporter (or a test double) are
+                # scanned here so a hard marker can never slip into the pack.
+                rescanned = scan_blind(str(rec.get('model_answer', '')))
+                rec['blind_hard_hits'] = rescanned['hard']
+                rec['blind_soft_hits'] = rescanned['soft']
+                if rescanned['hard'] and not isinstance(rec.get('quarantine'), dict):
+                    rec['quarantine'] = {'hard_hits': rescanned['hard'], 'review_status': 'pending', 'reviewer': '', 'conclusion': ''}
+                    atomic_write_json(record, manifest)
+            if _quarantine_pending(rec):
+                raise ValueError(f'{item["qid"]}: paid answer is quarantined for hard marker review; receipt preserved, no new model call')
         else:
-            answer = complete(url, payload)
+            # fetch_answer resolves the proxy token before opening the connection;
+            # a missing token therefore fails before any paid call and writes no receipt.
+            answer = complete(url, payload, token_file=token_file)
             rec = {**source, **answer}
+            if 'blind_hard_hits' not in rec or 'blind_soft_hits' not in rec:
+                rescanned = scan_blind(str(rec.get('model_answer', '')))
+                rec['blind_hard_hits'] = rescanned['hard']
+                rec['blind_soft_hits'] = rescanned['soft']
+            hard = rec.get('blind_hard_hits') or []
+            if hard:
+                rec['quarantine'] = {'hard_hits': hard, 'review_status': 'pending', 'reviewer': '', 'conclusion': ''}
             completed.append(rec)
+            _queue_soft(manifest, item['qid'], 'request', soft_req)
+            _queue_soft(manifest, item['qid'], 'model_answer', rec.get('blind_soft_hits') or [])
+            # Persist the paid receipt immediately, including quarantined answers:
+            # a retry must never pay for the same completion twice.
             atomic_write_json(record, manifest)
+            if hard:
+                raise ValueError(f'{item["qid"]}: model answer contains hard infrastructure marker(s) {sorted({h["marker"] for h in hard})[:5]}; paid receipt saved and quarantined for review, no repeat model call')
             print(f'[{i+1}/{len(specs)}] {item["qid"]} received', flush=True)
+        _queue_soft(manifest, item['qid'], 'request', soft_req)
+        _queue_soft(manifest, item['qid'], 'model_answer', rec.get('blind_soft_hits') or [])
         result.append({**item, 'model_answer': rec['model_answer']})
     if len(completed) != len(result) or len({row['model_answer'] for row in result}) < len(result) // 2:
         raise ValueError('Unexpected count or repeated completions. Review the private batch.')

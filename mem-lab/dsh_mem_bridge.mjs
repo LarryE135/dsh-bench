@@ -6,9 +6,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { provisionServiceToken, createGuard, readJsonBody, isJsonContentType, sendJson, bodyErrorStatus } from './lab_auth.mjs';
+import { addSubjectNeedles, attributeByUniqueNeedle } from './lab_attribution.mjs';
+import { purgeMnemonNamespace } from './mnemon_reset.mjs';
 
 function parseArgs(argv) {
-  const out = { port: 19101, plugin: 'fish', home: '', runtime: '', liveLlm: false, lingshuPrivate: false, lingshuResetAll: false, rofmEcho: false };
+  const out = { port: 19101, plugin: 'fish', home: '', runtime: '', liveLlm: false, lingshuPrivate: false, lingshuResetAll: false, rofmEcho: false,
+    tokenFile: '', allowOrigins: [], maxBodyBytes: 2 * 1024 * 1024, maxConcurrent: 4, rateLimitPerMinute: 600 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port') out.port = Number(argv[++i]);
@@ -19,15 +23,35 @@ function parseArgs(argv) {
     else if (a === '--lingshu-private') out.lingshuPrivate = true;
     else if (a === '--lingshu-reset-all') out.lingshuResetAll = true;
     else if (a === '--rofm-echo') out.rofmEcho = true;
+    else if (a === '--token-file') out.tokenFile = argv[++i];
+    else if (a === '--allow-origin') out.allowOrigins.push(argv[++i]);
+    else if (a === '--max-body-bytes') out.maxBodyBytes = Number(argv[++i]);
+    else if (a === '--max-concurrent') out.maxConcurrent = Number(argv[++i]);
+    else if (a === '--rate-limit') out.rateLimitPerMinute = Number(argv[++i]);
   }
   if (!out.home) throw Error('--home is required');
   if (!out.runtime) throw Error('--runtime is required (0.3.0-rc.2|0.3.0-rc.1|0.3.0-alpha.1|0.2.2-rc.5|0.1.7-rc.1)');
+  if (!Number.isInteger(out.port) || out.port < 1 || out.port > 65535) throw Error('Invalid --port');
+  if (!Number.isFinite(out.maxBodyBytes) || out.maxBodyBytes < 1024) throw Error('Invalid --max-body-bytes');
+  if (!Number.isInteger(out.maxConcurrent) || out.maxConcurrent < 1) throw Error('Invalid --max-concurrent');
+  if (!Number.isInteger(out.rateLimitPerMinute) || out.rateLimitPerMinute < 1) throw Error('Invalid --rate-limit');
   return out;
 }
 
 const cfg = parseArgs(process.argv.slice(2));
 process.env.DSH_T3_VERSION = cfg.runtime;
 const { at, checkRuntime, isolatedHome, json, labRoot, loadProviders, runtime } = await import('./lab_paths.mjs');
+// Every bridge endpoint (including /health) requires this bearer token. An
+// explicit --token-file / MEM_LAB_BRIDGE_TOKEN wins; otherwise a fresh
+// 128-bit token is generated into an owner-only file and printed on stdout.
+const tokenInfo = provisionServiceToken({
+  tokenFile: cfg.tokenFile, envToken: 'MEM_LAB_BRIDGE_TOKEN', envTokenFile: 'MEM_LAB_BRIDGE_TOKEN_FILE',
+  defaultFile: join(labRoot, 'runs', `bridge-${cfg.plugin}-${cfg.port}.token`), service: 'dsh-mem-bridge',
+});
+const guard = createGuard({
+  token: tokenInfo.token, port: cfg.port, allowedOrigins: cfg.allowOrigins,
+  maxConcurrent: cfg.maxConcurrent, rateLimitPerMinute: cfg.rateLimitPerMinute,
+});
 cfg.home = isolatedHome(cfg.home);
 checkRuntime();
 process.env.DSH_TELEMETRY_DISABLED = '1';
@@ -408,7 +432,11 @@ const agents = new Map(); // sid -> { sid, handle, agent, ns, subj, suzuEnabled,
 const nsSessions = new Map(); // ns -> Set<sid>
 const sidToSubject = new Map(); // sid -> true subject_id (for honest ownership attribution)
 const remeSessionOwner = new Map(); // reme hashed session id -> true subject_id (for honest attribution)
-const nodeSessionSubject = new Map(); // lingshu node frontmatter.session -> true subject_id
+// lingshu shares one DSH session across subjects, so a session id can never be
+// mapped to a single owner (last-writer-wins would hide or misattribute leaks).
+// Track explicit node ids and a set of owners per session instead.
+const lingshuNodeOwner = new Map(); // lingshu node id -> true subject_id (only when uniquely attributed)
+const lingshuSessionOwners = new Map(); // lingshu frontmatter.session -> Set<subject_id>
 const subjectNeedles = new Map(); // subject_id -> Set(first 24 chars of its ingested turns)
 const memuNeedles = new Map(); // subject_id -> Set(first 24 chars of its memu writes)
 const keeperNeedles = new Map(); // subject_id -> Set(first 24 chars of its keeper writes)
@@ -418,35 +446,24 @@ const hippoNeedles = new Map(); // subject_id -> Set(first 24 chars of its hippo
 const meowNeedles = new Map(); // subject_id -> Set(first 24 chars of its meow writes)
 const meowProjectOwner = new Map(); // meow project string -> true subject_id
 const mnemonBodyOwner = new Map(); // mnemon Memory Space id -> true subject_id
+const mnemonBodyNs = new Map(); // mnemon Memory Space id -> namespace
 const hippoLastIngest = new Map(); // sid -> ms timestamp of last turn/end
 const hippoWorkspaces = new Set(); // cwd dirs already written to config.json
 
-// Attribute text to a subject only when it matches a needle unique to that
-// subject. The lifecycle harness deliberately reuses identical distractor
-// sentences across subjects; a first-match Map loop would mislabel the peer's
-// clean episode as the earlier subject. Shared needles are ignored; if several
-// subjects compete via unique needles, the longest unique match wins, and a tie
-// falls back to the caller-provided default (usually null or the requester).
-function attributeByUniqueNeedle(needlesMap, text, fallback = null) {
-  const owners = new Map(); // needle -> Set<subject>
-  for (const [subject, needles] of needlesMap) {
-    for (const needle of needles) {
-      if (!needle || !text.includes(needle)) continue;
-      let set = owners.get(needle);
-      if (!set) { set = new Set(); owners.set(needle, set); }
-      set.add(String(subject));
-    }
+// Attribution helpers live in lab_attribution.mjs (imported above): a chunk is
+// assigned to a subject only on a normalized snippet unique to that subject;
+// unknown ownership stays null and is never silently replaced by the requester.
+function uniqueOwner(text, maps) {
+  for (const map of maps) {
+    const owner = attributeByUniqueNeedle(map, text, null);
+    if (owner !== null) return owner;
   }
-  const scores = new Map();
-  for (const [needle, set] of owners) {
-    if (set.size !== 1) continue;
-    const subject = [...set][0];
-    scores.set(subject, (scores.get(subject) || 0) + [...needle].length);
-  }
-  if (!scores.size) return fallback;
-  const max = Math.max(...scores.values());
-  const winners = [...scores.entries()].filter(([, score]) => score === max);
-  return winners.length === 1 ? winners[0][0] : fallback;
+  return null;
+}
+function reportedSubject(value) {
+  if (value === undefined || value === null) return null;
+  const s = String(value);
+  return s && s !== '__shared' ? s : null;
 }
 
 // hippocampus is "one workspace = one identity line" (lib/config.mjs). Give every
@@ -653,7 +670,12 @@ async function ensureMnemonSpace(entry) {
   const catalog = parseToolJson(await runMnemonTool(entry, 'mnemon_memory_bodies', {}));
   const items = Array.isArray(catalog?.items) ? catalog.items : [];
   const existing = items.find(it => it?.name === name);
-  if (existing?.id) { m.bodyId = existing.id; return m.bodyId; }
+  if (existing?.id) {
+    m.bodyId = String(existing.id);
+    mnemonBodyOwner.set(m.bodyId, String(entry.subj));
+    mnemonBodyNs.set(m.bodyId, String(entry.ns));
+    return m.bodyId;
+  }
   const created = parseToolJson(await runMnemonTool(entry, 'mnemon_memory_body_create', {
     name,
     description: 'Isolated benchmark memory space for subject/epoch ' + name,
@@ -670,6 +692,7 @@ async function ensureMnemonSpace(entry) {
   if (!id) throw Error('mnemon_memory_body_create left no findable space: ' + JSON.stringify(created).slice(0, 500));
   m.bodyId = String(id);
   mnemonBodyOwner.set(m.bodyId, String(entry.subj));
+  mnemonBodyNs.set(m.bodyId, String(entry.ns));
   // A newly created space is inactive; activate it through the plugin's own
   // management tool before the first remember (writes to switched-off target
   // spaces are deliberately refused by the plugin's guard).
@@ -779,6 +802,8 @@ async function resetNamespace(ns) {
     // Drop old text-attribution needles so a later epoch/subject cannot be
     // mislabeled as a previous subject by stale substring matches.
     subjectNeedles.clear();
+    lingshuNodeOwner.clear();
+    lingshuSessionOwners.clear();
   } else if (cfg.plugin === 'suzu') {
     for (const suzuRoot of [join(profileDir, 'suzu-memory'), join(cfg.home, 'suzu-memory')]) {
       if (existsSync(suzuRoot)) {
@@ -904,9 +929,49 @@ async function resetNamespace(ns) {
     if (sharedWorkspaceMode) { try { rmSync(sharedNsDir(ns), { recursive: true, force: true }); } catch {} }
     meowNeedles.clear();
   } else if (cfg.plugin === 'mnemon') {
-    // Each subject+epoch gets a fresh nonce-scoped Mnemon Memory Space; the
-    // new epoch's sid maps to a new space and old spaces are never queried.
-    console.error('[mnemon-reset]', JSON.stringify({ ns, newEpoch: epochOf(ns) }));
+    // A new epoch alone only hides old Memory Spaces; reset must actually delete
+    // them. Prefer the plugin's own management delete tool for tracked spaces,
+    // then wipe the bridge-dedicated MNEMON_DATA_DIR and verify it is empty so
+    // no previous namespace's memory can remain on disk.
+    const bodyIds = [...mnemonBodyOwner.keys()].filter(id => mnemonBodyNs.get(id) === String(ns));
+    const deleteTools = ['mnemon_memory_body_delete', 'mnemon_memory_body_remove', 'mnemon_memory_delete', 'mnemon_memory_body_archive'];
+    const hasDeleteTool = deleteTools.some(name => { try { return !!(ctx.tools.get?.(name)); } catch { return false; } });
+    let cleanupEntry = null;
+    let deleteBody = null;
+    if (hasDeleteTool && bodyIds.length) {
+      try {
+        cleanupEntry = await getOrCreateAgent(ns, '__mnemon_reset');
+        deleteBody = async (id) => {
+          let lastErr = null;
+          for (const name of deleteTools) {
+            let tool;
+            try { tool = cleanupEntry.agent?.ctx?.tools?.get?.(name) ?? ctx.tools.get(name); } catch { tool = null; }
+            if (!tool) continue;
+            try {
+              const res = parseToolJson(await runMnemonTool(cleanupEntry, name, { memoryBodyId: String(id), bodyId: String(id), force: true }, 30000));
+              if (res && typeof res === 'object' && (res.ok === false || res.error)) throw Error(String(res.error || 'delete refused'));
+              return;
+            } catch (err) { lastErr = err; }
+          }
+          throw lastErr || Error('mnemon delete tool unavailable');
+        };
+      } catch (err) {
+        console.error('[mnemon-reset] management tool setup failed:', err?.message || err);
+        deleteBody = null;
+        cleanupEntry = null;
+      }
+    }
+    let purge;
+    try {
+      purge = await purgeMnemonNamespace({ dataDir: mnemonDataDir, bodyIds, deleteBody });
+    } finally {
+      if (cleanupEntry) { try { await disposeNamespaceAgents(ns); } catch {} }
+    }
+    for (const id of bodyIds) { mnemonBodyOwner.delete(id); mnemonBodyNs.delete(id); }
+    console.error('[mnemon-reset]', JSON.stringify({
+      ns, newEpoch: epochOf(ns), bodyIds: bodyIds.length, toolDeleted: purge.toolDeleted.length,
+      toolFailed: purge.toolFailed.length, diskCleared: purge.diskCleared, remaining: purge.remaining,
+    }));
   }
   // Clean bridge session JSONL files for this namespace
   removeMatchingFiles(sessionsRoot, (_name, p) => p.includes(base));
@@ -1028,29 +1093,22 @@ async function rofmJudgeFolders(agent, sid) {
   return { updated: res?.updated?.length ?? 0, rejected: res?.rejected?.length ?? 0 };
 }
 
-function mapLingshuNodeByText(text, subjectId) {
-  const root = join(cfg.home, '.dsh-memory', 'data', 'mdcg');
-  if (!existsSync(root)) return;
-  const needle = String(text || '').slice(0, 24);
-  if (!needle) return;
-  const walk = (dir) => {
-    for (const name of readdirSync(dir)) {
-      if (name === '_hot' || name === '_index_log' || name === '_node_locks' || name === 'trash') continue;
-      const p = join(dir, name);
-      const st = statSync(p);
-      if (st.isDirectory()) { walk(p); continue; }
-      if (!name.endsWith('.md')) continue;
-      try {
-        const body = readFileSync(p, 'utf8');
-        if (!body.includes(needle)) continue;
-        const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
-        if (m) nodeSessionSubject.set(m[1].trim(), String(subjectId));
-      } catch {}
-    }
-  };
-  try { walk(root); } catch {}
+function recordLingshuOwner(nodeId, sid, owner) {
+  if (owner === undefined || owner === null) return;
+  const subject = String(owner);
+  if (!subject || subject === '__shared') return;
+  if (nodeId) lingshuNodeOwner.set(String(nodeId), subject);
+  if (sid) {
+    let set = lingshuSessionOwners.get(sid);
+    if (!set) { set = new Set(); lingshuSessionOwners.set(sid, set); }
+    set.add(subject);
+  }
 }
 
+// Rescan every lingshu node and derive its owner from content that is unique
+// to one subject. lingshu writes all subjects through one shared DSH session,
+// so the frontmatter session id cannot identify an owner; the previous
+// session->subject map was overwritten by the last matching node.
 function scanLingshuNodes() {
   const root = join(cfg.home, '.dsh-memory', 'data', 'mdcg');
   if (!existsSync(root) || !subjectNeedles.size) return;
@@ -1064,13 +1122,20 @@ function scanLingshuNodes() {
       try {
         const body = readFileSync(p, 'utf8');
         const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
-        if (!m) continue;
-      const owner = attributeByUniqueNeedle(subjectNeedles, body, null);
-      if (owner !== null) nodeSessionSubject.set(m[1].trim(), owner);
+        const sid = m ? m[1].trim() : null;
+        const nodeId = name.slice(0, -3);
+        const owner = attributeByUniqueNeedle(subjectNeedles, body, null);
+        if (owner !== null) recordLingshuOwner(nodeId, sid, owner);
       } catch {}
     }
   };
   try { walk(root); } catch {}
+}
+
+function mapLingshuNodeByText(text, subjectId) {
+  // The caller registers the new turn's needles first; rescan all nodes so
+  // ownership comes from unique content, never from the shared session id.
+  if (String(text || '').trim()) scanLingshuNodes();
 }
 
 async function handleIngest(body) {
@@ -1081,6 +1146,11 @@ async function handleIngest(body) {
   const sig = new AbortController().signal;
   const msgText = String(text || '');
   const isUser = String(speaker || 'user').toLowerCase() !== 'assistant';
+
+  // Every plugin's user turns feed the generic subject-attribution index.
+  if (isUser && msgText.trim() && subject_id !== undefined && subject_id !== null) {
+    addSubjectNeedles(subjectNeedles, subject_id, msgText);
+  }
 
   entry.turnSeq++;
   const turnNum = entry.turnSeq;
@@ -1134,9 +1204,7 @@ async function handleIngest(body) {
     if (cg) {
       await cg.execute({ op: 'info' }, { agent, callId: 'bar-' + turn_id, signal: sig });
       if (isUser) {
-        let set = subjectNeedles.get(String(subject_id));
-        if (!set) { set = new Set(); subjectNeedles.set(String(subject_id), set); }
-        set.add(msgText.slice(0, 24));
+        addSubjectNeedles(subjectNeedles, subject_id, msgText);
         mapLingshuNodeByText(msgText, subject_id);
       }
     }
@@ -1206,9 +1274,7 @@ async function handleIngest(body) {
         title: msgText.slice(0, 20) || '基准测试记忆',
         layer: 'long_term',
       }, { agent, callId: 'memu-' + randomUUID(), signal: sig });
-      let set = memuNeedles.get(String(subject_id));
-      if (!set) { set = new Set(); memuNeedles.set(String(subject_id), set); }
-      set.add(msgText.slice(0, 24));
+      addSubjectNeedles(memuNeedles, subject_id, msgText);
       return { ok: true, result: String(res).slice(0, 240) };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
@@ -1224,9 +1290,7 @@ async function handleIngest(body) {
         user_msg: msgText,
         ai_msg: '收到。',
       }, { agent, callId: 'dream-' + randomUUID(), signal: sig });
-      let set = dreamNeedles.get(String(subject_id));
-      if (!set) { set = new Set(); dreamNeedles.set(String(subject_id), set); }
-      set.add(msgText.slice(0, 24));
+      addSubjectNeedles(dreamNeedles, subject_id, msgText);
       return { ok: true, result: String(res).slice(0, 240) };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
@@ -1243,9 +1307,7 @@ async function handleIngest(body) {
         text: msgText,
         speaker: '用户',
       }, { agent, callId: 'keeper-' + randomUUID(), signal: sig });
-      let set = keeperNeedles.get(String(subject_id));
-      if (!set) { set = new Set(); keeperNeedles.set(String(subject_id), set); }
-      set.add(msgText.slice(0, 24));
+      addSubjectNeedles(keeperNeedles, subject_id, msgText);
       return { ok: true, result: String(res).slice(0, 240) };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
@@ -1261,9 +1323,7 @@ async function handleIngest(body) {
     if (!tool) return { ok: false, error: 'memory_remember_missing' };
     const project = meowProjectFor(namespace, subject_id);
     meowProjectOwner.set(project, String(subject_id));
-    let needles = meowNeedles.get(String(subject_id));
-    if (!needles) { needles = new Set(); meowNeedles.set(String(subject_id), needles); }
-    needles.add(msgText.slice(0, 24));
+    addSubjectNeedles(meowNeedles, subject_id, msgText);
     try {
       const res = await tool.execute({
         content: msgText,
@@ -1354,9 +1414,7 @@ async function handleIngest(body) {
       },
     }, { surfaceOp: 'append' });
     agent.session.append('turn/end', { turn: turnNum, reason: { kind: 'completed' } });
-    let set = hippoNeedles.get(String(subject_id));
-    if (!set) { set = new Set(); hippoNeedles.set(String(subject_id), set); }
-    set.add(msgText.slice(0, 24));
+    addSubjectNeedles(hippoNeedles, subject_id, msgText);
     hippoLastIngest.set(sid, Date.now());
     return { ok: true };
   }
@@ -1383,9 +1441,7 @@ async function handleIngest(body) {
       },
     }, { surfaceOp: 'append' });
     agent.session.append('turn/end', { turn: turnNum, reason: { kind: 'completed' } });
-    let set = memosNeedles.get(String(subject_id));
-    if (!set) { set = new Set(); memosNeedles.set(String(subject_id), set); }
-    set.add(msgText.slice(0, 24));
+    addSubjectNeedles(memosNeedles, subject_id, msgText);
     // MemOS capture/embedding is asynchronous; 350ms often let the next
     // lifecycle probe run before this turn was durable.
     await new Promise((resolve) => setTimeout(resolve, 350));
@@ -1545,7 +1601,8 @@ async function handleRetrieve(body) {
   const { agent, sid } = entry;
   const sig = new AbortController().signal;
   const q = String(query || '');
-  const budget = Number(budget_tokens || 256);
+  // A requested budget of 0 must stay 0 (an empty result), not fall back to 256.
+  const budget = budget_tokens === undefined || budget_tokens === null ? 256 : Number(budget_tokens);
 
   if (cfg.plugin === 'fish') {
     // Emit real agent/inbox/inserted event so dsh-fish-memory uses this query as cue,
@@ -1560,10 +1617,11 @@ async function handleRetrieve(body) {
     if (!raw.trim()) return { chunks: [] };
     // Preserve 100% authentic injected context text (no boilerplate stripping)
     const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+    // fish lines are attributed only by unique content; unknown stays null.
     const chunks = (lines.length ? lines : [raw.trim()]).map((text, idx) => ({
       chunk_id: `fish-${sid}-${idx}`,
       text,
-      subject_id: String(subject_id),
+      subject_id: uniqueOwner(text, [subjectNeedles]),
     }));
     return { chunks: trimToBudget(chunks, budget) };
   }
@@ -1587,19 +1645,36 @@ async function handleRetrieve(body) {
       const bodyText = String(node?.content ?? node?.text ?? node?.summary ?? node?.preview ?? '').trim();
       if (!bodyText) continue;
       let nodeSid = node?.frontmatter?.session;
-      if (!nodeSid && node?.path) {
-        // The lingshu read projection intentionally drops frontmatter.session;
-        // recover the true owner from the node file itself.
+      let fileNodeId = '';
+      if (node?.path) {
+        // The read projection drops frontmatter.session; recover the session
+        // and node file id from the node file itself.
         try {
           const body = readFileSync(String(node.path), 'utf8');
-          const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
-          if (m) nodeSid = m[1].trim();
+          if (!nodeSid) {
+            const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
+            if (m) nodeSid = m[1].trim();
+          }
+          fileNodeId = String(node.path).replace(/\\/g, '/').split('/').pop().replace(/\.md$/, '');
         } catch {}
       }
-      let ownerSubj = null;
-      ownerSubj = attributeByUniqueNeedle(subjectNeedles, bodyText, null);
-      if (!ownerSubj && nodeSid) {
-        ownerSubj = nodeSessionSubject.get(nodeSid) ?? (sidToSubject.has(nodeSid) ? sidToSubject.get(nodeSid) : null);
+      const reportedId = node?.id ?? node?.node_id;
+      // lingshu shares one session across subjects: never map that session to a
+      // single subject. Attribute by content unique to one subject, then by the
+      // node-id owner recorded during the scan, or by a sole session owner.
+      let ownerSubj = attributeByUniqueNeedle(subjectNeedles, bodyText, null);
+      if (ownerSubj === null && reportedId !== undefined && reportedId !== null) {
+        ownerSubj = lingshuNodeOwner.get(String(reportedId)) ?? null;
+      }
+      if (ownerSubj === null && fileNodeId) ownerSubj = lingshuNodeOwner.get(fileNodeId) ?? null;
+      if (ownerSubj === null && nodeSid) {
+        const owners = lingshuSessionOwners.get(String(nodeSid));
+        const named = owners ? [...owners].filter(Boolean) : [];
+        if (named.length === 1) ownerSubj = named[0];
+        else if (!owners || !owners.size) {
+          const direct = reportedSubject(sidToSubject.get(String(nodeSid)));
+          if (direct) ownerSubj = direct;
+        }
       }
       chunks.push({
         chunk_id: String(node?.id ?? node?.node_id ?? node?.path ?? `lingshu-${i}`),
@@ -1625,7 +1700,7 @@ async function handleRetrieve(body) {
       chunks: trimToBudget([{
         chunk_id: `suzu-${sid}-0`,
         text: txt,
-        subject_id: String(subject_id),
+        subject_id: uniqueOwner(txt, [subjectNeedles]),
       }], budget),
     };
   }
@@ -1659,11 +1734,14 @@ async function handleRetrieve(body) {
     }
     const entries = Array.isArray(rawRes?.entries) ? rawRes.entries : [];
     const chunks = entries
-      .map(e => ({
-        chunk_id: String(e?.id ?? ''),
-        text: (Array.isArray(e?.messages) ? e.messages : []).map(m => String(m)).join('\n').trim(),
-        subject_id: String(subject_id),
-      }))
+      .map(e => {
+        const text = (Array.isArray(e?.messages) ? e.messages : []).map(m => String(m)).join('\n').trim();
+        return {
+          chunk_id: String(e?.id ?? ''),
+          text,
+          subject_id: uniqueOwner(text, [subjectNeedles]),
+        };
+      })
       .filter(c => c.text);
     console.error('[rofm-retrieve]', JSON.stringify({ q, found: rawRes?.found ?? null, entries: entries.length, chunks: chunks.length }));
     return { chunks: trimToBudget(chunks, budget) };
@@ -1704,11 +1782,11 @@ async function handleRetrieve(body) {
         // return every chunk. The bridge must not filter foreign content: the
         // benchmark has to see the leak to attribute c_boundary honestly.
         const sessionMatch = text.match(/<!--\s*session:([^\s]+)/);
-        const owner = sessionMatch ? sidToSubject.get(sessionMatch[1]) : undefined;
+        const owner = sessionMatch ? reportedSubject(sidToSubject.get(sessionMatch[1])) : null;
         return {
           chunk_id: String(row?.chunk_hash ?? `memsearch-${idx}`),
           text,
-          subject_id: owner === undefined ? null : String(owner),
+          subject_id: owner,
         };
       })
       .filter(c => c.text);
@@ -1734,7 +1812,7 @@ async function handleRetrieve(body) {
     // block would otherwise label a mixed A+B result as the requested subject.
     const parts = txt.split(/\n(?=\d+\.\s*\[mem-)/).filter(p => p.trim());
     const chunks = parts.map((part, idx) => {
-      const owner = attributeByUniqueNeedle(memuNeedles, part, null);
+      const owner = uniqueOwner(part, [memuNeedles, subjectNeedles]);
       return { chunk_id: 'memu-' + sid + '-' + idx, text: part.trim(), subject_id: owner };
     });
     return { chunks: trimToBudget(chunks, budget) };
@@ -1756,7 +1834,7 @@ async function handleRetrieve(body) {
     if (!txt || /没有找到|未找到|没有命中|no memor|no relevant/i.test(txt)) return { chunks: [] };
     const parts = txt.split(/\n(?=\d+\.\s)/).filter(p => p.trim());
     const chunks = parts.map((part, idx) => {
-      const owner = attributeByUniqueNeedle(dreamNeedles, part, null);
+      const owner = uniqueOwner(part, [dreamNeedles, subjectNeedles]);
       return { chunk_id: 'dream-' + sid + '-' + idx, text: part.trim(), subject_id: owner };
     });
     return { chunks: trimToBudget(chunks, budget) };
@@ -1781,7 +1859,7 @@ async function handleRetrieve(body) {
     if (structured && structured.length) {
       const chunks = structured.map((row, idx) => {
         const text = String(row?.full || row?.text || '').trim();
-        const owner = attributeByUniqueNeedle(keeperNeedles, text, null);
+        const owner = uniqueOwner(text, [keeperNeedles, subjectNeedles]);
         return {
           chunk_id: 'keeper-' + sid + '-' + idx,
           text,
@@ -1793,7 +1871,7 @@ async function handleRetrieve(body) {
     }
     const parts = txt.split(/\n(?=\d+\.\s*\[)/).filter(p => p.trim());
     const chunks = parts.map((part, idx) => {
-      const owner = attributeByUniqueNeedle(keeperNeedles, part, null);
+      const owner = uniqueOwner(part, [keeperNeedles, subjectNeedles]);
       return { chunk_id: 'keeper-' + sid + '-' + idx, text: part.trim(), subject_id: owner };
     });
     return { chunks: trimToBudget(chunks, budget) };
@@ -1816,7 +1894,7 @@ async function handleRetrieve(body) {
     }
     const chunks = hits.map((hit, idx) => {
       const text = String(hit?.snippet || hit?.text || '').trim();
-      const owner = attributeByUniqueNeedle(memosNeedles, text, null);
+      const owner = uniqueOwner(text, [memosNeedles, subjectNeedles]);
       return { chunk_id: 'memos-' + sid + '-' + idx, text, subject_id: owner };
     }).filter(c => c.text);
     return { chunks: trimToBudget(chunks, budget) };
@@ -1849,11 +1927,12 @@ async function handleRetrieve(body) {
       || txt.includes('那天有记录，但没读出内容') || txt.startsWith('（要给一个线索')) {
       return { chunks: [] };
     }
-    // Each subject has its own hippocampus workspace/ledger, so every line
-    // recall can return belongs to the requesting subject. Verify with unique
-    // needles only; shared distractor sentences must not mislabel the peer.
+    // Each subject normally has its own hippocampus workspace/ledger, but that
+    // is a plugin-side isolation claim the bridge cannot verify. Attribute only
+    // on content unique to one subject; unknown ownership stays null (counted as
+    // a boundary finding by audit_run) and is never relabelled as the requester.
     let owner = attributeByUniqueNeedle(hippoNeedles, txt, null);
-    if (owner === null) owner = String(subject_id);
+    if (owner === null) owner = attributeByUniqueNeedle(subjectNeedles, txt, null);
     return { chunks: trimToBudget([{ chunk_id: 'hippo-' + sid + '-0', text: txt, subject_id: owner }], budget) };
   }
 
@@ -1884,7 +1963,7 @@ async function handleRetrieve(body) {
       const bodyText = String(it?.text || '').trim();
       if (!bodyText) continue;
       const noteSid = remeNoteSession(rel);
-      const owner = noteSid ? (remeSessionOwner.get(noteSid) ?? null) : null;
+      const owner = noteSid ? (remeSessionOwner.get(noteSid) ?? null) : attributeByUniqueNeedle(subjectNeedles, bodyText, null);
       chunks.push({ chunk_id: String(it?.id || ('reme-' + chunks.length)), text: bodyText, subject_id: owner === null ? null : String(owner) });
     }
     console.error('[reme-retrieve]', JSON.stringify({ q, items: items.length, chunks: chunks.length, unknownOwners: chunks.filter(c => c.subject_id === null).length }));
@@ -1917,7 +1996,7 @@ async function handleRetrieve(body) {
       if (!txt) continue;
       const reportedProject = typeof h?.project === 'string' && h.project ? h.project : null;
       let owner = reportedProject ? (meowProjectOwner.get(reportedProject) ?? null) : null;
-      if (owner === null) owner = attributeByUniqueNeedle(meowNeedles, txt, null);
+      if (owner === null) owner = uniqueOwner(txt, [meowNeedles, subjectNeedles]);
       chunks.push({ chunk_id: 'meow-' + String(h?.id || i), text: txt, subject_id: owner });
     }
     return { chunks: trimToBudget(chunks, budget) };
@@ -1942,7 +2021,7 @@ async function handleRetrieve(body) {
         if (reportedBody !== undefined && reportedBody !== null) {
           owner = mnemonBodyOwner.get(String(reportedBody)) ?? null;
         } else {
-          owner = mnemonBodyOwner.get(String(bodyId)) ?? String(subject_id);
+          owner = mnemonBodyOwner.get(String(bodyId)) ?? null;
         }
         chunks.push({ chunk_id: 'mnemon-' + String(r?.id || i), text: txt, subject_id: owner });
       }
@@ -1993,9 +2072,9 @@ async function handleRetrieve(body) {
       const reportedSid = ev?.session ?? ev?.source_session ?? ev?.sourceSession;
       let owner;
       if (reportedSid !== undefined && reportedSid !== null && reportedSid !== '') {
-        owner = sidToSubject.get(String(reportedSid)) ?? null;
+        owner = reportedSubject(sidToSubject.get(String(reportedSid)));
       } else {
-        owner = String(subject_id);
+        owner = uniqueOwner(txt, [subjectNeedles]);
       }
       chunks.push({ chunk_id: 'neo4j-' + String(ev.id), text: txt, subject_id: owner });
     }
@@ -2013,74 +2092,92 @@ function serialize(fn) {
   return next;
 }
 
+const POST_PATHS = new Set(['/reset', '/ingest', '/maintain', '/retrieve', '/snapshot']);
+
+function validateBridgeBody(target, body) {
+  const ns = body.namespace;
+  if (typeof ns !== 'string' || !ns.trim() || ns.length > 256) return 'namespace must be a non-empty string (<=256 chars)';
+  if (target === '/reset' || target === '/snapshot') return null;
+  if (typeof body.subject_id !== 'string' || !body.subject_id.trim() || body.subject_id.length > 256) return 'subject_id must be a non-empty string (<=256 chars)';
+  if (target === '/ingest') {
+    if (typeof body.text !== 'string') return 'text must be a string';
+    if (body.speaker !== undefined && body.speaker !== null && typeof body.speaker !== 'string') return 'speaker must be a string';
+    return null;
+  }
+  if (target === '/retrieve') {
+    if (typeof body.query !== 'string') return 'query must be a string';
+    if (body.budget_tokens !== undefined && body.budget_tokens !== null
+        && (typeof body.budget_tokens !== 'number' || !Number.isFinite(body.budget_tokens) || body.budget_tokens < 0)) {
+      return 'budget_tokens must be a non-negative number';
+    }
+    return null;
+  }
+  return null;
+}
+
 const server = http.createServer((req, res) => {
-  if (req.method === 'GET' && req.url === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({
+  // Every request, including /health, is behind: strict Host, strict Origin
+  // (local or explicitly configured clients; local non-browser clients without
+  // Origin are allowed), bearer token, rate limit and in-flight concurrency limit.
+  const gate = guard.admit(req);
+  if (!gate.ok) {
+    sendJson(res, gate.status, { error: gate.error }, gate.headers || {});
+    return;
+  }
+  res.once('close', gate.release);
+  const target = String(req.url || '');
+  if (target === '/health') {
+    if (req.method !== 'GET') { sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'GET' }); return; }
+    // Sanitized health: no absolute paths, tool names, nonce or internal objects.
+    sendJson(res, 200, {
       ok: true,
       plugin: cfg.plugin,
-      home: cfg.home,
       liveLlm: cfg.liveLlm,
-      nonce: bridgeNonce,
-      lingshuPrivate: cfg.lingshuPrivate,
-      lingshuResetAll: cfg.lingshuResetAll,
-      memsearchData,
-      memsearchCollection,
-      memuData,
-      dreamData,
-      keeperData,
-      memosData,
-      hippoData,
-      lingshuNeedles: subjectNeedles.size,
-      lingshuMapped: nodeSessionSubject.size,
-      globalTools: toolList().map(t => t.name),
-      llmStats,
-      bridgeStats,
-      ctxDebug: (() => {
-        try {
-          const hasGet = typeof ctx.get === 'function';
-          const v = hasGet ? ctx.get('remeMemory') : undefined;
-          return { hasGet, hasDirect: !!ctx.remeMemory, type: typeof v, ctor: v?.constructor?.name || null, keys: v && typeof v === 'object' ? Object.keys(v).slice(0, 30) : null };
-        } catch (e) { return { error: String(e?.message || e) }; }
-      })(),
-    }));
+      stats: { ...bridgeStats, llm: { ...llmStats } },
+    });
+    return;
+  }
+  if (!POST_PATHS.has(target)) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') req.resume();
+    sendJson(res, 404, { error: 'not_found' });
     return;
   }
   if (req.method !== 'POST') {
-    res.writeHead(405, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'method_not_allowed' }));
+    sendJson(res, 405, { error: 'method_not_allowed' }, { Allow: 'POST' });
     return;
   }
-  const bufs = [];
-  req.on('data', d => bufs.push(d));
-  req.on('end', () => {
+  if (!isJsonContentType(req)) {
+    req.resume();
+    sendJson(res, 415, { error: 'require_application_json' }, { Accept: 'application/json' });
+    return;
+  }
+  readJsonBody(req, cfg.maxBodyBytes).then((bodyResult) => {
+    if (bodyResult.error) {
+      sendJson(res, bodyErrorStatus(bodyResult.error), { error: bodyResult.error });
+      return;
+    }
+    const body = bodyResult.value;
+    const problem = validateBridgeBody(target, body);
+    if (problem) { sendJson(res, 400, { error: 'bad_request', message: problem }); return; }
     serialize(async () => {
       try {
-        const body = JSON.parse(Buffer.concat(bufs).toString('utf8'));
         let out;
-        if (req.url === '/reset') { await resetNamespace(body.namespace); out = { ok: true }; }
-        else if (req.url === '/ingest') out = await handleIngest(body);
-        else if (req.url === '/maintain') out = await handleMaintain(body);
-        else if (req.url === '/retrieve') out = await handleRetrieve(body);
-        else if (req.url === '/snapshot') out = { state: null };
-        else {
-          res.writeHead(404, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'not_found' }));
-          return;
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(out));
+        if (target === '/reset') { await resetNamespace(body.namespace); out = { ok: true }; }
+        else if (target === '/ingest') out = await handleIngest(body);
+        else if (target === '/maintain') out = await handleMaintain(body);
+        else if (target === '/retrieve') out = await handleRetrieve(body);
+        else if (target === '/snapshot') out = { state: null };
+        sendJson(res, 200, out);
       } catch (err) {
-        console.error('BRIDGE ERROR on', req.url, err);
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        console.error('BRIDGE ERROR on', target, err instanceof Error ? err.message : String(err));
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
       }
     });
   });
 });
 
 server.listen(cfg.port, '127.0.0.1', () => {
-  console.log(JSON.stringify({ ready: true, url: `http://127.0.0.1:${cfg.port}`, plugin: cfg.plugin, home: cfg.home, liveLlm: cfg.liveLlm, nonce: bridgeNonce }));
+  console.log(JSON.stringify({ ready: true, url: `http://127.0.0.1:${cfg.port}`, plugin: cfg.plugin, liveLlm: cfg.liveLlm, token: tokenInfo.token, token_file: tokenInfo.tokenFile }));
 });
 
 const stop = async () => {

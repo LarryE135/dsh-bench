@@ -6,12 +6,15 @@
   2. 每道题都有 task.json，且必备字段齐全（task_id/dimension/source/source_id/license/role/grader/timeout_s/prompt）；
   3. task.json 的 task_id 与目录名、manifest 行一致；license/source/grader/role 与 manifest 一致；
   4. task.json 里 grader 需要的附加字段存在（见 REQUIRED_BY_GRADER）；
-  5. 答案桶 tasks/_answers.bin 覆盖所有带 hidden/ 的题（用 answers.unpack 前的只读检查）；
-  6. manifest/workspace_files.json 与实际 workspace/ 文件清单一致。
+5. 答案桶 tasks/_answers.bin 覆盖所有带 hidden/ 的题（用 answers.unpack 前的只读检查）；
+6. manifest/workspace_files.json 与实际 workspace/ 文件清单一致。
+  7. xlsx 脱敏门禁（审计 C-F03）：workspace 与答案桶内所有 xlsx/xlsm 的 docProps 不得残留真名/公司，
+     xl/workbook.xml 不得含 x15ac:absPath，externalLinks 目标不得是本机/云端绝对路径，
+     也不得出现出题人本机路径痕迹（如 /Users/、C:\\Users\\、Desktop、test_data_leakage）。
 
 用法：python bench/check_tasks.py [--root .]
 """
-import argparse, hashlib
+import argparse, hashlib, io, zipfile
 import collections
 import json
 import os
@@ -58,6 +61,104 @@ def answer_bucket(tasks_dir):
     if z is None:
         return None
     return collections.Counter(n.split("/", 1)[0] for n in z.namelist() if "/" in n)
+
+
+PLACEHOLDER = "Anonymous"
+_PATH_TRACE = re.compile(r"[A-Za-z]:\\|/Users/|/home/|d\.docs\.live\.net|test_data_leakage|"
+                         r"Temporary%20Directory|Temporary Directory|DOCUME~|LOCALS~|Desktop|AppData|OneDrive")
+_FIELDS = (("dc:creator", (PLACEHOLDER,)), ("cp:lastModifiedBy", (PLACEHOLDER,)))
+_APP_FIELDS = (("Company", ("", PLACEHOLDER)), ("Manager", ("", PLACEHOLDER)))
+
+
+def _xml_tag_values(txt, tag):
+    return [m.group(1).strip() for m in re.finditer(r"<" + tag + r"(?:\s[^>]*)?>([^<]*)</" + tag + r">", txt)]
+
+
+def _scan_xlsx_hygiene(label, raw, problems):
+    """检查一个 xlsx 的元数据/路径残留；problems 里追加可读诊断。返回 1 表示检查了一个文件。"""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception as e:
+        problems.append("%s：xlsx 不是合法 zip（%s）" % (label, str(e)[:60]))
+        return 1
+    names = set(z.namelist())
+    def read_xml(n):
+        try:
+            return z.read(n).decode("utf-8", "replace")
+        except Exception:
+            return ""
+    if "docProps/core.xml" in names:
+        txt = read_xml("docProps/core.xml")
+        for tag, ok in _FIELDS:
+            for v in _xml_tag_values(txt, tag):
+                if v and v not in ok:
+                    problems.append("%s：xlsx 元数据残留 %s=%r（应为 Anonymous）" % (label, tag, v[:40]))
+        if _PATH_TRACE.search(txt):
+            problems.append("%s：docProps/core.xml 含本机路径痕迹" % label)
+    if "docProps/app.xml" in names:
+        txt = read_xml("docProps/app.xml")
+        for tag, ok in _APP_FIELDS:
+            for v in _xml_tag_values(txt, tag):
+                if v not in ok:
+                    problems.append("%s：xlsx 元数据残留 %s=%r（应为空或 Anonymous）" % (label, tag, v[:40]))
+        if _PATH_TRACE.search(txt):
+            problems.append("%s：docProps/app.xml 含本机路径痕迹" % label)
+    if "docProps/custom.xml" in names:
+        txt = read_xml("docProps/custom.xml")
+        if _PATH_TRACE.search(txt):
+            problems.append("%s：docProps/custom.xml 含本机路径痕迹" % label)
+    if "xl/workbook.xml" in names:
+        txt = read_xml("xl/workbook.xml")
+        if "absPath" in txt:
+            problems.append("%s：xl/workbook.xml 仍含 x15ac:absPath 本机路径" % label)
+        if _PATH_TRACE.search(txt):
+            problems.append("%s：xl/workbook.xml 含本机路径痕迹（如 definedName 里的盘符路径）" % label)
+    for n in sorted(names):
+        if n.startswith("xl/externalLinks/_rels/") and n.endswith(".rels"):
+            txt = read_xml(n)
+            for m in re.finditer(r'Target="([^"]*)"', txt):
+                t = m.group(1)
+                if any(ch in t for ch in "/\\:") or t.lower().startswith("http"):
+                    problems.append("%s：%s 外链目标仍是本机/云端路径" % (label, n))
+                    break
+        if (n.startswith("xl/comments") and n.endswith(".xml")):
+            txt = read_xml(n)
+            for v in _xml_tag_values(txt, "author"):
+                if v and v != PLACEHOLDER:
+                    problems.append("%s：%s 批注作者未脱敏" % (label, n))
+                    break
+    return 1
+
+
+def check_xlsx_hygiene(tasks_dir, dir_ids, problems):
+    """审计 C-F03 回归门禁：workspace 明文 xlsx + 答案桶内所有 xlsx（含 hidden/golden.xlsx）。"""
+    n = 0
+    for tid in dir_ids:
+        for sub in ("workspace", "hidden"):
+            base = os.path.join(tasks_dir, tid, sub)
+            if not os.path.isdir(base):
+                continue
+            for r, _, fs in os.walk(base):
+                for f in fs:
+                    if f.lower().endswith((".xlsx", ".xlsm")):
+                        p = os.path.join(r, f)
+                        rel = "tasks/" + os.path.relpath(p, tasks_dir).replace(os.sep, "/")
+                        try:
+                            raw = open(p, "rb").read()
+                        except OSError as ex:
+                            problems.append("%s：读不出来（%s）" % (rel, ex))
+                            continue
+                        n += _scan_xlsx_hygiene(rel, raw, problems)
+    try:
+        import answers
+        z = answers._load(tasks_dir)
+    except Exception:
+        z = None
+    if z is not None:
+        for info in z.infolist():
+            if info.filename.lower().endswith((".xlsx", ".xlsm")):
+                n += _scan_xlsx_hygiene("答案桶:" + info.filename, z.read(info), problems)
+    return n
 
 
 def main():
@@ -225,6 +326,8 @@ def main():
     print("题目包自检：%d 个任务目录 / manifest.csv %d 行 / manifest.jsonl %d 行 / %d 种判分器"
           % (len(dir_ids), len(csv_ids), len(jsonl_ids), len(KNOWN_GRADERS)))
     print("答案桶：%s" % ("%d 题" % len(bucket) if bucket else "缺失"))
+    xlsx_n = check_xlsx_hygiene(tasks_dir, dir_ids, problems)
+    print("xlsx 脱敏门禁：检查 %d 个 xlsx/xlsm（workspace + 答案桶内 golden）" % xlsx_n)
     for n in notes:
         print("  提示：" + n)
     if problems:

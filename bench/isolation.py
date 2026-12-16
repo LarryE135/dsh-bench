@@ -13,6 +13,7 @@
 覆盖层文件 = 1.yml、2.yml……。随机 ID → (臂, 题, 第几次) 的映射只写在 runner 侧的 runs/_map.jsonl。
 """
 import hashlib, json, os, re, secrets, shutil, stat, subprocess, sys, tempfile, threading
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -262,7 +263,10 @@ def reasoning_spec(cfg):
 
 def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
     """把覆盖层复制成中性文件名（去掉注释），再加一层“本次运行”覆盖层：模型请求指向记账代理、会话与存储写到本次专属目录。"""
+    # 审计 RT-01：c/（覆盖层）以只读挂进容器；s/（会话）与 t/（存储）是独立可写卷，宿主可信事件不在这里。
     cdir = os.path.join(sdir, "c"); os.makedirs(cdir, exist_ok=True)
+    os.makedirs(os.path.join(sdir, "s"), exist_ok=True)
+    os.makedirs(os.path.join(sdir, "t"), exist_ok=True)
     paths = cfg.get("common_patches", []) + cfg["arms"][arm].get("patches", [])
     out = []
     for i, text in enumerate(patch_texts(paths), 1):
@@ -390,6 +394,144 @@ def _is_junction(p):
         return bool(os.lstat(p).st_file_attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
     except Exception:
         return False
+
+
+def is_link_like(path, st=None):
+    """审计 RT-02：symlink / NTFS junction / 其它 reparse point 一律按链接处理（绝不跟随或递归删除目标）。"""
+    try:
+        st = st or os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _unlink_link(p, st):
+    """只删除链接本身，不触碰链接目标。"""
+    try:
+        if os.name == "nt" and stat.S_ISDIR(st.st_mode):
+            os.rmdir(p)          # junction / 目录符号链接
+        else:
+            os.unlink(p)
+    except OSError:
+        try:
+            os.chmod(p, 0o700); os.unlink(p)
+        except OSError:
+            pass
+
+
+def safe_remove_tree(root, _depth=0):
+    """审计 RT-02：删除 agent 可写树时绝不跟随链接/junction/reparse point（链接只删链接本身）。"""
+    if not root or _depth > 128:
+        return
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return
+    if is_link_like(root, st) or not stat.S_ISDIR(st.st_mode):
+        _unlink_link(root, st); return
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    try:
+        with os.scandir(root) as it:
+            names = [e.name for e in it]
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.join(root, n)
+        try:
+            cst = os.lstat(p)
+        except OSError:
+            continue
+        if is_link_like(p, cst) or not stat.S_ISDIR(cst.st_mode):
+            _unlink_link(p, cst)
+        else:
+            safe_remove_tree(p, _depth + 1)
+    try:
+        os.rmdir(root)
+    except OSError:
+        pass
+
+
+def safe_archive_tree(src, dst, max_files=20000, max_bytes=512 * 1024 * 1024):
+    """审计 RT-02：把 agent 可写目录（session/storage/work）归档到宿主 ldir。
+
+    语义：src 必须是真实目录（symlink/junction 顶层直接拒绝）；递归只用 lstat/scandir，不跟随任何链接；
+    链接/越界/特殊文件/超出文件数或字节上限的条目一律跳过并记入返回的 issues 列表（fail-closed，绝不把链接目标拷进归档）。
+    目标目录写失败抛 OSError（由调用方按 archive_error 处理）。跨盘时也只用普通文件读写，不走会跟随链接的 shutil.move。
+    """
+    issues = []
+    if not src or not os.path.lexists(src):
+        return issues
+    try:
+        st = os.lstat(src)
+    except OSError as ex:
+        return [f"无法检查 {src}: {ex}"]
+    if is_link_like(src, st):
+        return ["顶层是符号链接/目录联接：拒绝归档"]
+    if not stat.S_ISDIR(st.st_mode):
+        return ["顶层不是真实目录：拒绝归档"]
+    src_real = os.path.realpath(src)
+    os.makedirs(dst, exist_ok=True)
+    files_copied = 0
+    bytes_copied = 0
+    stack = [(src, dst, 0, frozenset())]
+    while stack:
+        sdir, ddir, depth, ancestors = stack.pop()
+        if depth > 128:
+            issues.append("目录层级超过 128：拒绝继续归档"); continue
+        try:
+            dst_st = os.lstat(sdir)
+        except OSError as ex:
+            issues.append(f"无法读取源目录：{ex}"); continue
+        if is_link_like(sdir, dst_st) or not stat.S_ISDIR(dst_st.st_mode):
+            issues.append("遇到链接/非目录：拒绝归档"); continue
+        key = (dst_st.st_dev, dst_st.st_ino) if dst_st.st_ino else os.path.realpath(sdir)
+        if key in ancestors:
+            issues.append("目录自环：拒绝归档"); continue
+        try:
+            with os.scandir(sdir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as ex:
+            issues.append(f"无法列目录：{ex}"); continue
+        next_anc = ancestors | {key}
+        for e in entries:
+            sp = os.path.join(sdir, e.name)
+            dp = os.path.join(ddir, e.name)
+            rel = os.path.relpath(sp, src).replace(os.sep, "/")
+            try:
+                est = e.stat(follow_symlinks=False)
+            except OSError as ex:
+                issues.append(f"{rel}: 无法 lstat（{ex}）"); continue
+            if is_link_like(sp, est):
+                issues.append(f"{rel}: 符号链接/目录联接已跳过（不跟随）"); continue
+            try:
+                rp = os.path.realpath(sp)
+                if os.path.commonpath([os.path.normcase(rp), os.path.normcase(src_real)]) != os.path.normcase(src_real):
+                    issues.append(f"{rel}: realpath 越出源目录，已跳过"); continue
+            except (OSError, ValueError):
+                issues.append(f"{rel}: realpath 校验失败，已跳过"); continue
+            if stat.S_ISDIR(est.st_mode):
+                os.makedirs(dp, exist_ok=True)
+                stack.append((sp, dp, depth + 1, next_anc))
+            elif stat.S_ISREG(est.st_mode):
+                if files_copied + 1 > max_files:
+                    issues.append(f"{rel}: 文件数超过上限 {max_files}，停止归档"); stack.clear(); break
+                if bytes_copied + int(est.st_size) > max_bytes:
+                    issues.append(f"{rel}: 总字节超过上限 {max_bytes}，停止归档"); stack.clear(); break
+                files_copied += 1; bytes_copied += int(est.st_size)
+                with open(sp, "rb") as rf, open(dp, "wb") as wf:
+                    shutil.copyfileobj(rf, wf, length=1 << 20)
+                try:
+                    os.chmod(dp, stat.S_IMODE(est.st_mode) & 0o777)
+                except OSError:
+                    pass
+            else:
+                issues.append(f"{rel}: 非常规文件已跳过")
+    return issues
 
 
 # ------------------------------------------------------------------ JS 工具包：判分侧与作答侧分开（审计 R-04）
@@ -526,8 +668,9 @@ def path_hazards(cfg, rx, dsh_cmd=None, root=None):
     真正会拦的是下面这些路径出现在启动现场（环境变量 / argv / 覆盖层）且命中关键词：
       dsh_home   → 进 DSH_HOME 环境变量；work_root → 就是 agent 的工作目录；
       state_root → 会话/存储目录写进本次运行覆盖层；dsh 入口 JS 与其它命令参数 → 进 argv。
-    放在包目录下面但没命中关键词：不会被启动前自检拦，但事后筛查把包根路径当“碰到了 runner 侧”，
-    agent 输出里一出现工作目录绝对路径就会被标疑似偷看。返回 [(级别, 名称, 路径, 原因)]。"""
+    放在包目录下面但没命中关键词：run_precheck 会在开跑前直接拒绝（审计 RT-09，与 README 口径一致）；
+    即使强行绕过，事后筛查也会把包根路径当“碰到了 runner 侧”，agent 输出一出现工作目录绝对路径就被标疑似偷看。
+    返回 [(级别, 名称, 路径, 原因)]。"""
     root = os.path.abspath(root or ROOT)
     out = []
     items = [("work_root", work_root(cfg)), ("state_root", state_root(cfg)), ("dsh_home", dsh_home(cfg))]
@@ -540,9 +683,9 @@ def path_hazards(cfg, rx, dsh_cmd=None, root=None):
         ap = os.path.abspath(os.path.expanduser(p))
         m = rx.search(ap)
         if m:
-            out.append(("block", name, ap, f"路径命中测试关键词“{m.group(0)}”，每次运行都会被启动前泄漏自检拦成 leak_blocked"))
+            out.append(("block", name, ap, f"路径命中测试关键词“{m.group(0)}”，开跑前会被 run_precheck 直接拒绝（启动前自检也会拦成 leak_blocked）"))
         elif _inside(ap, root):
-            out.append(("suspect", name, ap, "放在测试包目录下面：事后筛查会把 agent 输出里的这个路径当成碰到了 runner 侧（疑似偷看）"))
+            out.append(("suspect", name, ap, "放在测试包目录下面：开跑前会被 run_precheck 直接拒绝（事后筛查也会把这个路径当成碰到了 runner 侧/疑似偷看）"))
     return out
 
 
@@ -588,26 +731,59 @@ def net_for_port(port):
 
 
 _PROXY_NETS = {}
+_PROXY_SECRETS = {}
 
 
 def docker_start_proxy(port, log_dir, log_name, upstream, inject_usage=False, extra_headers=None, image=None,
                        tag_token=None):
     """记账代理容器：同时接入默认网络（出外网）和本槽独占的 internal 网络（给 DSH 容器用，别名 px<端口>）；
-    端口发布到本机，runner 用它打标签（/__tag 要带 tag_token，见 usage_proxy）。"""
+    端口发布到本机，runner 用它打标签（/__tag 要带 tag_token，见 usage_proxy）。
+    审计 RT-05：extra_headers 与带 userinfo 的 upstream 认证写入宿主私有 0600 JSON 文件、只读挂载进代理容器；
+    docker run argv/Config.Args 里只有文件路径，没有 header 值/密码/users 明文。"""
     name = f"wk-px-{port}-{new_id()}"
     net = net_for_port(port)
-    hdr_args = ["--headers-json", json.dumps(extra_headers, ensure_ascii=False)] if extra_headers else []
+    url = urlsplit(str(upstream))
+    safe_upstream = str(upstream)
+    payload = {}
+    if extra_headers:
+        payload["headers"] = {str(k): str(v) for k, v in dict(extra_headers).items()}
+    if url.username is not None or url.password is not None:
+        payload["upstream_auth"] = {"username": unquote(url.username or ""), "password": unquote(url.password or "")}
+        host = url.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = "[" + host + "]"
+        safe_upstream = urlunsplit((url.scheme, host + (f":{url.port}" if url.port else ""), url.path, url.query, url.fragment))
+    secret_mount_args, secret_cli_args = [], []
+    if payload:
+        secdir = tempfile.mkdtemp(prefix="wk-pxsec-")
+        try:
+            os.chmod(secdir, 0o700)
+            spath = os.path.join(secdir, "secrets.json")
+            fd = os.open(spath, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            try:
+                os.chmod(spath, 0o600)
+            except OSError:
+                pass
+        except BaseException:
+            shutil.rmtree(secdir, ignore_errors=True)
+            raise
+        _PROXY_SECRETS[name] = secdir
+        secret_mount_args = ["-v", f"{secdir}:/run/wk-secrets:ro"]
+        secret_cli_args = ["--secrets-file", "/run/wk-secrets/secrets.json"]
     try:
         if docker("network", "inspect", net).returncode != 0:
             docker("network", "create", "--internal", net, check=True)
         _PROXY_NETS[name] = net
         run_args = ["run", "-d", "--name", name, *docker_user(), "-p", f"127.0.0.1:{port}:8080",
-                    "-v", f"{HERE}:/app:ro", "-v", f"{log_dir}:/logs"]
+                    "-v", f"{HERE}:/app:ro", "-v", f"{log_dir}:/logs", *secret_mount_args]
         if tag_token:
             run_args += ["-e", "WK_TAG_TOKEN"]  # 只写变量名：值从 docker CLI 进程环境里取，不进命令行
         run_args += ["--entrypoint", "python3", image or IMAGE, "/app/usage_proxy.py", "--port", "8080", "--bind", "0.0.0.0",
-                     "--log", f"/logs/{log_name}", "--upstream", upstream,
-                     *(["--inject-usage"] if inject_usage else []), *hdr_args,
+                     "--log", f"/logs/{log_name}", "--upstream", safe_upstream,
+                     *(["--inject-usage"] if inject_usage else []), *secret_cli_args,
+                     "--error-marker", f"/logs/{log_name}.errors.jsonl",
                      *(["--tag-token-env", "WK_TAG_TOKEN"] if tag_token else [])]
         _docker_env(run_args, {"WK_TAG_TOKEN": tag_token} if tag_token else None)
         docker("network", "connect", "--alias", f"px{port}", net, name, check=True)
@@ -616,6 +792,9 @@ def docker_start_proxy(port, log_dir, log_name, upstream, inject_usage=False, ex
             docker_stop_proxy(name)
         except (OSError, subprocess.SubprocessError):
             pass
+        sd = _PROXY_SECRETS.pop(name, None)
+        if sd:
+            shutil.rmtree(sd, ignore_errors=True)
         raise
     return name
 
@@ -631,6 +810,9 @@ def _docker_env(args, extra_env=None, timeout=600):
 
 def docker_stop_proxy(name):
     docker("rm", "-f", name)
+    secdir = _PROXY_SECRETS.pop(name, None)
+    if secdir:
+        shutil.rmtree(secdir, ignore_errors=True)
     net = _PROXY_NETS.pop(name, None)
     if net:
         docker("network", "rm", net)  # 还有容器挂着时会失败，无所谓：下次同端口复用
@@ -638,11 +820,17 @@ def docker_stop_proxy(name):
 
 def docker_cli_env(cfg, env):
     """跑 docker CLI 时用的环境：当前路由的密钥只放在 docker CLI 进程的环境里，docker_cmd 里只写 `-e 名字`，
-    密钥明文不进命令行（ps / docker inspect 的 Args 看不到）。审计 R-14。"""
+    密钥明文不进命令行（ps / docker inspect 的 Args 看不到）。审计 R-14 / RT-05：cfg.env 的值同样只经环境传。"""
     out = dict(os.environ)
     key = provider_spec(cfg)["api_key_env"]
     if env and env.get(key):
         out[key] = env[key]
+    for k in (cfg.get("env") or {}):
+        k = str(k)
+        if is_private_env(k):
+            continue
+        if env and k in env:
+            out[k] = str(env[k])
     return out
 
 
@@ -663,6 +851,7 @@ def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt, javascript=Fals
     当前路由的密钥只写 `-e 名字`：跑这条命令时要用 docker_cli_env(cfg, env) 作为 docker CLI 的环境。"""
     cpatches = [C_STATE + "/c/" + os.path.basename(p) for p in patches]
     active_key = provider_spec(cfg)["api_key_env"]
+    cfg_env_keys = {str(k) for k in (cfg.get("env") or {}) if not is_private_env(str(k))}
     envs = []
     allow_keys = list(NET_BLOCK_ENV) + [active_key, "DSH_PERMISSION_MODE", "DSH_TELEMETRY_MODE"] + list((cfg.get("env") or {}))
     seen_k = set()
@@ -676,11 +865,19 @@ def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt, javascript=Fals
             if k in env:
                 envs += ["-e", k]  # 值从 docker CLI 的环境里取（docker_cli_env），不把明文写进命令行
             continue
+        if k in cfg_env_keys:
+            if k in env:
+                envs += ["-e", k]  # 审计 RT-05：cfg.env 的字面值也不进 argv，由 docker_cli_env 注入 docker CLI 环境
+            continue
         if k in env:
             envs += ["-e", f"{k}={env[k]}"]
     cmd = ["docker", "run", "--rm", "--name", f"wk-{rid}", "--network", net or NET, *docker_user(),
            "--tmpfs", "/tmp", "-e", "HOME=/tmp/u", "-e", f"DSH_HOME={C_HOME}", *envs,
-           "-v", f"{wdir}:{C_WORK}", *docker_home_mounts(cfg, prof), "-v", f"{sdir}:{C_STATE}",
+           "-v", f"{wdir}:{C_WORK}", *docker_home_mounts(cfg, prof),
+           # 审计 RT-01：覆盖层 c/ 只读；会话 s/ 与存储 t/ 是独立可写卷；宿主 events.jsonl 捕获在容器外
+           "-v", f"{os.path.join(sdir, 'c')}:{C_STATE}/c:ro",
+           "-v", f"{os.path.join(sdir, 's')}:{C_STATE}/s",
+           "-v", f"{os.path.join(sdir, 't')}:{C_STATE}/t",
            "-w", C_WORK, cfg.get("_docker_image", IMAGE)]
     if javascript:
         cmd += ["sh", "-c", 'if [ ! -e node_modules ]; then ln -s /opt/nodekit/node_modules node_modules || exit; fi; exec "$@"', "sh"]

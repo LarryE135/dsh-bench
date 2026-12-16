@@ -18,8 +18,93 @@ env:
   SELFTEST_MAX_NO_ORACLE_SKIP_JS: '0'   # 与 ci.yml 保持一致
 
 jobs:
+  mem-bench:
+    name: mem-bench 十模块回归（发布复验）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: 十模块全量回归（对 tag 源码重跑 unittest/check-modules，不只看 CI job 存在）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd mem-bench
+          python -X utf8 -B cli.py check-modules --runs-dir work/release-report
+          python -X utf8 -B - <<'PY'
+          import json
+          report = json.load(open("work/release-report/modules.json", encoding="utf-8"))
+          counts = report.get("counts") or {}
+          assert report.get("state") == "complete", report.get("state")
+          assert report.get("passed") is True, "mem-bench 全量回归未通过"
+          assert counts.get("pass", 0) > 0 and counts.get("fail") == 0 and counts.get("error") == 0, counts
+          modules = report.get("modules") or {}
+          assert len(modules) == 10, sorted(modules)
+          for name, row in modules.items():
+              assert row.get("worker_ok") is True, name
+              rc = row.get("counts") or {}
+              assert rc.get("fail") == 0 and rc.get("error") == 0 and rc.get("pass", 0) > 0, (name, rc)
+          system = report.get("platform")
+          limit = {"Linux": 2, "Windows": 15}.get(system)
+          assert limit is not None, system
+          assert counts.get("skip", 0) <= limit, f"{system} 上跳过 {counts.get('skip')} 项，超过平台上限 {limit}"
+          print(f"mem-bench {system} / Python {report.get('python')}: {counts}（skip 上限 {limit}）")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mem-bench-release-${{ matrix.os }}
+          path: mem-bench/work/release-report/modules.json
+          if-no-files-found: error
+
+  mem-bench-merge:
+    name: 合并并严格校验 mem-bench 双平台报告
+    needs: mem-bench
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mem-bench-release-ubuntu-24.04
+          path: downloads/ubuntu
+      - uses: actions/download-artifact@v4
+        with:
+          name: mem-bench-release-windows-latest
+          path: downloads/windows
+      - name: 按测试 ID 严格合并并校验 state/passed/counts/inputs（fail/error/skip 必须为 0）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd mem-bench
+          python -X utf8 -B cli.py check-modules --merge ../downloads/ubuntu/modules.json ../downloads/windows/modules.json --require-all --runs-dir work/release-merged
+          python -X utf8 -B - <<'PY'
+          import json
+          m = json.load(open("work/release-merged/modules.json", encoding="utf-8"))
+          c = m.get("counts") or {}
+          assert m.get("kind") == "merge" and m.get("state") == "complete" and m.get("passed") is True
+          assert c.get("fail") == 0 and c.get("error") == 0 and c.get("skip") == 0 and c.get("pass", 0) > 0, c
+          inputs = m.get("inputs") or []
+          assert len(inputs) == 2 and any(x.startswith("Linux") for x in inputs) and any(x.startswith("Windows") for x in inputs), inputs
+          assert len(m.get("modules") or {}) == 10
+          print("mem-bench 严格合并通过：", c, inputs)
+          PY
+
   build-and-publish:
     name: 校验、打包并发布解压即用压缩包
+    needs: [mem-bench, mem-bench-merge]
     runs-on: ubuntu-24.04
     concurrency:
       group: release-${{ inputs.tag || github.ref_name }}
@@ -72,7 +157,7 @@ jobs:
           fi
       - name: 该提交的 CI 必须已全绿（门禁不弱于 ci.yml）
         # 要求 tag 指向的提交上已有一次 ci.yml 运行：conclusion=success，且 ci.yml 里的每个 job
-        # （含 Windows 兼容、离线演练、JS 判分、Docker）都成功。还没跑或没跑完就拒绝发版。
+        # （含 Windows 兼容、离线演练、JS 判分、Docker、mem-bench 十模块矩阵与严格合并）都成功。还没跑或没跑完就拒绝发版。
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python tools/check_package.py --require-ci-green "$(git rev-parse HEAD)" --repo "$GITHUB_REPOSITORY"
@@ -97,14 +182,21 @@ jobs:
           if not m or int(m.group(1)) > int(sys.argv[1]):
               sys.exit(f"无参考解的题数超过上限 {sys.argv[1]}：{m.group(0) if m else '找不到计数'}")
           PY
-          python bench/mock/rehearse.py --tasks 10
-      - name: 打包解压即用压缩包并复验
+          python bench/mock/rehearse.py --tasks 44 --three-arm
+      - name: 打包解压即用压缩包并复验（与 ci.yml 相同的确定性打包门禁）
         id: pack
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
+          set -euo pipefail
           OUT="dist/dsh-bench-${TAG}.zip"
           python tools/pack_package.py --out "${OUT}" --sha256
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          python tools/check_package.py --zip "${OUT}"
+          mkdir -p "$RUNNER_TEMP/pack-check"
+          OUT2="$RUNNER_TEMP/pack-check/dsh-bench-${TAG}.zip"
+          python tools/pack_package.py --out "${OUT2}" --sha256
+          cmp "${OUT}" "${OUT2}"
           git rev-parse HEAD > dist/SOURCE_COMMIT.txt
           printf 'zip=%s\n' "$OUT" >> "$GITHUB_OUTPUT"
           # 解压到干净目录实测：确认解压后无需 git 即可直接运行自检

@@ -67,7 +67,7 @@ def register(sub, adapter_args, resolve):
 
 def _folder(folder, prefix):
     parent = (Path.cwd() / "work" / "lab" if folder is None else folder).resolve()
-    if any(parent.is_relative_to(ROOT / sub) for sub in ("datasets", "spec", "examples", "adapters")):
+    if any(parent.is_relative_to(ROOT / sub) for sub in ("datasets", "spec", "examples", "adapters", "harness", "docs", "judges", "scoring", "tests", ".git")):
         raise ValueError("Do not write lab files into dataset, spec or plugin directories")
     if folder is None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -187,7 +187,13 @@ def run_lab(args, resolve):
     except KeyboardInterrupt:
         finish(report, interrupted=True)
         print("[STOP] Interrupted. Saved completed pairs and available partial evidence separately.")
-    except Exception as exc:
+    except BaseException as exc:
+        # SystemExit from an in-process --adapter used to escape this handler,
+        # leaving lab.json in state=running and returning the adapter's exit
+        # code.  Convert every non-KeyboardInterrupt BaseException into a
+        # recorded error so the CLI returns 2 and still publishes a report.
+        if isinstance(exc, GeneratorExit):
+            raise
         finish(report)
         report["state"] = "error"
         report["error"] = {"phase": phase, "type": type(exc).__name__}

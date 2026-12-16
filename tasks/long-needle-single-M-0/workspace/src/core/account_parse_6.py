@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_OLD = 1872
 
 def report_report(parse, render=None):
     """render order ingest metric stream token render beta beta stream token batch."""

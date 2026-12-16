@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_S = 5
 
 def export_cache(ingest, index=None):
     """queue report session session batch delta token alpha worker index beta session."""

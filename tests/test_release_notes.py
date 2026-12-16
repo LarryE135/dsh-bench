@@ -203,3 +203,62 @@ def test_release_workflow_uses_generated_notes():
     wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "--generate-notes" not in wf
     assert "tools/release_notes.py" in wf and "--notes-file" in wf
+
+
+def _fence_balanced(text):
+    """独立校验：每段围栏成对，闭合行与开围栏同字符、长度不短于开围栏且后面只有空白。"""
+    fence = None
+    for line in text.split("\n"):
+        m = rn.FENCE_RX.match(line)
+        if not m:
+            continue
+        mark = m.group(1)
+        if fence is None:
+            fence = mark
+        elif mark[0] == fence[0] and len(mark) >= len(fence) and not line.strip()[len(mark):].strip():
+            fence = None
+    return fence is None
+
+
+@pytest.mark.parametrize("ticks", [3, 4, 8, 10, 12, 20])
+@pytest.mark.parametrize("limit", [300, 1000, 3000])
+def test_truncate_long_code_fences_stays_valid_and_within_limit(ticks, limit):
+    """MT-F5：合法长围栏（尤其 12 个反引号）截断时不能 AssertionError，且补齐同长度围栏。"""
+    fence = "`" * ticks
+    inner = "```python\nprint('内层示例')\n```\n" if ticks > 3 else ""
+    body = ("## 2.1.0 — 2027-01-05\n\n正文段落。\n\n" + fence + "text\n" + inner
+            + ("echo 很长的说明\n" * 700) + fence + "\n\n## 2.0.0\n\n- 旧\n")
+    out = rn.build_notes("2.1.0", body, repo="o/r", limit=limit)
+    assert isinstance(out, str) and len(out) <= limit
+    assert "已截断" in out and "https://github.com/o/r/blob/v2.1.0/CHANGELOG.md" in out
+    head = out.split("\n---\n\n正文超过")[0]
+    assert _fence_balanced(head), head[-400:]
+    # 截断说明之后不再有未闭合围栏；整份正文也必须平衡
+    assert _fence_balanced(out)
+
+
+def test_truncate_cut_inside_opening_fence_line_is_valid():
+    """截断点落在开围栏行中间（整行放不下）时只保留截断说明，不产生半个围栏。"""
+    body = "`" * 300 + "\n" + "x" * 5000
+    out = rn.truncate(body, 250, "https://example.com/c")
+    assert len(out) <= 250 and _fence_balanced(out)
+    assert "`" * 50 not in out  # 没有把被切了一半的开围栏行留下来
+    assert "已截断" in out
+
+
+def test_truncate_limit_too_small_raises_notes_error_not_assertion():
+    with pytest.raises(rn.NotesError, match="太小"):
+        rn.truncate("x" * 1000, 20, "https://example.com/c")
+
+
+def test_truncate_exact_limit_not_truncated_and_long_fence_closure_length():
+    prefix = "## 2.1.0\n\n正文\n\n"
+    fence = "`" * 12
+    body = prefix + fence + "text\n" + ("echo x\n" * 400) + fence + "\n"
+    full = rn.truncate(body, len(body), "u")
+    assert full == body and "已截断" not in full
+    out = rn.truncate(body, 1000, "u")
+    head = out.split("\n\n---\n\n正文超过")[0]
+    assert len(out) <= 1000 and _fence_balanced(head)
+    # 截在 12 反引号围栏内部时，最后一行必须是 12 个反引号的闭合围栏（不是 3 个）
+    assert head.split("\n")[-1] == fence

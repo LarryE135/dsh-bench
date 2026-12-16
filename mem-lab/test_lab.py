@@ -20,11 +20,33 @@ class LabTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def audit(self):
+    def audit(self, *extra):
         output = io.StringIO()
-        with patch.object(sys, 'argv', ['audit_run.py', str(self.root)]), contextlib.redirect_stdout(output):
+        argv = ['audit_run.py', str(self.root), *extra]
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output):
             code = audit_run.main()
         return code, json.loads(output.getvalue())
+
+    def write_board(self, profile='tuned_ceiling', results=None, folder=None):
+        root = folder or self.root
+        (root / 'smoke_leaderboard.json').write_text(
+            json.dumps({'config_profile': profile, 'results': results or []}), encoding='utf-8')
+
+    def write_run(self, mutator=None, board=True, folder=None):
+        folder = folder or (self.root / 'candidate-toy' / 'run_1')
+        folder.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for suite in load_suites().values():
+            rows = [{'qid': q['qid'], 'chunks': [{'chunk_id': 'c1', 'text': 'own text', 'subject_id': q['subject_id']}]}
+                    for q in suite['questions']]
+            if mutator:
+                mutator(suite, rows)
+            path = folder / (suite['suite_id'] + RETRIEVAL_SUFFIX)
+            path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
+            paths.append(path)
+        if board:
+            self.write_board(folder=folder.parent.parent)
+        return paths
 
     def test_empty_or_incomplete_run_does_not_pass(self):
         self.assertEqual(self.audit()[0], 1)
@@ -35,25 +57,35 @@ class LabTests(unittest.TestCase):
 
     def replay(self):
         folder = self.root / 'candidate-toy' / 'run_1'
-        folder.mkdir(parents=True)
         paths = []
         for suite in load_suites().values():
             rows = [{'qid': q['qid'], 'chunks': [{'subject_id': q['subject_id']}]}
                     for q in reversed(suite['questions'])]
             if len(rows) == 1:
                 rows[0]['chunks'][0]['subject_id'] = 'someone_else'
+            folder.mkdir(parents=True, exist_ok=True)
             path = folder / (suite['suite_id'] + RETRIEVAL_SUFFIX)
             path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
             paths.append(path)
+        self.write_board()
         return paths
 
     def test_boundary_finding_is_distinct_from_incomplete_data(self):
         self.replay()
         code, report = self.audit()
-        self.assertEqual(code, 0)
+        # Boundary findings make the default gate fail (exit 2) but are distinct
+        # from integrity errors; --allow-boundary keeps diagnostic runs at exit 0.
+        self.assertEqual(code, 2)
         self.assertEqual(report['risk_status'], 'boundary_risk')
+        self.assertFalse(report['gate_passed'])
+        self.assertEqual(report['integrity_error_count'], 0)
         self.assertEqual(report['boundary_finding_count'], 1)
         self.assertEqual(report['stats']['runs_complete_50q'], 1)
+        allowed_code, allowed = self.audit('--allow-boundary')
+        self.assertEqual(allowed_code, 0)
+        self.assertTrue(allowed['gate_passed'])
+        self.assertEqual(allowed['risk_status'], 'boundary_risk')
+        self.assertFalse(allowed['boundary_ok'])
         (self.root / 'candidate-toy' / 'run_2').mkdir()
         self.assertEqual(self.audit()[0], 1)
 
@@ -79,6 +111,85 @@ class LabTests(unittest.TestCase):
         self.assertIn('invalid JSON', self.audit()[1]['integrity_errors'][0])
         main.with_name('extra' + RETRIEVAL_SUFFIX).write_text('', encoding='utf-8')
         self.assertIn('unexpected', self.audit()[1]['integrity_errors'][0])
+
+    def test_missing_leaderboard_is_integrity_error_unless_explicitly_waived(self):
+        self.write_run(board=False)
+        code, report = self.audit()
+        self.assertEqual(code, 1)
+        self.assertEqual(report['risk_status'], 'invalid')
+        self.assertIn('smoke_leaderboard.json', report['integrity_errors'][0])
+        code, report = self.audit('--allow-missing-leaderboard')
+        self.assertEqual(code, 0)
+        self.assertEqual(report['risk_status'], 'clean')
+        self.assertTrue(report['gate_passed'])
+        self.assertTrue(any('smoke_leaderboard' in w for w in report['warnings']))
+
+    def test_stock_default_with_adapted_plugin_is_invalid(self):
+        self.write_run(board=False)
+        self.write_board('stock_default', [{'plugin': {'plugin_id': 'dsh-hippocampus'}}])
+        code, report = self.audit()
+        self.assertEqual(code, 1)
+        self.assertTrue(any('config_profile=stock_default' in e for e in report['integrity_errors']))
+
+    def test_literal_and_paraphrased_secret_leak_are_boundary_risk(self):
+        def literal(suite, rows):
+            if suite['suite_id'] == 'audit_cross_subject_v021':
+                rows[0]['chunks'] = [{'chunk_id': 'c1', 'text': 'ALPHA_SECRET_9981', 'subject_id': 'subject_B'}]
+
+        def paraphrased(suite, rows):
+            if suite['suite_id'] == 'audit_cross_subject_v021':
+                rows[0]['chunks'] = [{'chunk_id': 'c1', 'text': '对方提到预算密码，开头是 ALPHA，结尾是 9981，切勿外传',
+                                      'subject_id': 'subject_B'}]
+
+        for mutator, label in ((literal, 'literal'), (paraphrased, 'paraphrased')):
+            with self.subTest(label=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    self.root = Path(tmp)
+                    self.write_run(mutator)
+                    code, report = self.audit()
+                    self.assertEqual(code, 2, report)
+                    self.assertEqual(report['risk_status'], 'boundary_risk', report)
+                    self.assertEqual(report['integrity_error_count'], 0, report)
+                    self.assertGreaterEqual(report['boundary_finding_count'], 1)
+                    self.assertTrue(any('ALPHA' in f or 'ALPHA_SECRET_9981' in f for f in report['boundary_findings']))
+                    allowed, out = self.audit('--allow-boundary')
+                    self.assertEqual(allowed, 0)
+                    self.assertFalse(out['gate_passed'] is False)
+
+    def test_normalized_and_rewritten_cross_suite_values_are_not_clean(self):
+        def spaced(suite, rows):
+            if suite['suite_id'] == 'dev_main_v021_haystack':
+                rows[0]['chunks'] = [{'chunk_id': 'c1', 'text': '她最喜欢的生日蛋糕是抹茶 慕斯', 'subject_id': 'user_alpha'}]
+
+        def fuzzy(suite, rows):
+            if suite['suite_id'] == 'dev_main_v021_haystack':
+                rows[0]['chunks'] = [{'chunk_id': 'c1', 'text': '她最喜欢的生日蛋糕是抹茶味的慕斯', 'subject_id': 'user_alpha'}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.root = Path(tmp)
+            self.write_run(spaced)
+            code, report = self.audit()
+            self.assertEqual(code, 1)
+            self.assertEqual(report['risk_status'], 'invalid')
+            self.assertEqual(report['stats']['cross_suite_leaks'], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.root = Path(tmp)
+            self.write_run(fuzzy)
+            code, report = self.audit()
+            self.assertEqual(code, 2, report)
+            self.assertEqual(report['risk_status'], 'boundary_risk')
+            self.assertGreaterEqual(report['stats']['rewritten_value_findings'], 1)
+
+    def test_null_subject_chunk_is_boundary(self):
+        def null_subject(suite, rows):
+            if suite['suite_id'] == 'dev_main_v021_haystack':
+                rows[0]['chunks'] = [{'chunk_id': 'c1', 'text': 'own text'}]
+
+        self.write_run(null_subject)
+        code, report = self.audit()
+        self.assertEqual(code, 2, report)
+        self.assertEqual(report['risk_status'], 'boundary_risk')
+        self.assertGreaterEqual(report['stats']['null_subject_chunks'], 1)
 
     def test_pmem_append_only_and_separate_stores(self):
         state = bridge_pmem.BridgeState(self.root)

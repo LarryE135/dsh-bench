@@ -8,7 +8,7 @@
 用法：python answers.py pack   <tasks_dir>    # 把各题 hidden/ 收进 _answers.bin 并删除 hidden/
       python answers.py unpack <tasks_dir>    # 反过来（维护题目时用）
 """
-import contextlib, io, json, os, shutil, sys, tempfile, uuid, zipfile
+import contextlib, io, json, os, re, shutil, stat, sys, tempfile, uuid, zipfile
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -22,6 +22,115 @@ KEY = (os.environ.get("DSHB_KEY") or "DSH-Bench-v1|20261103|not-a-secret").encod
 PACK = "_answers.bin"
 CLEANUP_DIR = ".answers_cleanup"
 _OFFICE_PROMPTS = ("任务说明.md", "prompt.md", "PROMPT.md", "instructions.md", "README.md")
+
+
+class PackEntryError(ValueError):
+    """答案包条目名/类型不合法：绝对路径、盘符、..、NUL、反斜杠、链接等（审计 G-F05）。"""
+
+
+def member_parts(name, *, min_parts=1):
+    """把 ZIP 成员名拆成安全的相对路径段；任何可能逃出目标目录的写法一律拒绝。
+
+    拒绝 NUL、反斜杠、绝对路径（/ 开头、// UNC）、Windows 盘符（C:）、空段、"." 与 ".." 段。
+    返回的每段都只是普通文件名/目录名；调用方再逐级 no-follow 落盘（见 _write_member）。"""
+    if not isinstance(name, str) or not name or "\x00" in name:
+        raise PackEntryError("条目名为空或含 NUL")
+    if "\\" in name:
+        raise PackEntryError(f"条目名含反斜杠：{name!r}")
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        raise PackEntryError(f"条目名是绝对路径/盘符：{name!r}")
+    parts = name.split("/")
+    if parts[-1] == "":
+        raise PackEntryError(f"条目名以 / 结尾（目录条目或空文件名）：{name!r}")
+    for p in parts:
+        if p in ("", ".", ".."):
+            raise PackEntryError(f"条目名含空段、. 或 ..：{name!r}")
+        if re.match(r"^[A-Za-z]:", p):
+            raise PackEntryError(f"条目名段含盘符：{name!r}")
+    if len(parts) < min_parts:
+        raise PackEntryError(f"条目名缺少题号段：{name!r}")
+    return parts
+
+
+def _check_zipinfo(info):
+    """拒绝链接/设备等非普通文件条目（ZIP external_attr 高 16 位是 Unix mode；0 表示未记录）。"""
+    mode = (info.external_attr >> 16) & 0xFFFF
+    kind = stat.S_IFMT(mode)
+    if kind and kind not in (stat.S_IFREG, stat.S_IFDIR):
+        raise PackEntryError(f"条目不是普通文件（mode={oct(mode)}）：{info.filename!r}")
+    if info.filename.endswith("/"):
+        raise PackEntryError(f"条目是目录：{info.filename!r}")
+    if stat.S_ISLNK(mode):
+        raise PackEntryError(f"条目是符号链接：{info.filename!r}")
+    return info
+
+
+def _safe_members(z):
+    """校验并列出整个包：[(ZipInfo, parts)]；任一恶意/畸形条目都让整包拒绝（fail closed）。"""
+    out = []
+    for info in z.infolist():
+        _check_zipinfo(info)
+        out.append((info, member_parts(info.filename, min_parts=2)))
+    return out
+
+
+def _open_new_file(root, parts, *, replace=False):
+    """在 root 下逐级 no-follow 地建目录并打开最终文件，返回 fd。任何一级是软链都拒绝。"""
+    root_real = os.path.realpath(root)
+    cur = root_real
+    for p in parts[:-1]:
+        nxt = os.path.join(cur, p)
+        try:
+            st = os.lstat(nxt)
+        except FileNotFoundError:
+            os.mkdir(nxt, 0o700)
+            st = os.lstat(nxt)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise PackEntryError(f"目标路径的父级不是普通目录（或为软链）：{nxt}")
+        cur = nxt
+    dst = os.path.join(cur, parts[-1])
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    if replace:
+        try:
+            st = os.lstat(dst)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise PackEntryError(f"目标已存在且不是普通文件：{dst}")
+        flags |= os.O_TRUNC
+    else:
+        flags |= os.O_EXCL
+    fd = os.open(dst, flags, 0o600)
+    real = os.path.realpath(dst)
+    try:
+        inside = os.path.commonpath([real, root_real]) == root_real
+    except ValueError:
+        inside = False
+    if not inside:
+        os.close(fd)
+        raise PackEntryError(f"目标逃出视图目录：{dst}")
+    return fd
+
+
+def _write_member(root, parts, data, *, replace=False):
+    fd = _open_new_file(root, parts, replace=replace)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def hidden_from_pack(tasks_dir, tid):
+    """只读地从答案包取某题 hidden/ 的原始内容 {相对路径: bytes}；没有答案包返回 None。
+
+    供外部套件指纹（审计 G-F08）在不解包、不落盘的前提下纳入隐藏测试/真值哈希。"""
+    z = _load(tasks_dir)
+    if z is None:
+        return None
+    out = {}
+    for info, parts in _safe_members(z):
+        if parts[0] == tid:
+            out["/".join(parts[1:])] = z.read(info)
+    return out
 
 
 def _xor(b):
@@ -80,8 +189,8 @@ def pack(tasks_dir):
     packed_entries = set()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         if old:  # 保留已打包的题（增量加入新题，例如 GPQA）
-            for info in old.infolist():
-                tid = info.filename.split("/", 1)[0]
+            for info, parts in _safe_members(old):  # 旧包也按不可信输入处理（审计 G-F05）
+                tid = parts[0]
                 if tid.startswith(".") or not os.path.isdir(os.path.join(tasks_dir, tid)):
                     continue  # 题已从磁盘删掉（例如查出许可问题）：答案也要一起消失
                 if not os.path.isdir(os.path.join(tasks_dir, tid, "hidden")):
@@ -96,7 +205,10 @@ def pack(tasks_dir):
             for root, _, files in os.walk(hid):
                 for f in files:
                     full = os.path.join(root, f)
+                    if os.path.islink(full) or not os.path.isfile(full):
+                        raise PackEntryError(f"hidden/ 里只能打包普通文件（链接/设备一律拒绝）：{full}")
                     arc = f"{tid}/" + os.path.relpath(full, hid).replace(os.sep, "/")
+                    member_parts(arc, min_parts=2)
                     z.write(full, arc)
                     packed_entries.add(arc)
             packed_hidden.append((tid, hid)); n += 1
@@ -143,10 +255,10 @@ def pack(tasks_dir):
 
 def unpack(tasks_dir):
     z = _load(tasks_dir)
-    for info in z.infolist():
-        tid, rel = info.filename.split("/", 1)
-        dst = os.path.join(tasks_dir, tid, "hidden", rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True); open(dst, "wb").write(z.read(info))
+    # 先整包校验、读出全部内容，再逐级 no-follow 落盘：任何越界条目在写第一个字节前就拒绝（审计 G-F05）
+    members = [(parts, z.read(info)) for info, parts in _safe_members(z)]
+    for parts, data in members:
+        _write_member(tasks_dir, [parts[0], "hidden", *parts[1:]], data, replace=True)
     os.remove(os.path.join(tasks_dir, PACK))
     _CACHE.clear()
     print("unpacked —— 注意：_answers.bin 已被删除、答案现在是 tasks/<题>/hidden/ 明文；"
@@ -165,15 +277,9 @@ def view(tdir):
     is_office = (not is_standard) and os.path.isfile(os.path.join(tdir, "task_manifest.json")) and os.path.isdir(os.path.join(tdir, "inputs"))
     if is_standard and os.path.isdir(os.path.join(tdir, "hidden")):
         yield tdir; return
-    # 权限收到 0700：判分用的明文 hidden/ 不能给同机其他用户看（同用户的被测代码仍能读，
-    # 这一条只有容器/沙箱才挡得住，见 docs/audit-v1.0.0.md 的 known issue）
-    _base = os.path.join(tempfile.gettempdir(), "dshb_grade")
-    os.makedirs(_base, exist_ok=True)
-    try:
-        os.chmod(_base, 0o700)
-    except OSError:
-        pass
-    tmp = tempfile.mkdtemp(prefix="g_", dir=_base)
+    # 每次直接在系统临时目录里建唯一的 0700 私有视图（审计 G-F10：不再共用固定名 /tmp/dshb_grade，
+    # 避免别的本地用户预建软链/可写目录来劫持或偷看隐藏答案）
+    tmp = tempfile.mkdtemp(prefix="dshb_grade_view_")
     try:
         if is_office:
             mf_src = os.path.join(tdir, "task_manifest.json")
@@ -196,14 +302,14 @@ def view(tdir):
         if not is_standard:
             raise FileNotFoundError(f"无法识别的题目目录布局（缺少 task.json 或 task_manifest.json+inputs/）：{tdir}")
         z = _load(os.path.dirname(tdir)); tid = os.path.basename(tdir)
+        member_parts(tid, min_parts=1)
         shutil.copy(os.path.join(tdir, "task.json"), tmp)
         if os.path.isdir(os.path.join(tdir, "workspace")):  # 少数判分器要对照原始输入
             shutil.copytree(os.path.join(tdir, "workspace"), os.path.join(tmp, "workspace"))
         if z:
-            for info in z.infolist():
-                if info.filename.startswith(tid + "/"):
-                    dst = os.path.join(tmp, "hidden", info.filename[len(tid) + 1:])
-                    os.makedirs(os.path.dirname(dst), exist_ok=True); open(dst, "wb").write(z.read(info))
+            for info, parts in _safe_members(z):
+                if parts[0] == tid:
+                    _write_member(tmp, ["hidden", *parts[1:]], z.read(info))
         yield tmp
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

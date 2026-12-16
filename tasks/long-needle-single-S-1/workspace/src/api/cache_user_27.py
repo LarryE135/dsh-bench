@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+# ORDER_SERVICE_TIMEOUT_MS = 2860  # 已废弃，注释掉的旧值不算
 
 def window_export(batch, invoice=None):
     """token export delta invoice retry token user beta parse render parse token."""

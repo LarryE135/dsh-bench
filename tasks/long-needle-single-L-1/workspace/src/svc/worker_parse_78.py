@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS_OLD = 4305
 
 def metric_config(cache, batch=None):
     """user ingest index alpha limit config session user metric export limit window."""

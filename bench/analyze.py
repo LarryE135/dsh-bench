@@ -101,6 +101,17 @@ def _nonnegative_number(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
 
 
+UNCLASSIFIED_DIMENSION = "未分类"
+
+
+def dimension_label(rec):
+    """分维度汇总用的维度名：旧账本/极简记录缺少 dimension 时归入「未分类」，报告照常输出（审计 S-F4）。"""
+    d = rec.get("dimension") if isinstance(rec, dict) else None
+    if d is None or (isinstance(d, str) and not d.strip()):
+        return UNCLASSIFIED_DIMENSION
+    return d if isinstance(d, str) else str(d)
+
+
 def is_usable(r):
     return outcomes.usable(r)
 
@@ -796,9 +807,17 @@ def diagnostics(recs):
     real_comp_runs = []
     llm_retries = 0
     event_read_errors = Counter()
+    session_partial_runs = 0
+    untrusted_fields = Counter()
     for r in rs:
         ev = r.get("events") if isinstance(r.get("events"), dict) else {}
         event_read_errors.update((ev.get("event_read_errors") or {}).values())
+        # 审计 S-F1：会话目录在作答期可写，来自会话的诊断字段标为不可信；读取不完整单独计数。
+        if ev.get("session_partial") is True:
+            session_partial_runs += 1
+        for _uf in ev.get("untrusted_fields") or []:
+            if isinstance(_uf, str) and _uf:
+                untrusted_fields[_uf] += 1
         ev_tool_calls += int(ev.get("tool_calls_ev") or 0)
         ev_tool_dur_ms += float(ev.get("tool_dur_ms_total") or 0.0)
         ev_tool_errors += int(ev.get("tool_errors") or 0)
@@ -869,6 +888,8 @@ def diagnostics(recs):
         "real_comp_dur_s": round(real_comp_dur_s, 2),
         "llm_retries": llm_retries,
         "event_read_errors": dict(event_read_errors),
+        "session_partial_runs": session_partial_runs,
+        "untrusted_fields": dict(untrusted_fields),
         "tool_stats": tool_stats,
         "has_event_tools": bool(ev_tool_calls or pruned_count or real_comp_events or llm_retries),
     }
@@ -885,6 +906,8 @@ def mark_events_unavailable(dg):
     for k in EVENT_DIAG_KEYS:
         out[k] = None
     out["tool_stats"] = {}
+    out["session_partial_runs"] = 0
+    out["untrusted_fields"] = {}
     out["events_unavailable"] = True
     out["has_event_tools"] = False
     return out
@@ -908,7 +931,7 @@ def build_disagreement_rows(res, base_name):
             pb = sum(r["pass"] for r in brs) / len(brs)
             if abs(pa - pb) < 1e-9:
                 continue
-            dim = ars[0].get("dimension", "?")
+            dim = dimension_label(ars[0])
             aturn = sum(r["usage"].get("requests", 0) for r in ars) / len(ars)
             bturn = sum(r["usage"].get("requests", 0) for r in brs) / len(brs)
             apeak = max((r["usage"].get("peak_prompt", 0) for r in ars), default=0)
@@ -1408,6 +1431,13 @@ def main():
             L.append(f"\n> 上游（{hrow['arm']}）：{hrow['upstream_requests']} 次请求，非 2xx 或中途断开 {hrow['upstream_errors']} 次"
                      f"（{hrow['upstream_errors'] / max(hrow['upstream_requests'], 1) * 100:.1f}%；其中中途断开 {hrow['upstream_incomplete']} 次，"
                      "断开的请求按缺账处理）")
+    high_trust_excluded = [r for arm in excluded for r in excluded[arm]
+                           if (r.get("detail") or {}).get("high_trust") is False]
+    if high_trust_excluded:
+        message = (f"有 {len(high_trust_excluded)} 条记录未通过判分真隔离（detail.high_trust=false，见 G-F01/G-F02），"
+                   "已从计分与非劣效结论中排除；请升级判分器或仅将其视为诊断记录。")
+        report_data["meta"]["warnings"].append(message)
+        L.append(f"\n> ⚠ {message}\n")
     L.append("\n## 各臂总览\n")
     L.append("按有效作答次数汇总；各题遍次不等时，不等同于下方按题等权的配对主终点。\n")
     L.append("| 臂 | 次数 | 正确率 | 记账覆盖 | 缓存命中 tok | 普通输入 tok | 5 分钟写入 tok | 1 小时写入 tok | 输出 tok | 估算费用 " + CUR + " | 总耗时 h | 工具调用 | API 请求 | 每答对一题费用 " + CUR + " | 输出占费用 |")
@@ -1808,14 +1838,17 @@ def main():
                         f"{ts['avg_ms']:.1f} | {ts['dur_s']:.2f} | {ts['errors']} | {ts['pruned']} |"
                     )
         L.append("\n## 分维度（仅描述，题数少不做检验）\n")
-        dims = sorted({r["dimension"] for v in res.values() for r in v.values()})
+        missing_dim = sum(1 for v in res.values() for r in v.values() if dimension_label(r) == UNCLASSIFIED_DIMENSION)
+        if missing_dim:
+            warn(f"有 {missing_dim} 条可计分记录缺少 dimension 字段（旧账本/极简账本），分维度汇总归入「{UNCLASSIFIED_DIMENSION}」；记录不完整，仅描述。")
+        dims = sorted({dimension_label(r) for v in res.values() for r in v.values()})
         L.append("| 维度 | " + " | ".join(f"{arm} 正确率 / 费用{CUR}" for arm in sorted(res)) + " |")
         L.append("|---|" + "---|" * len(res))
         for dim in dims:
             cells = []
             drow = {"dimension": dim, "arms": {}}
             for arm in sorted(res):
-                rs = [r for r in res[arm].values() if r["dimension"] == dim]
+                rs = [r for r in res[arm].values() if dimension_label(r) == dim]
                 if rs:
                     apct = sum(r["pass"] for r in rs) / len(rs) * 100
                     u_rs = [r for r in rs if not r.get("usage_missing")]
@@ -1845,6 +1878,16 @@ def main():
             warning = f"臂 {arm} 有事件日志无法读取（{counts}），工具与会话统计覆盖可能不足。"
             report_data["meta"]["warnings"].append(warning)
             L.append(f"\n> {warning}\n")
+        if dg.get("session_partial_runs"):
+            warning = (f"臂 {arm} 有 {dg['session_partial_runs']} 次运行的会话事件日志读取不完整（截断/损坏或超限），"
+                       "会话侧统计覆盖可能不足。")
+            report_data["meta"]["warnings"].append(warning)
+            L.append(f"\n> ⚠ {warning}\n")
+        if dg.get("untrusted_fields"):
+            fields = "、".join(f"{k}×{v}" if v > 1 else k for k, v in sorted(dg["untrusted_fields"].items()))
+            warning = f"臂 {arm} 的以下事件级诊断值来自 agent 可写会话目录（不可信，仅作参考）：{fields}。"
+            report_data["meta"]["warnings"].append(warning)
+            L.append(f"\n> ⚠ {warning}\n")
     txt = "\n".join(L) + "\n"
     print(txt)
     if a.out:

@@ -9,7 +9,7 @@
 
 两套基准的题库、评测口径和成绩独立。记忆基准的[十模块检查](mem-bench/docs/MODULES.md)使用 Python 3.11+ 标准库，不需要模型密钥或主项目依赖。下文的版本号、题量和下载示例指 DSH-Bench 主项目。
 
-要接入记忆插件或准备人工标注，请看 [mem-lab 实验工具](mem-lab/README.md)、[双人盲标与校准手册](mem-lab/REVIEW.zh-CN.md)和 [20 个系统的非正式结果与限制](mem-lab/RESULTS.zh-CN.md)。
+要接入记忆插件或准备人工标注，请看 [mem-lab 实验工具](mem-lab/README.md)、[双人盲标与校准手册](mem-lab/REVIEW.zh-CN.md)和 [20 个系统的非正式结果与限制](mem-lab/RESULTS.zh-CN.md)。**结果限制**：`mem-lab/RESULTS.zh-CN.md` 里的全部数字、边界发现数、生命周期结论与「16 轮 800 条」均为作者自报、未随仓库发布、未独立复核的汇总；原始收据、检索 JSONL、烟测报告、评审导出、registry 与签名材料未随仓库发布，无法从仓库复算，不构成可独立核验的证据，不得用于排名、推荐、回归基线或正式成绩。
 
 - **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
@@ -79,7 +79,7 @@ export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.jso
 ### 方式二：从源码克隆
 
 - Python 3.9+，`pip install -r requirements.txt`
-- Node.js 20+、npm，以及一个可用的 `dsh`（headless CLI）：`dsh --version` 能跑。正式测试建议锁定已核实的版本；本轮离线验收用 `0.2.2-rc.5`
+- Node.js 20+、npm，以及一个可用的 `dsh`（headless CLI）：`dsh --version` 能跑。正式测试建议锁定已核实的版本；本轮离线验收用 `0.2.2-rc.5`。`docker/Dockerfile` 的 `DSH_VERSION` 默认值和 CI `docker-check` 的构建参数都已固定为该版本，并在断网容器内核对实际安装版本；基础镜像 digest、npm 传递依赖等残留漂移与升级办法见 [docker/README.md](docker/README.md)
 - 判分用到的 `pytest`（Python 题）、`openpyxl`（表格题）；`matplotlib` 只有画评分卡才需要
 
 ```bash
@@ -91,7 +91,7 @@ Windows 用 `.\run.bat` 代替 `./run.sh`。前者使用 `python` 并开启 UTF-
 
 ## 3. 跑起来
 
-**不调用在线模型的验证**：装好依赖后运行 `python bench/mock/rehearse.py --tasks 10 --three-arm`。临时副本中的两个同解臂应持平，空答卷臂应落后 100 个百分点，三臂用量相等。这是在测框架，不是插件排名。详见[多臂审计与复现](docs/audit-multi-arm.md)。
+**不调用在线模型的验证**：装好依赖后运行 `python bench/mock/rehearse.py --tasks 44 --three-arm`（默认 44 题，校准后 36 题/32 簇，跨 30 题/10 簇门槛）：同解臂持平并判为「是」，等费用的空答卷负对照为「未能证明」，三臂用量相等，同时覆盖 snapshot/`--baseline` 与评分卡 `--adjust holm/bonferroni`。小样本 `--tasks 10 --three-arm` 保留为快速回归，断言样本不足时不下结论（不能当成正式「是」路径）。临时副本中的两个同解臂应持平，空答卷臂应落后 100 个百分点，三臂用量相等。这是在测框架，不是插件排名。详见[多臂审计与复现](docs/audit-multi-arm.md)。
 
 ### 真实测试：先预览，再决定是否付费
 
@@ -150,7 +150,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 ### 开跑门禁、重跑与运行目录
 
-- **setup 通行证**：升级本审计版后请重新 `setup`。通过配置、保真、启动和题面检查时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希与保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、插件、DSH 版本或 `reasoning_effort`，实验 id 会变，要重新 `setup`。更改 `expect`、启用臂、平台或配置导出文件也会使校验失效。重新设置共享环境会更新验证批次，失败时旧通行证不能继续用。
+- **setup 通行证**：升级本审计版后请重新 `setup`。通过配置、保真、启动和题面检查时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希、已安装插件与预设内容、放行表、题集/题面指纹及保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、已安装插件/预设内容、`bench/fidelity_allow.yml`、题集/题面指纹、DSH 版本或 `reasoning_effort`，实验 id 会变或通行证失效，要重新 `setup`。更改 `expect`、启用臂、平台或配置导出文件也会使校验失效。重新设置共享环境会更新验证批次，失败时旧通行证不能继续用。
 - **`--unverified`**：确实要在没有通行证时开跑（例如 Docker 下启用臂声明了 `preset`，无法完成保真检查，不发通行证），给 `smoke` / `pre` / `stage1` / `stage2` 加 `--unverified`；新作答带 `unverified: true`，只能做诊断。缺少原始计划、验证或重抽证据的历史记录可以重评和描述，不能靠事后补配置升级成正式结论。
 - **`retry` 默认只清 `provider_error`**：明确的供应商故障不算有效作答，核对原因后可直接续跑，不需要先删记录：
 
@@ -254,16 +254,17 @@ dsh-bench/
 - **主终点**：每题先平均各遍的通过率，再等权平均候选臂减基准臂的差值 Δ。总览按作答次数汇总，不用于替代按题配对结果。每个候选臂与基准单独配对，评分卡只用所有有成绩臂的共同题。
 - **多臂判定**：题级和独立簇级各做 10000 次配对 bootstrap。默认整组标称水平 95%，有 m 个候选臂时，每一比较使用 `1−0.05/m` 的区间（Bonferroni）。两个候选臂即各 97.5%，缺测的计划臂不从校正数中扣除。两个下限均严格大于 −`margin`（默认 5 个百分点）且设计通过核对，才判非劣效。这并不证明两臂等效或候选臂更强。
 - **结论边界**：默认至少 30 道配对题和 10 个独立簇（`analyze.py --min-items N --min-clusters M`）。`quick`、`interim` 只作诊断。题目版本、评分标准、平台、遍次、计划题单或服务端模型不符，证据不全、同格多份有效答卷、基准全错、任一对照臂没有正常退出、存在未评/未验证/重抽记录或放松门槛时，不作正式非劣效宣称。请在开跑前固定停止点；`interim` 不能用来挑选最有利的停止时机。
-- **描述性指标**：按题符号检验、token/费用/耗时比、分维度表和评分卡。评分卡各轴 p 值用整簇双侧符号翻转检验，默认不校正；`scorecard.py --adjust holm` 或 `--adjust bonferroni` 对候选臂 × 轴的比较族校正 p 值，分差区间按 Bonferroni 放宽。费用比和 token 比只取双方遍次对齐且每遍都记账完整的题；以 `cost_n_items` 核对分母。
+- **描述性指标**：按题符号检验、token/费用/耗时比、分维度表和评分卡。评分卡各轴 p 值用整簇双侧符号翻转检验，默认不校正；`scorecard.py --adjust holm` 或 `--adjust bonferroni` 对候选臂 × 轴的比较族校正 p 值，分差区间按 Bonferroni 放宽。**综合分只对本次有题的内置维度等权平均**（不按题数加权；完整 `v1-core` 覆盖四个内置维度时每维 25%，`plugin-stress` 只有编程/日常办公两维时各 50%）；单独挂载的外部套件单列，不并入综合分。费用比和 token 比只取双方遍次对齐且每遍都记账完整的题；以 `cost_n_items` 核对分母。
 - **报告头**：写明全局并发 `max_parallel`、每臂槽数 `slots_per_arm`、`slot_shards` 与 reasoning 档位（运行记录未写时注明来源或「provider 默认档/未记录」）；不同并发量级下的墙钟与本地工具耗时不可比。
 - **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
 
 ### 判分隔离与防改测试（canary）
 
-- **判分时的可见范围**：判分器按题取出隐藏文件，在临时目录中运行答卷副本。LCB 每次提供一组输入，由判分器比对输出；pytest / Jest 需要实际执行测试代码。宿主模式不隔离同一用户的文件读取权限，不要在日常账号下运行不可信插件或答卷。
-- **Docker 判分**：编程题的判分进程留在宿主机，被测代码在只挂判分临时目录（`/work`）的一次性断网容器里，由容器里的 `grade.py --exec-server` 逐个起进程、回传输出与用时；容器里没有 `/task` 和 `_answers.bin`。其它题型照旧整个判分器进容器。宿主机判分可另设 `DSHB_GRADE_UID` 把被测进程换成另一个用户。
-- **哨兵用例（canary）**：单元测试型题目的测试文件末尾插入随机命名、随机字面量的哨兵用例（4 条必败、2 条必过）。被测代码若在导入时把断言换成空函数、改写 pytest 报告或把 jest 的 `test()` 换掉，哨兵结果对不上，整题判错，detail 标 `tampered` 与 `canary_problems`。哨兵不计入 passed / failed。同进程单元测试的固有限制：只针对某个测试类打补丁、或返回“永远相等”的对象，哨兵拦不住。
-- **超时**：超时用例的 detail 带 `timeout=true`、`elapsed_s`、`cpu_s`、`limit_s`；墙钟超时的用例按 CPU 时间重跑一次，CPU 时间不超时限就不算超时（慢机不再把正确解判错），死循环仍判错。慢机可用 `grade_time_scale` / `DSHB_GRADE_TIME_SCALE` / `grade_runs.py --time-scale` 放宽时限，系数用 `python bench/grade.py --calibrate` 测。
+- **判分时的可见范围**：判分器按题把答卷副本放进临时目录；隐藏测试/真值不从候选可写磁盘读取。Python 单元测试由可信测试进程在内存加载隐藏测试，候选解答放在隔离子进程，经 JSON/句柄 RPC 代理调用；JS 6 道高信任题由可信 Node 主线程 + `worker_threads` worker 运行候选。测试断言、期望、报告与结果协议均在可信进程，候选 patch `unittest`、`globalThis.test` 或改写 JUnit/Jest 文件不影响成绩。宿主模式仍不隔离同一用户的任意文件读取权限，不要在日常账号下运行不可信插件或答卷。
+- **隔离分级（`detail.high_trust`）**：26 道单元测试题中 **21 道真隔离为高信任**（Python 15/19 + JS 6/7）；`grep`、`paasio`（同进程 mock/MagicMock 语义）与 JS `promises`（回调/定时器）以及用候选自己的类构造期望对象的 `dot-dsl`、`pov` 共 **5 道**保留诊断路径但标 `high_trust=false`（`isolation` 分别为 `in-process-legacy`、`in-process-hardened`、`rpc-worker-candidate-expected`）。`bench/outcomes.usable` 拒绝这些记录进入正式计分，`analyze` 会在报告 `meta.warnings` 与 Markdown 明确告警并排除，故它们不能伪造正式结论。
+- **Docker 判分**：编程题的判分进程留在宿主机，被测代码在只挂判分临时目录（`/work`）的一次性断网容器里，由容器里的 `grade.py --exec-server` 逐个起进程、回传输出与用时；容器里没有 `/task` 和 `_answers.bin`。非代码题只读挂载脱敏后的 `/task`（无 `hidden/`、跳过点开头文件和目录链接），隐藏真值与 golden 经 stdin base64 进入容器内 `grade.py --stdin-grade` 内存，不再与交付物同容器可读。判分容器带 `--memory`/`--pids-limit`/`--cpus`/`--ulimit nofile,fsize` 与 `/tmp` tmpfs 限额；`/work` 是 bind mount，无 Docker 原生磁盘配额，依赖 `fsize`、tmpfs 与宿主存储驱动（见 `docker/README.md`）。宿主机判分可另设 `DSHB_GRADE_UID` 把被测进程换成另一个用户。
+- **哨兵用例（canary）与完整性**：单元测试型题目仍注入随机命名、随机字面量的哨兵（4 条必败、2 条必过）；RPC 模式另在每个候选用例快照 `unittest`/测试加载器/`builtins`/`sys.path` 等完整性，篡改记 `tampered` 判错。JSON 报告不再被信任为唯一成绩来源，父进程核对 token、预期用例集合、哨兵和协议一致性。Docker 非代码判分读取交付物前拒绝 symlink、硬链（`nlink != 1`）、非普通文件与目录外路径。
+- **超时**：超时用例的 detail 带 `timeout=true`、`elapsed_s`、`cpu_s`、`limit_s`；墙钟超时按整棵进程树 CPU 重跑一次：Windows 用 Job Object 聚合所有后代，POSIX 用 `wait4` rusage + `/proc` 后代采样；CPU 无法可靠统计（`cpu_unreliable=true`）时保守判超时，只有非超时、CPU 可靠且不超限才放行。慢机可用 `grade_time_scale` / `DSHB_GRADE_TIME_SCALE` / `grade_runs.py --time-scale` 放宽时限，系数用 `python bench/grade.py --calibrate` 测。
 - **结构兜底不进正确率**：只查文件名 / 表头 / 主键的办公结构校验记为 `graded=false`、`grade_status=structural_only`，接上真值判分器后再跑 `grade` 会自动重评。
 
 ### 答案放在哪里
@@ -301,9 +302,9 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 默认 `grading: after` 在作答结束后先把工作目录移到对应运行目录的 `_logs/<ID>/work`，再统一判分。
 
-- **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器；当前路由的密钥只以 `-e 名字` 传递，不要分享容器环境或未经检查的运行日志。
+- **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器。当前路由的密钥与 `cfg.env` 只以 `-e 名字` 经 docker CLI 进程环境传递（值不进 `docker run` argv）；`provider_config.extra_headers` 与带 userinfo 的 upstream 认证写入宿主私有 0600 临时文件并只读挂载进记账代理容器，`docker run` 命令行与容器 `Config.Args` 不含这些明文。仍不要分享容器环境、未经检查的运行日志或 `docker inspect` 输出。
 - **env 模式**：`clean_env` 按前缀剥离 `DSHB_*` / `DSHBENCH_*`；JS 题的 `node_modules` 链到一份只读副本，运行后核对指纹，被改动的运行记为 `nodekit_tampered`；`grading: inline` 会在公共临时目录解出明文答案，所以 env 模式下只允许 `max_parallel: 1`。
-- **预设保真放行表 `bench/fidelity_allow.yml`**：setup 的保真检查按实际 `dsh --version` 选一节（`versions` 通配），**一节都对不上就失败**（返回 2，不发通行证）——换 DSH 版本必须有人看过差异、在这个文件里加一节并逐条写理由（`reason`）和复核版本（`until`）。`allow` 放行“行在、取值不同”（可逐键 `keys`），`absent_allow` 单独放行“预设要求、合成配置里没有”的行。
+- **预设保真放行表 `bench/fidelity_allow.yml`**：setup 的保真检查按实际 `dsh --version` 选一节（`versions` 通配），**一节都对不上就失败**（返回 2，不发通行证）——换 DSH 版本必须有人看过差异、在这个文件里加一节并逐条写理由（`reason`）和复核版本上限（`until`，DSH 版本命名空间）。每条 `allow` / `absent_allow` 的 `reason` 与 `until` 都是必填且 `until` 必须是合法 `X.Y.Z` 版本号：`tools/check_package.py` 的打包体检做静态校验，运行时 `load_policy` 在实际 DSH 版本达到或超过 `until` 时 fail-closed（抛错、不发通行证）。`allow` 放行“行在、取值不同”（可逐键 `keys`），`absent_allow` 单独放行“预设要求、合成配置里没有”的行。
 - **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 160 题（主测 103+候补 57）/ 题目目录共 170 题（另有 plugin_v1 套件 10 题）」。
 
 ## 8. 常见问题
@@ -314,7 +315,7 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 | 一直卡住不结束 | 检查上游熔断、超时和 headless 下等待审批的操作，不要直接重抽 |
 | 某臂所有题都失败 | 先看 `runs/_logs` 里的启动日志；多数是 profile 没建好或代理端口冲突 |
 | 供应商 503/429 一片 | 先查供应商服务和额度。保留日志，用原阶段和套件的 `--plan` 确认缺口；故障解除后按核准上限续跑 |
-| 开跑提示没有 setup 通行证 | setup 之后改了覆盖层 / 插件 / DSH 版本 / reasoning 档位，实验 id 变了，重新 `setup`；Docker 下带 preset 无法保真，`--unverified` 仅限诊断 |
+| 开跑提示没有 setup 通行证 | setup 之后改了覆盖层 / 已安装插件或预设 / 放行表 / 题集或题面指纹 / DSH 版本 / reasoning 档位，实验 id 变了或通行证失效，重新 `setup`；Docker 下带 preset 无法保真，`--unverified` 仅限诊断 |
 | setup 报保真检查找不到对应 DSH 版本 | 新 DSH 版本还没在 `bench/fidelity_allow.yml` 里登记，核对差异后加一节再跑 |
 | 慢机上编程题大量超时 | `python bench/grade.py --calibrate` 测系数，填 `grade_time_scale` 后 `grade --regrade` |
 | 路径里带 bench/ops/presets 等词时行为异常 | 某些 DSH 构建会对路径关键词做泄漏拦截，把整包放到中性路径再跑（例如 `D:\E1\pkg`） |
@@ -366,8 +367,9 @@ python tools/encoding_check.py        # GBK / UTF-16 编码鲁棒性
 python tools/audit_plugin_exec.py     # 插件压测套独立求解审计
 pytest -q tests/                      # 核心单元测试
 python bench/selftest.py tasks        # 题目与判分器回归（离线可设 SKIP_JS=1）
-python bench/mock/rehearse.py --tasks 10              # 双臂流程
-python bench/mock/rehearse.py --tasks 10 --three-arm  # 添加等费用的空答卷负对照
+python bench/mock/rehearse.py --tasks 10 --three-arm       # 小样本快速回归：断言样本不足、不下结论
+python bench/mock/rehearse.py --tasks 44 --three-arm       # 默认跨门槛端到端：正式「是」/空答卷「未能证明」+ scorecard --adjust
+(cd mem-bench && python -X utf8 -B cli.py check-modules)   # 记忆基准十模块全量回归（Python 3.11+）；CI 在 Ubuntu/Windows 两端运行并严格合并
 ```
 
 新增题目请同时更新 `manifest/manifest.csv`、`manifest/manifest.jsonl` 与 `manifest/workspace_files.json`。

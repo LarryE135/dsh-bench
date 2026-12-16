@@ -19,9 +19,11 @@ from judges.llm_judge import HTTPJudgeEngineAdapter, LINKED_JUDGE_PARSER_VERSION
 DEFAULT = RUNS / 'formal-readiness'
 
 
-def check_report(pack_path, report, judge_url):
+def check_report(pack_path, report, judge_url, reviewer_a=None, reviewer_b=None, decisions=None):
     pack = read_json(pack_path)
-    rows = require_review(pack)
+    # Verifies the embedded original reviewer exports, their hashes and the
+    # reconstructed merge; optional paths re-check the on-disk original files.
+    rows = require_review(pack, reviewer_a=reviewer_a, reviewer_b=reviewer_b, decisions=decisions)
     if not re.fullmatch(r'blind_human_two_reviewers(?:_[0-9]{8})?', pack.get('label_origin', '')):
         raise ValueError('Missing independent blind review provenance')
     expected = {
@@ -89,11 +91,20 @@ def cmd_registry(a):
     report = read_json(a.report)
     pack = read_json(a.pack)
     if not a.allow_rehearsal:
-        check_report(a.pack, report, a.judge_url)
+        check_report(a.pack, report, a.judge_url, reviewer_a=getattr(a, 'reviewer_a', None),
+                     reviewer_b=getattr(a, 'reviewer_b', None), decisions=getattr(a, 'decisions', None))
+    proof = pack.get('review', {}) if isinstance(pack.get('review'), dict) else {}
     entry = {
         'pack_sha256': sha256_file(a.pack), 'pack_path': str(Path(a.pack).resolve()),
         'label_origin': pack.get('label_origin'), 'formal_eligible': not a.allow_rehearsal,
         'kappa': report['calibration']['cohens_kappa'], 'sample_size': report['calibration']['sample_size'],
+        'review_provenance': {
+            'schema': proof.get('schema'),
+            'originals_embedded': bool(proof.get('reviewers')),
+            'reviewers': [{k: r.get(k) for k in ('reviewer_id', 'sha256', 'content_sha256')}
+                          for r in proof.get('reviewers', []) if isinstance(r, dict)],
+            'decisions_sha256': proof.get('decisions_sha256'),
+        },
         **{field: report.get(field) for field in (*reg.JUDGE_ID_FIELDS, 'gold_class_counts',
            'judge_prompts_sha256', 'judge_environment_sha256', 'judge_endpoint_sha256')},
     }
@@ -118,7 +129,8 @@ def cmd_registry(a):
 def cmd_verify(a):
     from cli import _check_calibration_gate
     report = read_json(a.report)
-    engine = check_report(a.pack, report, a.judge_url)
+    engine = check_report(a.pack, report, a.judge_url, reviewer_a=getattr(a, 'reviewer_a', None),
+                          reviewer_b=getattr(a, 'reviewer_b', None), decisions=getattr(a, 'decisions', None))
     issue = _check_calibration_gate(Path(a.report), engine, Path(a.registry),
                                     frozenset([a.calibration_trust_sha256.lower()]), bind_registry=True)
     if issue:
@@ -184,6 +196,7 @@ def main():
     e.add_argument('--answer-url', default='http://127.0.0.1:18900')
     e.add_argument('--answer-model', default='deepseek-v4.1-flash')
     e.add_argument('--seed', type=int)
+    e.add_argument('--token-file', help='Bearer token file written by local_openai_proxy.mjs (default: runs/openai-proxy-<port>.token)')
     e.set_defaults(func=cmd_export)
     audit = sub.add_parser('audit-blind', help='Recompute replay, evidence and offline pages without a model call')
     audit.add_argument('--pack', default=DEFAULT / 'blind_pack_unlabeled.json')
@@ -200,9 +213,9 @@ def main():
     s = sub.add_parser('assemble')
     s.add_argument('--pack', default=DEFAULT / 'blind_pack_unlabeled.json')
     s.add_argument('--labeled', required=True)
-    s.add_argument('--reviewer-a', help='Check the original A export against the merged decisions')
-    s.add_argument('--reviewer-b', help='Check the original B export against the merged decisions')
-    s.add_argument('--decisions', help='Adjudication export for checking a disputed merge')
+    s.add_argument('--reviewer-a', required=True, help='Original reviewer A export (rebuilt and hash-checked)')
+    s.add_argument('--reviewer-b', required=True, help='Original reviewer B export (rebuilt and hash-checked)')
+    s.add_argument('--decisions', help='Adjudication export required when the reviewers disagreed')
     s.add_argument('--out', required=True)
     s.add_argument('--label-origin', required=True)
     s.set_defaults(func=cmd_assemble)
@@ -211,6 +224,9 @@ def main():
         r.add_argument('--pack', required=True)
         r.add_argument('--report', required=True)
         r.add_argument('--judge-url', required=True)
+        r.add_argument('--reviewer-a', help='Optional original A export to re-check on-disk hash/provenance')
+        r.add_argument('--reviewer-b', help='Optional original B export to re-check on-disk hash/provenance')
+        r.add_argument('--decisions', help='Optional adjudication export to re-check on-disk hash/provenance')
         if name == 'registry':
             r.add_argument('--out', required=True)
             r.add_argument('--base-registry')

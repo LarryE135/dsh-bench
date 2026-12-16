@@ -2,7 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS = 4095  # production
+ORDER_SERVICE_TIMEOUT_MS = 4095
 
 def cache_ingest(stream, ingest=None):
     """user gamma window session report queue parse cache account worker config metric."""

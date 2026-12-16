@@ -89,12 +89,14 @@ xlsx 可读性                     40 → 20 个工作簿全部可读（改元�
 | P2-9 | 13/20 道 ssb 的 `answer_sheet` 为 null、3 道区域串丢开头引号，靠 `strip("'")` 侥幸活着 | 待修 |
 | P2-10 | README 说「每题一个 `_answers.bin`」，实际是全局 `tasks/_answers.bin`；`task.json` 字段名与文档不符（`task_id`/`grader` vs `id`/`grade`） | 待修（README 已在 v1.0.0 改写，这条仍准） |
 | P2-11 | `office-self-organize` 的 33 个「照片/扫描件」实为 11 字节文本（`id=fzclun0`） | 待修：写合法最小实体，或题面直说占位 |
-| P2-12 | needle 题的诱饵值是「真值 − 1000」固定偏移（6/6 成立），可绕过扫仓库 | 待修：诱饵改随机偏移 |
+| P2-12 | needle 题的诱饵值是「真值 − 1000」固定偏移（6/6 成立），可绕过扫仓库 | **已修（2026-12-17 审计修复轮，C-F05）**：`tools/gen_selfmade.py` 的 `n_single` 重写，真值行无 `# production` 标记、4 个近似名干扰各自独立随机、`tests` 覆盖值独立随机、另有注释旧值；6 题已重生成并加数据回归 `tests/test_audit_remediation_corpus.py::test_cf05_needle_single_no_fixed_offsets_or_markers`。修后旧关系（真值−250/真值+17/真值//1000+1/tests=真值+1000）全部不再成立。旧表述只保留为历史审计记录 |
 | P2-13 | 24 道知识题的 `workspace/` 是空目录，zip/git 都不保留空目录（v1.5 已因此丢过 24 题） | 待修：各放一个中性占位文件 |
 | P3-5 | `docs/design.md` 说 ssb 判「值与格式」，判分器只比值 | 待修：文档去掉「与格式」 |
 
 补充结论：**数据层比外围干净**——168 题答案全覆盖、18 道 needle 金标准独立复现一致全对、workspace 与 `workspace_files.json` 逐文件 sha256 全对、把输入当输出提交 20/20 判错（没有白送分的题）。
 真正会作废整场的三条是：隔壁目录抄答案（已修）、长任务簇不独立导致区间偏窄、办公维度题干与交付意图错位。
+
+> **2026-12-17 审计修复轮说明**：本表是 v1.0.0 当时的历史状态记录。后续审计修复已处理其中多项（C-F01/C-F03/C-F04/C-F06/C-F07 等对应 P1-11/P1-12/P1-13/P1-14/P2-9/P2-11 等），逐项事实与回归测试见 CHANGELOG 的 Unreleased 条目与 `tests/test_audit_remediation_corpus.py`。
 
 
 ## 6. 第二轮修复（1.0.1）

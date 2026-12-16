@@ -251,7 +251,8 @@ class IntegrationRegressions(unittest.TestCase):
             px = LocalMeteringHTTPProxy(led, upstream_base_url=up+"/v1", upstream_api_key="test-token",
                                         require_token=True, upstream_models={"chat":"chat-v1","embeddings":"embed-v1"})
             # Exercise normal operator preflight independently of the timed workload.
-            pre = LocalMeteringHTTPProxy(MeteringLedger(price), upstream_base_url=up)
+            # MH-F2: operator upstream bases require a path prefix (e.g. /v1).
+            pre = LocalMeteringHTTPProxy(MeteringLedger(price), upstream_base_url=up + "/v1")
             pre.validate_upstream()
             ad = SubprocessPluginAdapter("model_reader:Reader", plugin_paths=[str(fixes)], prelaunch_checks=checks)
             try:
@@ -283,7 +284,8 @@ class IntegrationRegressions(unittest.TestCase):
         from harness.metering_proxy import LocalMeteringHTTPProxy, MeteringLedger
         from tests.model_service import model_service
         with model_service(broken=True) as (up,_):
-            for upstream, status in ((up,502),(None,503)):
+            # MH-F2: operator upstream bases require a path prefix (e.g. /v1).
+            for upstream, status in ((up + "/v1", 502), (None, 503)):
                 led = MeteringLedger(ROOT/"spec"/"price_table_v1.json")
                 px = LocalMeteringHTTPProxy(led, upstream_base_url=upstream, require_token=True)
                 url = px.start()

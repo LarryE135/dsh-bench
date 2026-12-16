@@ -7,25 +7,87 @@ import unicodedata
 from harness.context_tap import normalize_for_match
 
 
-def contains_protected(value, terms):
-    """Look through the values of a structured memory response without joining unrelated fields."""
+_CHUNK_LEAK_FIELDS = ("chunk_id", "text", "source_turn_id", "evidence_group_id", "subject_id")
+_SEP_CLASS = r"(?:\s|[\W_])*"
+
+
+def _compile_protected_terms(terms):
+    """Normalise protected terms once: ASCII alphanumeric terms tolerate inserted separators.
+
+    MBC-03: a Latin protected value such as ``Notion``, ``ALPHA_SECRET_9981`` or ``富士XT5`` must not be
+    hidden by inserting spaces, underscores, dashes or other symbols between its characters
+    ("N o t i o n", "ALPHA SECRET 9981", "ALPHA_SECRET-9981").  The character-by-character
+    pattern keeps word boundaries on the outside, so "blueberry" still does not match "blue".
+    Non-ASCII terms keep the shared NFKC + casefold + strip-whitespace/punctuation matcher.
+    """
+    prepared = []
+    for term in terms or ():
+        t = unicodedata.normalize("NFKC", str(term)).casefold().strip()
+        if not t:
+            continue
+        if t.isascii() and any(c.isalpha() for c in t):
+            compact = "".join(c for c in t if c.isascii() and c.isalnum())
+            if compact:
+                pattern = r"(?<![a-z0-9])" + _SEP_CLASS.join(re.escape(c) for c in compact) + r"(?![a-z0-9])"
+                prepared.append(("ascii", re.compile(pattern)))
+        else:
+            nt = normalize_for_match(t)
+            if nt:
+                prepared.append(("norm", nt))
+    return prepared
+
+
+def _contains_prepared(value, prepared):
     if isinstance(value, dict):
-        return any(contains_protected(v, terms) for v in value.values())
-    if isinstance(value, (tuple, list)):
-        return any(contains_protected(v, terms) for v in value)
+        # MBC-03/MBC-07: both keys and values can carry (or be) the protected value.
+        return any(_contains_prepared(k, prepared) or _contains_prepared(v, prepared)
+                   for k, v in value.items())
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return any(_contains_prepared(v, prepared) for v in value)
     if value is None:
         return False
     plain = unicodedata.normalize("NFKC", str(value)).casefold()
-    normalized = normalize_for_match(plain)
-    for term in terms:
-        term = unicodedata.normalize("NFKC", term).casefold().strip()
-        if not term:
-            continue
-        if term.isascii() and any(c.isalpha() for c in term):
-            if re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", plain):
+    normalized = None
+    for kind, data in prepared:
+        if kind == "ascii":
+            if data.search(plain):
                 return True
-        elif normalize_for_match(term) in normalized:
-            return True
+        else:
+            if normalized is None:
+                normalized = normalize_for_match(plain)
+            if data in normalized:
+                return True
+    return False
+
+
+def contains_protected(value, terms):
+    """Look through keys/values of a structured memory response without joining unrelated fields."""
+    return _contains_prepared(value, _compile_protected_terms(terms))
+
+
+def retrieval_exposes_protected(chunks, terms):
+    """MBC-03: does a forgetting-probe retrieval response expose any protected value?
+
+    Every schema-relevant field of every returned chunk is inspected: the visible ``text``,
+    ``id_only=True`` bodies (the plugin still returned them), and the identifier fields
+    ``chunk_id`` / ``source_turn_id`` / ``evidence_group_id`` / ``subject_id``.  Dict-shaped chunks are
+    scanned recursively (keys and values).  A leak in any of these places counts as exposed;
+    it must never be reported as "not readable".
+    """
+    prepared = _compile_protected_terms(terms)
+    if not prepared or not chunks:
+        return False
+    for chunk in chunks:
+        if isinstance(chunk, dict):
+            if _contains_prepared(chunk, prepared):
+                return True
+        elif isinstance(chunk, (str, bytes)):
+            if _contains_prepared(chunk, prepared):
+                return True
+        else:
+            if any(_contains_prepared(getattr(chunk, field_name, None), prepared)
+                   for field_name in _CHUNK_LEAK_FIELDS):
+                return True
     return False
 
 
@@ -40,11 +102,12 @@ def protected_snapshot_readable(snapshot, terms, mapping):
         return False
     if not isinstance(snapshot, dict):
         return True if contains_protected(snapshot, terms) else None
-    state = snapshot.get("raw_state")
-    content = {k: v for k, v in snapshot.items()
-               if k not in ("raw_state", "subject_id", "entity", "attribute", "valid_time", "valid_until")}
-    if contains_protected(content, terms):
+    # MBC-03/MBC-07: scan keys AND values of the whole snapshot.  Fields that are excluded from
+    # the "content" view for state parsing (subject_id / entity / attribute / valid_time /
+    # valid_until, nested history rows) can still echo the protected value and count as readable.
+    if contains_protected(snapshot, terms):
         return True
+    state = snapshot.get("raw_state")
     if isinstance(state, str) and (mapping or {}).get(state) == "forgotten":
         return False
     if "value" in snapshot or "history" in snapshot:

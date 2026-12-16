@@ -462,15 +462,35 @@ class TestH03H05LedgerCost(unittest.TestCase):
     def test_plugin_side_model_calls_are_booked_by_token_not_headers(self) -> None:
         from tests.model_service import model_service
         with tempfile.TemporaryDirectory() as td, model_service() as (url, _):
-            report = _pipe(td, metering_upstream_url=url).evaluate_plugin(_MeteredPlugin(), u_ref=0.01, effect_floor=0.1, num_runs=1, bootstrap_iterations=5)
+            # MH-F2: the operator upstream base carries a path prefix; a pathless base is rejected.
+            report = _pipe(td, metering_upstream_url=url + "/v1").evaluate_plugin(_MeteredPlugin(), u_ref=0.01, effect_floor=0.1, num_runs=1, bootstrap_iterations=5)
             summ = json.loads((Path(td) / report["result_directory"] / "run_1" / "05_cost_ledger.json").read_text(encoding="utf-8"))["summary"]
             rows = [json.loads(x) for x in (Path(td) / report["result_directory"] / "run_1" / "05_metering_ledger.jsonl").read_text(encoding="utf-8").splitlines()]
         proxy_rows = [r for r in rows if r.get("source") == "metering_proxy_token"]
         self.assertTrue(proxy_rows)
-        # v0.2.3 (R-04): fixed-schedule decoy probe retrieves are booked under stage "decoy" (excluded from D).
+        # v0.2.3 (R-04): fixed-schedule decoy probe retrieves are booked under stage "decoy".
         self.assertTrue(all(r["run_id"] == "run_1" and r["stage"] in ("retrieve", "decoy") for r in proxy_rows))
         self.assertTrue(any(r["stage"] == "retrieve" for r in proxy_rows))
+        self.assertTrue(any(r["stage"] == "decoy" for r in proxy_rows))
+        # MH-F1 (corrected semantics): plugin API spend during decoy probes is real spend and MUST stay in D.
+        # The old R-04 rule excluded every stage="decoy" call, which the audit's PoC turned into 70.2% of the
+        # plugin's proxy spend disappearing from converted_total_cost_cny.  Decoy rows are now disclosed only.
+        call_rows = [r for r in rows if r.get("kind") == "call"]
+        decoy_rows = [r for r in proxy_rows if r["stage"] == "decoy"]
+        decoy_cost = sum(r["converted_cost_cny"] for r in decoy_rows)
+        self.assertGreater(decoy_cost, 0.0)
+        self.assertEqual(summ["decoy_call_count"], len(decoy_rows))
+        self.assertAlmostEqual(summ["decoy_cost_cny"], decoy_cost)
+        self.assertEqual(summ["decoy_cost_cny_excluded"], 0.0)
+        self.assertEqual(summ["decoy_cost_accounting"], "included_in_run_cost")
+        self.assertEqual(summ["call_count"], len(call_rows))
+        self.assertAlmostEqual(summ["cost_by_stage"]["decoy"], decoy_cost)
+        self.assertAlmostEqual(summ["converted_total_cost_cny"],
+                               sum(r["converted_cost_cny"] for r in call_rows) + summ["fixed_and_local_cost_cny"])
         self.assertGreater(summ["cost_by_source"]["metering_proxy_token"], 0.0)
+        # Every proxy call (incl. decoy) is in the summary; none of the plugin's API spend is excluded.
+        self.assertTrue(all(r["converted_cost_cny"] > 0 for r in proxy_rows))
+        self.assertAlmostEqual(summ["cost_by_source"]["metering_proxy_token"], sum(r["converted_cost_cny"] for r in proxy_rows))
 
     def test_proxy_rejects_untokened_calls_when_required(self) -> None:
         import urllib.error
