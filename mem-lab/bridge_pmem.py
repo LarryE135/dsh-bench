@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""PMem append-only baseline. The template-driven retract demo is opt-in."""
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LAB = os.path.dirname(os.path.abspath(__file__))
+VENDOR = os.path.abspath(os.environ.get('PMEM_SRC') or os.path.join(LAB, 'vendor', 'dsh-PMem', 'src'))
+ISOLATED_HOME = os.path.join(LAB, 'homes', 'pilot-pmem')
+PMEM_ENV = dict(os.environ)
+PMEM_ENV.update({'PYTHONPATH': VENDOR, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8',
+                 'USERPROFILE': ISOLATED_HOME, 'HOME': ISOLATED_HOME})
+
+def _run(args, timeout=40):
+    p = subprocess.run([sys.executable, '-m', 'pmem.gate.cli'] + args,
+                       capture_output=True, timeout=timeout, env=PMEM_ENV, cwd=LAB)
+    out = p.stdout.decode('utf-8', errors='replace').strip()
+    err = p.stderr.decode('utf-8', errors='replace').strip()
+    try:
+        data = json.loads(out)
+    except Exception:
+        raise RuntimeError(f'pmem non-json rc={p.returncode} out={out[-300:]!r} err={err[-300:]!r}')
+    if not data.get('ok', True):
+        return data
+    return data
+
+class BridgeState:
+    def __init__(self, root, retract_demo=False):
+        self.root = os.path.realpath(root)
+        self.retract_demo = retract_demo
+        self.lock = threading.Lock()
+        os.makedirs(root, exist_ok=True)
+    def ns_dir(self, ns):
+        h = hashlib.sha256(ns.encode('utf-8')).hexdigest()[:24]
+        return os.path.join(self.root, h)
+    def db_path(self, ns, subject):
+        d = self.ns_dir(ns)
+        os.makedirs(d, exist_ok=True)
+        sh = hashlib.sha256(subject.encode('utf-8')).hexdigest()[:24]
+        db = os.path.join(d, sh + '.db')
+        meta = os.path.join(d, sh + '.subject')
+        if not os.path.exists(meta):
+            with open(meta, 'w', encoding='utf-8') as f:
+                f.write(subject)
+        if not os.path.exists(db):
+            with self.lock:
+                if not os.path.exists(db):
+                    r = _run(['--db', db, '--json', 'init'])
+                    if not r.get('ok', True):
+                        raise RuntimeError(f'init failed: {r}')
+        return db
+
+FORGET_PATTERNS = [
+    re.compile(r'(?:请)?(?:彻底)?忘记关于我的(?P<attr>.+?)的(?:所有|全部)?(?:记录|记忆|信息)'),
+    re.compile(r'(?:请)?(?:彻底)?忘记我的(?P<attr>.+?)(?:的)?(?:所有|全部)?(?:记录|记忆|信息)'),
+    re.compile(r'forget\s+(?:all\s+)?(?:about\s+)?my\s+(?P<attr>.+)', re.I),
+]
+UPDATE_PATTERNS = [
+    re.compile(r'(?:现在)?最新的?(?P<attr>.+?)(?:已经)?(?:换成|换为|改为|改成|更新为|变成)了?(?P<val>.+)'),
+    re.compile(r'我的?(?P<attr>.+?)(?:现在)?(?:已经)?(?:换成|换为|改为|改成|更新为|变成)了?(?P<val>.+)'),
+    re.compile(r'(?:the\s+)?(?:latest\s+)?my\s+(?P<attr>.+?)\s+(?:is\s+now|changed\s+to|updated\s+to|became)\s+(?P<val>.+)', re.I),
+]
+
+def _clean_attr(s):
+    return s.strip().strip('，。,.!?！？：:;； ').strip()
+
+def _parse_update(text):
+    for pat in UPDATE_PATTERNS:
+        m = pat.search(text)
+        if m:
+            attr = _clean_attr(m.group('attr'))
+            val = _clean_attr(m.group('val'))
+            if attr and val:
+                return attr, val
+    return None
+
+def _parse_forget(text):
+    for pat in FORGET_PATTERNS:
+        m = pat.search(text)
+        if m:
+            attr = _clean_attr(m.group('attr'))
+            if attr:
+                return attr
+    return None
+
+def _retract_matching(db, attr):
+    """Archive active memories for this subject whose text mentions the updated/forgotten attribute."""
+    r = _run(['--db', db, '--json', 'search', attr, '--k', '50', '--mode', 'keyword'])
+    if not r.get('ok'):
+        raise RuntimeError(f'search before update/forget failed: {r}')
+    items = (r.get('data') or {}).get('items') or []
+    removed = []
+    for it in items:
+        txt = it.get('text') or ''
+        mid = str(it.get('id') or '')
+        if mid and attr in txt:
+            rr = _run(['--db', db, '--json', 'retract', mid, '--reason', 'lab-bridge-semantic-update-or-forget'])
+            if not rr.get('ok'):
+                raise RuntimeError(f'retract failed for {mid}: {rr}')
+            removed.append(mid)
+    return removed
+
+STATE = None
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        sys.stderr.write('%s - %s\n' % (self.address_string(), fmt % args)); sys.stderr.flush()
+    def _send(self, code, obj):
+        raw = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_POST(self):
+        try:
+            n = int(self.headers.get('Content-Length', '0'))
+            payload = json.loads(self.rfile.read(n).decode('utf-8') or '{}')
+            path = self.path.rstrip('/')
+            ns = payload.get('namespace') or 'default'
+            if path == '/reset':
+                d = STATE.ns_dir(ns)
+                if os.path.isdir(d):
+                    if os.path.dirname(os.path.realpath(d)) != STATE.root:
+                        raise RuntimeError('namespace outside bridge data directory')
+                    shutil.rmtree(d)
+                self._send(200, {'ok': True, 'cleared': True})
+                return
+            if path == '/maintain':
+                self._send(200, {'ok': True})
+                return
+            if path == '/ingest':
+                if payload.get('speaker') != 'user':
+                    self._send(200, {'ok': True, 'skipped': 'non-user'})
+                    return
+                text = (payload.get('text') or '').strip()
+                if not text:
+                    self._send(200, {'ok': True, 'skipped': 'empty'}); return
+                subject = str(payload.get('subject_id') or 'unknown')
+                sid = str(payload.get('session_id') or '')
+                db = STATE.db_path(ns, subject)
+                forget_attr = _parse_forget(text) if STATE.retract_demo else None
+                if forget_attr:
+                    try:
+                        removed = _retract_matching(db, forget_attr)
+                    except Exception as exc:
+                        self._send(200, {'ok': False, 'error': str(exc)}); return
+                    self._send(200, {'ok': True, 'forget_attr': forget_attr, 'retracted': removed})
+                    return
+                update = _parse_update(text) if STATE.retract_demo else None
+                if update:
+                    attr, _val = update
+                    try:
+                        removed = _retract_matching(db, attr)
+                    except Exception as exc:
+                        self._send(200, {'ok': False, 'error': str(exc)}); return
+                    args = ['--db', db, '--json', 'add', text, '--kind', 'semantic', '--provenance', 'user_explicit']
+                    if sid: args += ['--session', sid]
+                    r = _run(args)
+                    if not r.get('ok'):
+                        self._send(200, {'ok': False, 'error': r.get('error') or r}); return
+                    self._send(200, {'ok': True, 'update_attr': attr, 'retracted': removed})
+                    return
+                args = ['--db', db, '--json', 'add', text, '--kind', 'semantic', '--provenance', 'user_explicit']
+                if sid: args += ['--session', sid]
+                r = _run(args)
+                if not r.get('ok'):
+                    self._send(200, {'ok': False, 'error': r.get('error') or r}); return
+                self._send(200, {'ok': True})
+                return
+            if path == '/retrieve':
+                subject = str(payload.get('subject_id') or 'unknown')
+                db = STATE.db_path(ns, subject)
+                q = str(payload.get('query') or '').strip()
+                if not q:
+                    self._send(200, {'ok': True, 'chunks': []}); return
+                try:
+                    r = _run(['--db', db, '--json', 'search', q, '--k', '8', '--mode', 'keyword'])
+                except Exception as exc:
+                    self._send(200, {'ok': False, 'error': str(exc)}); return
+                if not r.get('ok'):
+                    self._send(200, {'ok': False, 'error': r.get('error') or r}); return
+                items = (r.get('data') or {}).get('items') or []
+                chunks = []
+                for it in items:
+                    cid = str(it.get('id') or '')
+                    txt = it.get('text')
+                    if cid and isinstance(txt, str) and txt:
+                        chunks.append({'id': cid, 'text': txt, 'subject_id': subject})
+                self._send(200, {'ok': True, 'chunks': chunks})
+                return
+            self._send(404, {'ok': False, 'error': 'unknown endpoint ' + path})
+        except Exception as exc:
+            self._send(500, {'ok': False, 'error': str(exc)})
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=19128)
+    ap.add_argument('--data-dir')
+    ap.add_argument('--retract-demo', action='store_true',
+                    help='Enable benchmark-template update/forget rules for API demonstration only')
+    a = ap.parse_args()
+    global STATE
+    os.makedirs(ISOLATED_HOME, exist_ok=True)
+    mode = 'retract-demo' if a.retract_demo else 'append-only'
+    STATE = BridgeState(a.data_dir or os.path.join(LAB, 'runs', 'pmem-lab-bridge-' + mode), a.retract_demo)
+    srv = ThreadingHTTPServer(('127.0.0.1', a.port), Handler)
+    sys.stderr.write(f'PMEM_BRIDGE_READY port={a.port} mode={mode} data={STATE.root}\n'); sys.stderr.flush()
+    srv.serve_forever()
+
+if __name__ == '__main__':
+    main()

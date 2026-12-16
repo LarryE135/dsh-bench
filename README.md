@@ -9,6 +9,8 @@
 
 两套基准的题库、评测口径和成绩独立。记忆基准的[十模块检查](mem-bench/docs/MODULES.md)使用 Python 3.11+ 标准库，不需要模型密钥或主项目依赖。下文的版本号、题量和下载示例指 DSH-Bench 主项目。
 
+要接入记忆插件或准备人工标注，请看 [mem-lab 实验工具](mem-lab/README.md)、[双人盲标与校准手册](mem-lab/REVIEW.zh-CN.md)和 [20 个系统的非正式结果与限制](mem-lab/RESULTS.zh-CN.md)。
+
 - **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
@@ -217,6 +219,7 @@ dsh-bench/
 ├─ suites/                分级套件定义（quick / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
 ├─ mem-bench/             独立记忆基准（cli.py / lab.cmd）；指南见 mem-bench/docs/README.md
+├─ mem-lab/               记忆插件实验桥、离线盲标工具及脱敏汇总
 ├─ bench/                 评测运行时、判分、统计与自检脚本（见 docs/technical.md）
 │  ├─ bench.py            主编排：doctor/setup/stage1/grade/report/suites/snapshot…
 │  ├─ run_bench.py        单次运行：建会话、发题、抓用量、隔离检查
