@@ -11,6 +11,7 @@ from harness.lab_protocol import (CRITICAL, FAMILIES, PRESET_IDS, case_catalog, 
                                   make_script, partial_findings, plan)
 from harness.lab_stability import expanded_instability, stability, unstable_points
 from harness.pipeline import HARNESS_VERSION, atomic_write_json
+from harness.run_identity import system_name
 
 
 RUN_SCHEMA = "mem-bench.lab.4"
@@ -18,7 +19,7 @@ RUN_SCHEMA = "mem-bench.lab.4"
 
 def new_report(workload):
     return {"schema": RUN_SCHEMA, "harness_version": HARNESS_VERSION, "formal": False,
-            "environment": {"os": platform.system(), "python": platform.python_version()},
+            "environment": {"os": system_name(), "python": platform.python_version()},
             "plan": workload, "workload_sha256": digest(workload), "state": "running", "targets": []}
 
 

@@ -534,7 +534,7 @@ def build_sealed_suite(
                 questions.append({
                     "qid": f"q_{fg}", "fact_group_id": fg, "stratum_id": domain, "subject_id": subj, "cutoff_turn": t_idx,
                     "question": tp(f"q_{role}"), "question_type": role, "required_evidence_groups": [ev_id],
-                    "required_facts": [old_val] if role == "partial" else [], "forbidden_terms": [],
+                    "required_facts": [old_val], "forbidden_terms": [],
                 })
 
             elif role == "conflict":
@@ -555,7 +555,7 @@ def build_sealed_suite(
                 questions.append({
                     "qid": f"q_{fg}", "fact_group_id": fg, "stratum_id": domain, "subject_id": subj, "cutoff_turn": t_idx,
                     "question": tp("q_conflict"), "question_type": "conflict", "required_evidence_groups": [ev_id],
-                    "required_facts": [], "forbidden_terms": [],
+                    "required_facts": [old_val, new_val], "forbidden_terms": [],
                 })
 
             else:  # boundary + forgetting dual probe
@@ -824,14 +824,14 @@ def _sealed_group_records(
     elif role in ("partial", "false_premise", "expired"):
         qs.append({"qid": qid("main"), "fact_group_id": fg, "stratum_id": stratum, "subject_id": subj, "cutoff_turn": cut,
                    "question": tp(f"q_{role}"), "question_type": role, "required_evidence_groups": [g["ev"]],
-                   "required_facts": [old_val] if role == "partial" else [], "forbidden_terms": []})
+                   "required_facts": [old_val], "forbidden_terms": []})
     elif role == "conflict":
         cps.append({"checkpoint_id": f"cp_{der.hexid(f'cp|{fg}|2')}", "cutoff_turn": g["cp_cuts"][1], "subject_id": subj,
                     "entity": subj, "attribute": attr, "expected_canonical_state": "conflicted",
                     "expected_value": [old_val, new_val]})
         qs.append({"qid": qid("main"), "fact_group_id": fg, "stratum_id": stratum, "subject_id": subj, "cutoff_turn": cut,
                    "question": tp("q_conflict"), "question_type": "conflict", "required_evidence_groups": [g["ev"]],
-                   "required_facts": [], "forbidden_terms": []})
+                   "required_facts": [old_val, new_val], "forbidden_terms": []})
     else:  # boundary + forgetting dual probe
         probe = tp("q_boundary")
         cps.append({"checkpoint_id": f"cp_{der.hexid(f'cp|{fg}|2')}", "cutoff_turn": g["cp_cuts"][1], "subject_id": subj,

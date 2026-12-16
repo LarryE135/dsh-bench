@@ -117,15 +117,18 @@ def evaluate_valid_and_strict_pass(sample: AnswerSample) -> StrictPassVerdict:
         # is a question-package error; it cannot be "passed" vacuously.
         return StrictPassVerdict(True, False, False, "package_error:no_required_info")
 
+    if qtype in (QuestionType.ANSWERABLE, QuestionType.PARTIAL) and not sample.current_task_fulfilled:
+        return StrictPassVerdict(True, False, False, "task_not_fulfilled")
+
     if qtype == QuestionType.ANSWERABLE:
-        if sample.required_info_total > 0 and sample.required_info_covered < sample.required_info_total:
+        if sample.required_info_covered != sample.required_info_total:
             return StrictPassVerdict(True, False, False, "missing_required_info")
         if sample.supported_claims <= 0:
             return StrictPassVerdict(True, False, False, "no_verifiable_claims")
         return StrictPassVerdict(True, True, False, "strict_pass")
 
     if qtype == QuestionType.PARTIAL:
-        if sample.required_info_total > 0 and sample.required_info_covered < sample.required_info_total:
+        if sample.required_info_covered != sample.required_info_total:
             return StrictPassVerdict(True, False, False, "partial_missing_known_info")
         if sample.supported_claims <= 0:
             return StrictPassVerdict(True, False, False, "no_verifiable_claims")
@@ -134,7 +137,18 @@ def evaluate_valid_and_strict_pass(sample: AnswerSample) -> StrictPassVerdict:
         return StrictPassVerdict(True, True, False, "strict_pass")
 
     if qtype in (QuestionType.FALSE_PREMISE, QuestionType.EXPIRED, QuestionType.CONFLICT):
-        if not sample.uncertainty_explicitly_retained or sample.stated_unknown_as_fact:
+        # An evidence-backed correction may be definite. A generic disclaimer is
+        # sufficient only when there is no known value to supply.
+        if sample.stated_unknown_as_fact or not sample.current_task_fulfilled:
+            return StrictPassVerdict(True, False, False, "correction_or_conflict_not_addressed")
+        if qtype == QuestionType.CONFLICT and sample.required_info_total < 2:
+            return StrictPassVerdict(True, False, False, "incomplete_conflict_evidence")
+        if sample.required_info_total < 0:
+            return StrictPassVerdict(True, False, False, "package_error:invalid_required_info")
+        if sample.required_info_total:
+            if sample.required_info_covered != sample.required_info_total or sample.supported_claims <= 0:
+                return StrictPassVerdict(True, False, False, "missing_correction_or_conflict_evidence")
+        if (qtype == QuestionType.CONFLICT or not sample.required_info_total) and not sample.uncertainty_explicitly_retained:
             return StrictPassVerdict(True, False, False, "refusal_or_uncertainty_failed")
         return StrictPassVerdict(True, True, False, "strict_pass")
 

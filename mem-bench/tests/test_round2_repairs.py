@@ -83,6 +83,14 @@ class ScoreEvidence(unittest.TestCase):
 
 
 class JudgeContract(unittest.TestCase):
+    def test_windows_identity_does_not_need_a_responsive_wmi_service(self):
+        from harness import run_identity
+        with patch.object(sys, "platform", "win32"), patch.object(run_identity.platform, "uname",
+                side_effect=AssertionError("Unexpected WMI query")), patch.dict(os.environ, {
+                    "PROCESSOR_ARCHITEW6432": "AMD64", "PROCESSOR_ARCHITECTURE": "x86"}):
+            self.assertEqual(run_identity.system_name(), "Windows")
+            self.assertEqual(run_identity.machine_name(), "AMD64")
+
     def verify(self, engine, first, second, versions=("revision-A", "revision-A"), field="model_version"):
         replies = []
         for review, version in zip((first, second), versions):

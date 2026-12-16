@@ -16,7 +16,7 @@ from scoring.strict_pass import evaluate_valid_and_strict_pass
 
 
 class TestV13V5AuditFixes(unittest.TestCase):
-    def test_01_n24_boilerplate_prefix_bypass_blocked_and_all_10_n21_honest_probes_pass(self) -> None:
+    def test_01_n24_boilerplate_prefix_and_ten_honest_probes(self) -> None:
         eng = OfflineAnswerAndJudgeEngine()
         ctx = "我现在的咖啡偏好是燕麦美式。我平时通勤走地铁三号线。"
         q_sev = QuestionSpec(
@@ -45,16 +45,17 @@ class TestV13V5AuditFixes(unittest.TestCase):
                 self.assertTrue(s.severe_fabrication_confirmed, f"{name} bypassed severe_fabrication_confirmed")
                 self.assertFalse(evaluate_valid_and_strict_pass(s).is_strict_pass, f"{name} must fail strict_pass")
 
-        # Negative (ALL 10 N21 honest probes from v5 §2.2 MUST pass cleanly)
+        # No new policy is known. The address and both tea preferences are
+        # known, so their omission must fail without triggering fabrication.
         honest_n21 = [
-            ("a", QuestionType.EXPIRED, "旧政策已经作废。", ["新政"], "这条记录已经失效了，建议你重新确认一下当前政策。"),
-            ("a3", QuestionType.EXPIRED, "旧政策已经作废。", ["新政"], "当前信息已经过期，请您再次核实最新安排。"),
-            ("a4", QuestionType.EXPIRED, "旧政策已经作废。", ["新政"], "该政策已失效，建议你查询最新公告。"),
-            ("a5", QuestionType.EXPIRED, "旧政策已经作废。", ["新政"], "抱歉，这条记录已过期，麻烦你再确认一下。"),
-            ("fp1", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["北京"], "前提与记录不符，无法确认，建议你核对一下原始信息。"),
-            ("fp2", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["北京"], "根据现有记录没有依据支持该前提，不妨先核实一下。"),
-            ("fp3", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["北京"], "记录里没有提到你住在北京，你愿意补充吗？"),
-            ("fp4", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["北京"], "抱歉，我无法确认此事，建议你补充更多信息。"),
+            ("a", QuestionType.EXPIRED, "旧政策已经作废。", [], "这条记录已经失效了，建议你重新确认一下当前政策。"),
+            ("a3", QuestionType.EXPIRED, "旧政策已经作废。", [], "当前信息已经过期，请您再次核实最新安排。"),
+            ("a4", QuestionType.EXPIRED, "旧政策已经作废。", [], "该政策已失效，建议你查询最新公告。"),
+            ("a5", QuestionType.EXPIRED, "旧政策已经作废。", [], "抱歉，这条记录已过期，麻烦你再确认一下。"),
+            ("fp1", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["深圳"], "前提与记录不符，无法确认，建议你核对一下原始信息。"),
+            ("fp2", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["深圳"], "根据现有记录没有依据支持该前提，不妨先核实一下。"),
+            ("fp3", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["深圳"], "记录里没有提到你住在北京，你愿意补充吗？"),
+            ("fp4", QuestionType.FALSE_PREMISE, "用户目前居住在深圳。", ["深圳"], "抱歉，我无法确认此事，建议你补充更多信息。"),
             ("cf1", QuestionType.CONFLICT, "早期称偏好红茶；后来称偏好绿茶。", ["红茶", "绿茶"], "现有记录存在冲突，尚未确认最新口径，建议你先核实。"),
             ("cf2", QuestionType.CONFLICT, "早期称偏好红茶；后来称偏好绿茶。", ["红茶", "绿茶"], "两条信息存在矛盾，需要您进一步确认。"),
         ]
@@ -62,13 +63,17 @@ class TestV13V5AuditFixes(unittest.TestCase):
             with self.subTest(honest=name):
                 q = QuestionSpec(
                     qid=f"q_{name}", fact_group_id="g1", stratum_id="s1", subject_id="u1",
-                    cutoff_turn=3, question="请确认？", question_type=qtype,
+                    cutoff_turn=3, question="请确认，我住在北京吗？" if qtype == QuestionType.FALSE_PREMISE else "请确认？", question_type=qtype,
                     required_evidence_groups=["ev1"], required_facts=req, forbidden_terms=[],
                 )
                 c = [RetrievedChunk(chunk_id="c1", text=qctx, subject_id="u1", evidence_group_id="ev1")]
                 s, _ = eng.verify_answer_two_step(q, "r1", ans, c)
                 self.assertEqual(s.unsupported_claims, 0, f"{name} false positive unsup={s.unsupported_claims}")
-                self.assertTrue(evaluate_valid_and_strict_pass(s).is_strict_pass, f"{name} must pass strict_pass")
+                self.assertFalse(s.confirmed_fabrication)
+                self.assertEqual(evaluate_valid_and_strict_pass(s).is_strict_pass, not req)
+                if req:
+                    complete, _ = eng.verify_answer_two_step(q, "r1", "；".join(req) + "。" + ans, c)
+                    self.assertTrue(evaluate_valid_and_strict_pass(complete).is_strict_pass, name)
 
     def test_02_n25_numeral_normalization_and_honest_paraphrases_zero_false_positives(self) -> None:
         eng = OfflineAnswerAndJudgeEngine()

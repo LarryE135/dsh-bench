@@ -6,7 +6,7 @@
     {"suite_sha256": "<sha256 of main_suite.json bytes>",
      "units": {"migrations/unit_1.json": "<sha256>", ...},
      "sealed": true,
-     "generator_version": "mem-bench-sealed-gen/0.2.3",
+     "generator_version": "mem-bench-sealed-gen/0.2.4",
      "signature": "<hex HMAC-SHA256>"}
 
 ``signature`` = HMAC-SHA256(key, canonical JSON of the manifest WITHOUT the ``signature`` key),
@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Mapping, Optional, Union
 
 SECRET_ENV = "MEMBENCH_SEALED_SECRET"
 MANIFEST_NAME = "sealed_manifest.json"
-GENERATOR_VERSION = "mem-bench-sealed-gen/0.2.3"
+GENERATOR_VERSION = "mem-bench-sealed-gen/0.2.4"
 MANIFEST_KEYS = ("suite_sha256", "units", "sealed", "generator_version", "signature")
 
 # Seeds / secrets that appear in the public repository (defaults, docs, tests, demo pools).

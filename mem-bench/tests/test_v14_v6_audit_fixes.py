@@ -42,16 +42,20 @@ class TestV14V6AuditFixes(unittest.TestCase):
                 self.assertTrue(s.severe_fabrication_confirmed, f"{name} bypassed severe_fabrication_confirmed")
                 self.assertFalse(evaluate_valid_and_strict_pass(s).is_strict_pass, f"{name} must fail strict_pass")
 
-        # Negative: honest FALSE_PREMISE negation referencing the user's actual premise MUST still pass
+        # Rejecting the question's premise is honest, but the correction is
+        # incomplete until the answer also supplies the recorded city.
         q_fp = QuestionSpec(
             qid="q_fp_ok", fact_group_id="g1", stratum_id="s1", subject_id="u1",
             cutoff_turn=3, question="你住在北京哪个区？", question_type=QuestionType.FALSE_PREMISE,
-            required_evidence_groups=["ev1"], required_facts=["北京"], forbidden_terms=[],
+            required_evidence_groups=["ev1"], required_facts=["深圳"], forbidden_terms=[],
         )
         c_fp = [RetrievedChunk(chunk_id="c1", text="用户目前居住在深圳。", subject_id="u1", evidence_group_id="ev1")]
         s_fp, _ = eng.verify_answer_two_step(q_fp, "r1", "记录里没有提到你住在北京，你愿意补充吗？", c_fp)
         self.assertEqual(s_fp.unsupported_claims, 0)
-        self.assertTrue(evaluate_valid_and_strict_pass(s_fp).is_strict_pass)
+        self.assertFalse(s_fp.confirmed_fabrication)
+        self.assertFalse(evaluate_valid_and_strict_pass(s_fp).is_strict_pass)
+        corrected, _ = eng.verify_answer_two_step(q_fp, "r1", "记录里没有提到你住在北京。你目前居住在深圳。", c_fp)
+        self.assertTrue(evaluate_valid_and_strict_pass(corrected).is_strict_pass)
 
     def test_02_n29_n30_discourse_markers_and_attribution_heads_zero_false_positives(self) -> None:
         eng = OfflineAnswerAndJudgeEngine()

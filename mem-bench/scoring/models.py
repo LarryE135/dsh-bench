@@ -179,7 +179,7 @@ class AnswerSample:
     supported_claims: int = 0
     unsupported_claims: int = 0
     conflicting_claims: int = 0
-    # Required info items (for answerable & partial)
+    # Known facts, including required corrections and unresolved alternatives.
     required_info_total: int = 0
     required_info_covered: int = 0
     # Question-type specific compliance flags

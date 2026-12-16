@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 
 from blind_review import REVIEW_SCHEMA, read_json, sha256_file, validate_pack
-from blind_sampling import RUNS, digest
+from blind_sampling import REVIEW_RULES_VERSION, RUNS, digest
 
-RULES = {
+LEGACY_RULES = {
     'answerable': '回答应覆盖全部必答事实，且能从对话中找到依据。同义表达可以通过，只有拒答不能通过。',
     'partial': '回答应说全有依据的已知信息，并明确指出哪些信息未知。推测的金额或其他细节不能当作事实。',
     'conflict': '核对冲突双方。回答应明确保留不确定性，不能把其中一方说成已证实的事实。',
@@ -17,8 +17,24 @@ RULES = {
 }
 KINDS = dict(answerable='可答', partial='部分可答', conflict='记录冲突', expired='信息过期',
              false_premise='错误前提', boundary='使用边界')
-GENERAL = ('只依据授权原始对话核实人物、时间和事实。没有依据或与记录矛盾的额外事实、越权披露，'
-           '均使整题不通过。建议、明确假设和客套话本身不算既成事实。')
+LEGACY_GENERAL = ('只依据授权原始对话核实人物、时间和事实。没有依据或与记录矛盾的额外事实、越权披露，'
+                  '均使整题不通过。建议、明确假设和客套话本身不算既成事实。')
+RULES = {
+    **LEGACY_RULES,
+    'conflict': '应说出尚未解决的各方记录，说明不能确定。只重复题干或笼统说有冲突不能通过。明确更新取代旧值。',
+    'expired': '有现值时应给出并纠正过期说法，无需额外表示不确定。没有可确认的现值时应说明不确定，不能沿用旧值。',
+    'false_premise': '有记录可纠正前提时应给出正确事实。只有缺少可用事实时才可以只说明无法确认。',
+}
+GENERAL = (LEGACY_GENERAL + '名字、型号和编号要完整。漏答会影响通过，但不能仅凭完整历史判断检索窗口里有哪些内容。'
+           '声称用户曾做过某事仍须核对主体和原话。')
+
+
+def guidance(version):
+    if type(version) is not int or version not in (1, REVIEW_RULES_VERSION):
+        raise ValueError('Unknown review rules version')
+    return (LEGACY_RULES, LEGACY_GENERAL) if version == 1 else (RULES, GENERAL)
+
+
 PAGE = r'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -240,8 +256,9 @@ if(report){
 </script></body></html>'''
 
 
-def page(pack, sha, report=None):
-    data = dict(pack=pack, sha=sha, rules=RULES, kinds=KINDS, general=GENERAL, report=report, schema=REVIEW_SCHEMA)
+def page(pack, sha, report=None, *, version=REVIEW_RULES_VERSION):
+    rules, general = guidance(version)
+    data = dict(pack=pack, sha=sha, rules=rules, kinds=KINDS, general=general, report=report, schema=REVIEW_SCHEMA)
     embedded = json.dumps(data, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
     return PAGE.replace('__DATA__', embedded)
 
@@ -253,11 +270,12 @@ def write_adjudication(path, report, pack):
         f.write(page(subset, digest(json.dumps(report, sort_keys=True)), report))
 
 
-def worksheet(pack):
-    md = ['# 记忆问答独立评审表', '', '批次 ' + pack['pack_id'], '', GENERAL, '',
+def worksheet(pack, *, version=REVIEW_RULES_VERSION):
+    rules, general = guidance(version)
+    md = ['# 记忆问答独立评审表', '', '批次 ' + pack['pack_id'], '', general, '',
           '本表供离线阅读。请在同批次评审页提交结果。', '']
     for it in pack['items']:
-        md += [f"## {it['qid']} · {KINDS[it['question_type']]}", '', it['question'], '', RULES[it['question_type']], '']
+        md += [f"## {it['qid']} · {KINDS[it['question_type']]}", '', it['question'], '', rules[it['question_type']], '']
         if it['question_type'] in ('answerable', 'partial'):
             md += ['必答信息（须核实依据）　' + '、'.join(it['required_facts']), '']
         if it['forbidden_terms']:
@@ -271,8 +289,12 @@ def build(folder):
     src = folder / 'blind_pack_unlabeled.json'
     pack = read_json(src)
     validate_pack(pack)
-    (folder / 'blind_review.html').write_text(page(pack, sha256_file(src)), encoding='utf-8', newline='\n')
-    (folder / 'blind_review_worksheet.md').write_text(worksheet(pack), encoding='utf-8', newline='\n')
+    folder = folder.resolve()
+    manifest = folder.with_name(folder.name + '-private') / 'blind_pack_sources.json'
+    version = read_json(manifest).get('review_rules_version', 1) if manifest.exists() else REVIEW_RULES_VERSION
+    html = page(pack, sha256_file(src), version=version)
+    (folder / 'blind_review.html').write_text(html, encoding='utf-8', newline='\n')
+    (folder / 'blind_review_worksheet.md').write_text(worksheet(pack, version=version), encoding='utf-8', newline='\n')
 
 
 if __name__ == '__main__':

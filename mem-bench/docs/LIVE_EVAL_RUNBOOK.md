@@ -21,10 +21,14 @@ python3 cli.py audit-dataset --dataset /private/sealed/main_suite.json
 
 ## 2. 校准在线裁判
 
-1. 准备至少 50 道独立盲标样本。每题有唯一 `qid` 和布尔 `gold_strict_pass`，正负标签均须存在。记录标注来源和分歧处理。正式裁判使用严格的 `full-review-v3` 解析。
+1. 准备至少 50 道独立盲标样本。每题有唯一 `qid` 和布尔 `gold_strict_pass`，正负标签均须存在。记录标注来源和分歧处理。正式裁判使用严格的 `full-review-v4` 解析。
 2. 配置 `--judge-url`、`--judge-model`、`--judge-model-version` 和 `--answer-model`。两步裁判均须使用同一部署修订，返回 `model_version` 或区别于请求别名的已登记 `model`。这套端点及本地执行环境需和正式评测一致。
 3. 以已审批的校准公钥指纹调用下述命令。首次运行报告提供登记字段。维护者核验 κ≥0.75、严格解析无报错、两步修订一致，再用评测方 Ed25519 私钥签署登记文件原始字节。把轮次中的 `judge_calibration_report.json` 留在拟评测目录。
 4. 完成签名后重跑同一条校准命令。以报告中的 `gate_passed=true` 与 `formal_gate_eligible=true` 为开测凭据。
+
+模板 `mem-bench-judge-v0.2.5` 与新解析器的标识均参与校准核对。升级后须重新校准。第一步检查每条有据主张的回答引文、单轮原话和必答项下标。第二步确认编造时还须引用回答中具体的事实断言。原始历史不等于读者实际看到的检索窗口，单纯漏答或描述检索未命中不构成编造。
+
+封题时把可用于纠正错误前提或过期说法的现值写入 `required_facts`。有现值时，明确给出有据纠正即可，无需附加“无法确定”。没有可用值时须保留不确定性。冲突题应预标至少两个不同的未决值，答复须说明各方记录且保留不确定性。旧题包会尝试从授权历史补齐同一属性的记录，无法还原双方时不得判通过。名称、型号和编号须完整，普通事实仍允许等义表达。缺少历史或标注不充分时应先复核题包。
 
 ```bash
 python3 cli.py calibrate-judge --pack /private/blind_50.json \

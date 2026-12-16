@@ -8,6 +8,7 @@
 !/audit_run.py
 !/blind_sampling.py
 !/blind_review.py
+!/experimental_calibration.py
 !/bridge_pmem.py
 !/make_blind_labeler.py
 !/prepare_formal_readiness.py

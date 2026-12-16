@@ -231,9 +231,10 @@ class RoundThreeFormalFlow(unittest.TestCase):
                 self.assertFalse(report["formal_eligible"] or report["can_recommend"] or report["can_rank_overall"])
                 self.assertTrue(report["cost_verifiability"][0]["cost_verifiable"], stdout)
                 self.assertGreater(first["u_ref_cny"], 0)
-                # The fixture's reviewer accepts safe boundary/refusal answers. All eight
-                # migration tasks count, including the five unanswered fact requirements.
-                self.assertEqual(report["scores"]["E"], 62.5)
+                # The blanket refusal only completes the boundary task. Each
+                # migration unit also has four answerable questions, a partial,
+                # a known correction and a conflict, all missing required facts.
+                self.assertEqual(report["scores"]["E"], 60 * (1 / 8) + 25 + 15)
                 self.assertNotIn("cost_question_plan", report)
                 evidence = runs_dir / report["result_directory"]
                 lp = evidence / "run_1/05_metering_ledger.jsonl"

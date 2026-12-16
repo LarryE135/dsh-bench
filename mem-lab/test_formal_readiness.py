@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import blind_sampling as sampling
 import blind_review as reviews
+import experimental_calibration as experiment
 import make_blind_labeler as labeler
 import prepare_formal_readiness as helper
 import cli
@@ -122,6 +123,96 @@ class ReadinessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'receipt mismatch'):
                     reviews.audit_bundle(self.pack)
 
+    def test_original_reviewer_guidance_is_still_auditable(self):
+        manifest = self.path / 'toy-private' / 'blind_pack_sources.json'
+        self.assertEqual(reviews.read_json(manifest)['review_rules_version'], 2)
+        self.assertIn('名字、型号和编号', (self.folder / 'blind_review.html').read_text(encoding='utf-8'))
+        self.change(manifest, lambda data: data.pop('review_rules_version'))
+        with self.assertRaisesRegex(ValueError, 'stale or modified'):
+            reviews.audit_bundle(self.pack)
+        labeler.build(self.folder)
+        self.assertEqual(reviews.audit_bundle(self.pack)['unlabeled'], 50)
+        self.assertEqual(reviews.read_json(self.pack), self.frozen)
+
+    def test_experiment_replays_all_items_without_network_or_labels_in_requests(self):
+        config = experiment.configuration(self.pack, 'toy-judge', 0)
+        items = reviews.validate_pack(self.frozen)
+        folder = self.path / 'reviews'
+        output = self.path / 'report.json'
+
+        def service(req, timeout):
+            text = json.loads(req.data)['messages'][1]['content']
+            self.assertNotIn('gold_strict_pass', text)
+            self.assertNotIn('reviewer_id', text)
+            return fake_judge(req, timeout)
+
+        with patch.object(sampling.net, 'urlopen', side_effect=service) as calls:
+            experiment.collect(items, config, folder, 'http://localhost', 2)
+            self.assertEqual(calls.call_count, 100)
+        self.merge()
+        self.assemble()
+        with patch.object(sampling.net, 'urlopen', side_effect=AssertionError('unexpected new model call')):
+            experiment.collect(items, config, folder, 'http://localhost', 2)
+            with self.assertRaisesRegex(ValueError, 'outside the judgment directory'):
+                experiment.report(items, config, folder, self.final, folder / 'report.json')
+            self.assertTrue(experiment.report(items, config, folder, self.final, output))
+            self.assertTrue(experiment.report(items, config, folder, self.final, output))
+            result = reviews.read_json(output)
+            self.assertEqual(result['valid_confusion_matrix'], {'tp': 25, 'fp': 0, 'tn': 25, 'fn': 0})
+            self.assertEqual(result['stage_responses'], {'judge_step1': 50, 'judge_step2': 50})
+            self.assertFalse(result['formal_gate_eligible'])
+            with self.assertRaisesRegex(ValueError, 'different batch'):
+                experiment.collect(items, dict(config, retries=1), folder, 'http://localhost', 2)
+            first = folder / 'blind_001.json'
+            self.change(first, lambda data: data.update(pred=False))
+            with self.assertRaisesRegex(ValueError, 'differs from replay'):
+                experiment.report(items, config, folder, self.final, output)
+            self.change(first, lambda data: data['calls'][0].update(request_sha256='0' * 64))
+            with self.assertRaisesRegex(ValueError, 'changed judge request'):
+                experiment.collect(items, config, folder, 'http://localhost', 2)
+
+    def test_experiment_interruption_and_rejected_envelopes_are_distinct(self):
+        config = experiment.configuration(self.pack, 'toy-judge', 0)
+        row = self.frozen['items'][0]
+        items = {row['qid']: row}
+        folder = self.path / 'reviews'
+        with patch.object(sampling.net, 'urlopen', side_effect=TimeoutError), patch.object(experiment.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+                experiment.collect(items, config, folder, 'http://localhost', 1)
+        self.assertEqual(len(list((folder / 'interrupted').glob('*.json'))), 1)
+        self.assertFalse(list(folder.glob('*.json')))
+        with patch.object(sampling.net, 'urlopen', return_value=io.BytesIO(b'{}')):
+            experiment.collect(items, config, folder, 'http://localhost', 1)
+        path = folder / (row['qid'] + '.json')
+        record = experiment.checked_record(path, row, config)
+        self.assertIsNone(record['pred'])
+        self.assertEqual(record['status'], 'parse_error')
+        with self.assertRaises(FileExistsError):
+            experiment.save_new(path, {})
+        self.assertEqual(reviews.read_json(path), record)
+
+    def test_experiment_does_not_drop_unresolved_or_extra_questions(self):
+        items = reviews.validate_pack(self.frozen)
+        config = experiment.configuration(self.pack, 'toy-judge', 0)
+        folder = self.path / 'reviews'
+        out = self.path / 'report.json'
+        self.merge()
+        self.assemble()
+        with patch.object(sampling.net, 'urlopen', return_value=io.BytesIO(b'not json')):
+            experiment.collect(dict(list(items.items())[:1]), config, folder, 'http://localhost', 1)
+        with self.assertRaisesRegex(ValueError, 'Missing or unexpected'):
+            experiment.report(items, config, folder, self.final, out)
+        with patch.object(sampling.net, 'urlopen', fake_judge):
+            experiment.collect(items, config, folder, 'http://localhost', 1)
+        self.assertFalse(experiment.report(items, config, folder, self.final, out))
+        report = reviews.read_json(out)
+        self.assertTrue(report['valid_only_metrics']['passes_calibration_gate'])
+        self.assertIsNone(report['calibration'])
+        self.assertEqual(report['unresolved'], ['blind_001'])
+        experiment.save_new(folder / 'unexpected.json', {})
+        with self.assertRaisesRegex(ValueError, 'Missing or unexpected'):
+            experiment.report(items, config, folder, self.final, out)
+
     def test_diff_and_adjudication(self):
         self.change(self.right, lambda d: d['items'][0].update(gold_strict_pass=False))
         self.change(self.right, lambda d: d['items'].reverse())
@@ -218,7 +309,7 @@ class ReadinessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sampling.check_blind(marker)
 
-    def test_two_round_v3_and_denials(self):
+    def test_two_round_v4_and_denials(self):
         self.merge()
         self.assemble()
         key_root = self.path / 'toy-keys'
@@ -240,7 +331,7 @@ class ReadinessTests(unittest.TestCase):
             helper.check_report(self.final, legacy, args.judge_url)
         self.assertEqual(cli.cmd_calibrate_judge(args), 0)
         good = reviews.read_json(report)
-        self.assertEqual(good['judge_parser_version'], 'full-review-v3')
+        self.assertEqual(good['judge_parser_version'], 'full-review-v4')
         self.assertFalse(good['formal_gate_eligible'])
         for key, value in [('judge_parser_version', 'full-review-v2'), ('gate_passed', False),
                            ('judge_parse_mode', 'lenient'), ('calibration_pack_sha256', 'bad'),

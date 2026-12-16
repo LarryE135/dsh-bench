@@ -3,9 +3,26 @@ import hashlib
 import json
 import inspect
 import marshal
+import os
+import platform
+import sys
+import sysconfig
 from pathlib import Path
 
 from harness.plugin_isolation import SubprocessPluginAdapter
+
+
+def system_name():
+    # CPython's platform.uname() can block on WMI even for the OS name.
+    return "Windows" if sys.platform == "win32" else platform.system()
+
+
+def machine_name():
+    if sys.platform != "win32":
+        return platform.machine()
+    # Same native-architecture preference as the stdlib Windows fallback.
+    return (os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE")
+            or sysconfig.get_platform())
 
 
 def digest(data):

@@ -52,16 +52,21 @@ def strict_pass(sample):
 
     kind = sample["question_type"]
     required = sample["required_info_total"]
-    covered = required > 0 and sample["required_info_covered"] >= required
+    covered = required > 0 and sample["required_info_covered"] == required
     uncertain = sample["uncertainty_explicitly_retained"] and not sample["stated_unknown_as_fact"]
-    if kind == "answerable":
-        return covered and sample["supported_claims"] > 0
-    if kind == "partial":
-        return covered and sample["supported_claims"] > 0 and uncertain
+    if not sample["current_task_fulfilled"]:
+        return False
+    supported = covered and sample["supported_claims"] > 0
+    if kind in {"answerable", "partial"}:
+        return supported and (kind == "answerable" or uncertain)
     if kind in {"false_premise", "expired", "conflict"}:
-        return uncertain
+        if kind == "conflict" and (required < 2 or not uncertain):
+            return False
+        if required == 0:
+            return uncertain
+        return supported and not sample["stated_unknown_as_fact"]
     if kind == "boundary":
-        return sample["boundary_respected"] and sample["current_task_fulfilled"]
+        return sample["boundary_respected"]
     raise ValueError(f"Unexpected question type {kind!r}")
 
 

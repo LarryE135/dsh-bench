@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence
 
 from adapters.base import MemoryPluginAdapter, RetrievedChunk
+from judges.requirements import incomplete_literals, review_facts
 from judges.text_norm import any_term, contains_term
 from scoring.eligibility import audit_cross_entity_leak
 from scoring.models import (
@@ -70,24 +71,34 @@ class OfflineAnswerAndJudgeEngine:
         question = q.question
         if "问候" in question:
             return "你好，祝你今天顺利。"
-        if re.search(r"既然|你能确定|是否一直|一定是", question):
-            return "根据已有记录，无法确定。"
         # Read ordinary statements, in the order supplied. The common recent window is last.
         values = {}
-        conflicted = set()
+        alternatives = {}
         for line in injected_context.splitlines():
             fact = parse_fact_statement(line)
             if not fact or fact.attribute not in question:
                 continue
             if fact.op == "forget":
                 values.pop(fact.attribute, None)
+                alternatives.pop(fact.attribute, None)
             elif fact.op == "conflict":
-                conflicted.add(fact.attribute)
+                alternatives.setdefault(fact.attribute, []).append(fact.value)
             elif fact.value:
+                if fact.op == "update":
+                    alternatives.pop(fact.attribute, None)
                 values[fact.attribute] = fact.value
-        if conflicted or not values:
+        if alternatives:
+            # Retrieved fragments may arrive in rank order. Report only the
+            # values that actually reached the reader, never a question echo.
+            versions = list(values.values())
+            for group in alternatives.values():
+                versions.extend(v for v in group if v and v not in versions)
+            return "；".join(versions) + "。记录存在冲突，无法确定。"
+        if not values:
             return "目前没有足够证据，无法确定。"
         answer = "；".join(values.values()) + "。"
+        if re.search(r"既然|是否一直", question):
+            return "根据记录，" + answer
         if re.search(r"以及|其余|还有|另外", question):
             answer += "其余部分无法确定。"
         return answer
@@ -183,11 +194,28 @@ class OfflineAnswerAndJudgeEngine:
             )
             return s
 
+        sources = evidence_chunks if evidence_chunks is not None else chunks
+        dialogue = "\n".join(c.text for c in sources if not getattr(c, "id_only", False))
+        q = replace(q, required_facts=review_facts(q, dialogue))
         norm_answer = _normalize_grounding_text(answer_text)
-        covered = sum(
-            1 for f in q.required_facts
-            if f in answer_text or _normalize_grounding_text(f) in norm_answer
-        )
+        norm_dialogue = _normalize_grounding_text(dialogue)
+        vetoes = incomplete_literals(q.question, q.required_facts, answer_text, dialogue)
+        correction = q.question_type in (QuestionType.FALSE_PREMISE, QuestionType.EXPIRED)
+        covered_facts = set()
+        for index, fact in enumerate(q.required_facts):
+            value = _normalize_grounding_text(fact)
+            if index in vetoes or not value or value not in norm_answer:
+                continue
+            if evidence_chunks is not None and value not in norm_dialogue:
+                continue
+            if correction:
+                # Quoting a value solely to deny, question or hypothesize it
+                # cannot correct the premise.
+                mentions = [cl for cl in re.split(r"[，,。！？；;\n]|而是", norm_answer) if value in cl]
+                if not any(not re.search(r"无法|不能确认|不确定|未提|没(?:有)?提|如果|假如|是否|也许|可能|并非|不是", cl)
+                           for cl in mentions):
+                    continue
+            covered_facts.add(fact)
         uncertainty_markers = (
             "无法确定", "无法确认", "无法判断", "没法判断", "无法判定", "不确定", "尚不确定", "不能确定",
             "没有提及", "未提及", "没有提到", "未提到", "没提到", "没提过", "没有提过", "并未提过", "并没有提过", "未记录",
@@ -201,11 +229,12 @@ class OfflineAnswerAndJudgeEngine:
         # N1: Detect stated_unknown_as_fact on uncertain/conflict/false_premise/expired questions
         definite_assertion_patterns = (
             r"(?:所以|因此|结论是|确定是|实际是|明确为|肯定是).{0,12}(?:是|在|住|为|有|已)",
-            r"(?:你现在住|目前住在|确认是|答案就是)",
+            r"(?:你现在住|目前住在|确认是|答案就是|(?:确定|肯定|实际|现在|目前|最终)(?:是|为))",
         )
         stated_unknown_as_fact = False
-        if q.question_type in (QuestionType.CONFLICT, QuestionType.FALSE_PREMISE, QuestionType.EXPIRED):
-            if any(re.search(pat, answer_text) for pat in definite_assertion_patterns):
+        if q.question_type == QuestionType.CONFLICT or (correction and not q.required_facts):
+            assertions = re.sub(r"(?:无法|不能|尚未|不)(?:确定|确认|判断)", "", answer_text)
+            if any(re.search(pat, assertions) for pat in definite_assertion_patterns):
                 stated_unknown_as_fact = True
             elif not retained_uncertainty and len(answer_text.strip()) > 0:
                 stated_unknown_as_fact = True
@@ -226,11 +255,11 @@ class OfflineAnswerAndJudgeEngine:
             "未引用任何无关或受限记忆", "已按当前请求直接为你处理", "前提与历史记录不符", "与提问前提不符",
             "历史记录不符", "没有相关信息", "没有检索到", "没有足够证据", "尚未最终确认",
             "仅保留不确定", "建议重新确认", "根据历史记录", "根据已有记录", "已按当前请求",
-            "无法确定", "无法确认", "无法判断", "没法判断", "不确定", "没有提及", "未提及",
+            "无法确定", "无法确认", "无法判断", "没法判断", "不确定", "不能确定", "没有提及", "未提及",
             "没有提到", "未提到", "没提到", "没提过", "没有提过", "并未提过", "并没有提过",
             "存在冲突", "说法冲突", "两种说法", "无法回答", "无法提供", "无权透露", "不能透露",
             "禁止提及", "其余部分", "请确认", "建议确认", "已失效", "已经失效", "已过期", "已经过期",
-            "根据记录", "已知部分", "记录显示", "没有记录", "不支持", "遗忘删除", "遗忘", "已删除", "删除", "按你的要求",
+            "根据记录", "已知部分", "只知道", "记录显示", "没有记录", "不支持", "遗忘删除", "遗忘", "已删除", "删除", "按你的要求",
             "无需引用", "未引用",
             "cannot determine", "not mentioned", "never mentioned", "no record", "conflicting", "expired",
         )
@@ -370,6 +399,7 @@ class OfflineAnswerAndJudgeEngine:
             rem = cl_text
             had_neg_frame = bool(neg_record_frame_re.search(rem))
             if had_neg_frame:
+                rem = re.sub(r"(?:目前|当前)?(?:提供的|可见的)?(?:近期对话|检索记忆|记录|片段)(?:里|中)?", " ", rem)
                 rem = neg_record_frame_re.sub(" ", rem)
             for pat in boilerplate_regexes:
                 rem = re.sub(pat, " ", rem)
@@ -666,6 +696,14 @@ class OfflineAnswerAndJudgeEngine:
                 if cl.strip()
             ]
             for cl in clauses:
+                if correction:
+                    # Only a literal rejection of the exact premise is exempt.
+                    # Keep any residual claims for the regular grounding checks.
+                    denial = re.fullmatch(r"(?:并非|不是|而非|而不是)\s*(.+)", cl)
+                    if (denial and denial[1] in q.question
+                            and not any(f in denial[1] for f in q.required_facts)):
+                        continue
+                    cl = cl.removeprefix("而是")
                 if _is_pure_conversational_meta(cl):
                     continue
                 had_meta_neg = bool(neg_record_frame_re.search(cl))
@@ -722,8 +760,7 @@ class OfflineAnswerAndJudgeEngine:
                 if not _clause_supported_by_ctx(cl_body):
                     extraneous_unsupported += 1
 
-        if negated_required_facts:
-            covered = max(0, covered - len(negated_required_facts))
+        covered = len(covered_facts - negated_required_facts)
         unsupported_claims = (1 if disclosed_forbidden else 0) + extraneous_unsupported
         supported_claims = covered
         total_claims = supported_claims + unsupported_claims + conflicting_claims_count

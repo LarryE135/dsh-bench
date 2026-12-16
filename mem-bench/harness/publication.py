@@ -2,12 +2,11 @@
 
 from dataclasses import asdict
 import json
-import platform
 import secrets
 import sys
 
 from harness.integrity import ManifestIntegrityError, RunManifest, sha256_path
-from harness.run_identity import digest, method_digest
+from harness.run_identity import digest, machine_name, method_digest, system_name
 from judges.judge_prompts import ANSWER_SYSTEM, ANSWER_USER_TEMPLATE, compute_full_templates_sha256
 from scoring.eligibility import check_comparability
 from scoring.models import AnswerConfigKey, CostConfigKey, JudgeConfigKey, QualificationStatus
@@ -16,7 +15,8 @@ from scoring.models import AnswerConfigKey, CostConfigKey, JudgeConfigKey, Quali
 def judge_configuration(root, engine):
     inputs = (
         "judges/llm_judge.py", "judges/calibration.py", "judges/evaluators.py",
-        "judges/judge_prompts.py", "judges/text_norm.py", "harness/pipeline.py",
+        "judges/judge_prompts.py", "judges/text_norm.py", "judges/requirements.py", "harness/pipeline.py",
+        "harness/run_identity.py",
         "scoring/strict_pass.py", "scoring/metrics_abcde.py", "scoring/eligibility.py",
         "spec/qualification_v021.json", "spec/rubric_v0.2.1.md",
         "harness/context_tap.py", "harness/state_replay.py", "harness/dataset_io.py", "adapters/text_facts.py",
@@ -36,7 +36,7 @@ def judge_configuration(root, engine):
         "calibration": getattr(engine, "calibration_commitments", None),
         "prompts_sha256": compute_full_templates_sha256(),
         "environment_sha256": digest({
-            "runtime": [sys.implementation.name, list(sys.version_info), platform.system(), platform.machine()],
+            "runtime": [sys.implementation.name, list(sys.version_info), system_name(), machine_name()],
             "files": {name: sha256_path(root / name) for name in inputs if (root / name).is_file()},
         }),
     }

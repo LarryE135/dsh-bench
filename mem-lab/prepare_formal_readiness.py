@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline reviews, live replay export and evaluator-controlled v3 registration."""
+"""Offline reviews, live replay export and evaluator-controlled judge registration."""
 from __future__ import annotations
 
 import argparse
@@ -123,7 +123,7 @@ def cmd_verify(a):
                                     frozenset([a.calibration_trust_sha256.lower()]), bind_registry=True)
     if issue:
         raise ValueError(issue)
-    print('Verified v3 report, signed registry, evaluator pin and local judge configuration.')
+    print(f'Verified {LINKED_JUDGE_PARSER_VERSION} report, signed registry, evaluator pin and local judge configuration.')
 
 
 def signing_key(path):

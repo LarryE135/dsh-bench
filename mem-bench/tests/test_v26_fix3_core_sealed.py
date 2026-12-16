@@ -133,6 +133,12 @@ class TestSealedLayout(unittest.TestCase):
                              "conflict": 10, "boundary": 10})
         self.assertEqual(sum(1 for q in SUITE["questions"] if q.get("is_paraphrase")), 30)
         self.assertEqual(sum(1 for q in SUITE["questions"] if q.get("is_multihop")), 10)
+        expected = {c["fact_group_id"]: c["checkpoints"][-1]["expected_value"] for c in SUITE["state_chains"]}
+        for question in SUITE["questions"]:
+            kind = question["question_type"]
+            if kind in {"false_premise", "expired", "conflict"}:
+                value = expected[question["fact_group_id"]]
+                self.assertEqual(question["required_facts"], value if kind == "conflict" else [value])
 
 
 class TestSecretStrength(unittest.TestCase):

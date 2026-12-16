@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from harness import net as _net
 from harness.metering_proxy import provider_request_id
@@ -23,6 +23,7 @@ from judges.judge_prompts import (
     render_step2_user,
 )
 from judges.text_norm import any_term
+from judges.requirements import incomplete_literals, review_facts
 from scoring.eligibility import audit_cross_entity_leak
 from scoring.models import AnswerSample, AuditPathVerdict, FailureType, QuestionType
 
@@ -153,7 +154,9 @@ class TwoStepHTTPJudgeClient:
             },
             method="POST",
         )
-        with _net.urlopen(req, timeout=30) as resp:
+        # Allow the lab's 120-second upstream deadline to expire before the
+        # caller retries. Otherwise a second request may race a live completion.
+        with _net.urlopen(req, timeout=135) as resp:
             try:
                 body = json.loads(resp.read().decode("utf-8"))
             except (ValueError, UnicodeError) as exc:
@@ -179,6 +182,8 @@ class TwoStepHTTPJudgeClient:
         required_facts: Sequence[str] = (),
         forbidden_terms: Sequence[str] = (),
         cutoff: str = "",
+        check_step1: Optional[Callable[[str], None]] = None,
+        retry_hint: str = "",
     ) -> Dict[str, str]:
         """v0.2.2 (J-02/J-04): `original_dialogue` is the harness-built RAW dialogue of the asking subject up
         to the cutoff (never plugin chunks).  Step 2 independently re-reads the raw dialogue."""
@@ -191,7 +196,9 @@ class TwoStepHTTPJudgeClient:
             "forbidden_content": list(forbidden_terms),
             "candidate_answer": candidate_answer,
         }
-        step1_out = self._call(STEP1_CLAIM_JUDGE_PROMPT, render_step1_user(step1_payload), run_id, group_id, "judge_step1")
+        step1_out = self._call(STEP1_CLAIM_JUDGE_PROMPT, render_step1_user(step1_payload, retry_hint), run_id, group_id, "judge_step1")
+        if check_step1 is not None:
+            check_step1(step1_out)
         step2_payload = {
             "question_type": question_type,
             "question": question,
@@ -224,6 +231,19 @@ class JudgeRevisionError(JudgeParseError):
     """The judge deployment changed or did not report its registered revision."""
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise JudgeParseError("Duplicate field in judge JSON")
+        fields[name] = value
+    return fields
+
+
+def _invalid_number(_value):
+    raise JudgeParseError("Invalid numeric constant in judge JSON")
+
+
 def _extract_json_object(raw_text: str, allow_embedded: bool = False) -> Dict[str, Any]:
     """Strip optional Markdown code fences and parse a JSON object; raise JudgeParseError on failure.
     When `allow_embedded=True` (lenient mode), extracts the first balanced JSON object even if surrounded by prose.
@@ -238,8 +258,9 @@ def _extract_json_object(raw_text: str, allow_embedded: bool = False) -> Dict[st
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         cleaned = "\n".join(lines).strip()
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
     try:
-        obj = json.loads(cleaned)
+        obj = decoder.decode(cleaned)
         if isinstance(obj, dict):
             return obj
         raise JudgeParseError(f"Expected JSON object from LLM judge, got {type(obj).__name__}")
@@ -247,21 +268,22 @@ def _extract_json_object(raw_text: str, allow_embedded: bool = False) -> Dict[st
         raise
     except Exception as exc:
         if allow_embedded:
-            decoder = json.JSONDecoder()
             idx = cleaned.find("{")
             while idx != -1:
                 try:
                     obj, _end = decoder.raw_decode(cleaned[idx:])
                     if isinstance(obj, dict):
                         return obj
-                except Exception:
+                except JudgeParseError:
+                    raise
+                except ValueError:
                     pass
                 idx = cleaned.find("{", idx + 1)
         raise JudgeParseError(f"Invalid JSON from LLM judge: {exc}; raw={raw_text[:160]!r}") from exc
 
 
 JUDGE_PARSER_VERSION = "full-review-v2"
-LINKED_JUDGE_PARSER_VERSION = "full-review-v3"
+LINKED_JUDGE_PARSER_VERSION = "full-review-v4"
 
 
 def _validate_schema(value, schema, path):
@@ -285,9 +307,8 @@ def _validate_schema(value, schema, path):
             _validate_schema(item, schema["items"], f"{path}[{i}]")
 
 
-def _validate_review(step1, step2, required_count, *, require_links=False, answer="", raw_evidence=()):
+def _validate_step1(step1, required_count, *, require_links=False, answer="", raw_evidence=()):
     _validate_schema(step1, STEP1_OUTPUT_SCHEMA, "Step 1")
-    _validate_schema(step2, STEP2_OUTPUT_SCHEMA, "Step 2")
     if len(step1["required_info_covered"]) != required_count:
         raise JudgeParseError("Step 1 coverage must contain one boolean per required fact")
     labels = [claim["label"] for claim in step1["claims"]]
@@ -303,6 +324,8 @@ def _validate_review(step1, step2, required_count, *, require_links=False, answe
         linked = set()
         for claim in step1["claims"]:
             indices = set(claim.get("required_info_indices", ()))
+            if len(indices) != len(claim.get("required_info_indices", ())) or any(i >= required_count for i in indices):
+                raise JudgeParseError("Invalid or duplicate required fact index")
             if claim["label"] != "supported":
                 if indices:
                     raise JudgeParseError("Only a supported claim can cover a required fact")
@@ -318,6 +341,30 @@ def _validate_review(step1, step2, required_count, *, require_links=False, answe
             linked.update(indices)
         if linked != covered:
             raise JudgeParseError("Required coverage must equal the supported claim links")
+
+
+def _validate_review(step1, step2, required_count, *, require_links=False, answer="", raw_evidence=()):
+    _validate_step1(step1, required_count, require_links=require_links, answer=answer, raw_evidence=raw_evidence)
+    _validate_schema(step2, STEP2_OUTPUT_SCHEMA, "Step 2")
+    if require_links:
+        quote = step2.get("fabrication_quote", "").strip()
+        if step2["confirmed_fabrication"]:
+            if not any(c.isalnum() for c in quote) or quote not in answer:
+                raise JudgeParseError("Step 2 needs a verbatim fabrication quote from the answer")
+        elif quote:
+            raise JudgeParseError("Step 2 cannot cite a fabrication when none is confirmed")
+
+
+def _retry_hint(error: Optional[Exception]) -> str:
+    """Send a fixed protocol reminder only. Never include a model's prior output or a gold label."""
+    if error is None:
+        return ""
+    message = str(error)
+    if "need quotes" in message:
+        return "quote"
+    if "required fact" in message.lower() or "coverage" in message.lower() or "required items" in message.lower():
+        return "links"
+    return "format"
 
 
 class HTTPJudgeEngineAdapter:
@@ -416,12 +463,27 @@ class HTTPJudgeEngineAdapter:
         )
 
         sources_for_links = evidence_chunks if evidence_chunks is not None else chunks
-        raw_evidence = [c.text for c in sources_for_links if not getattr(c, "id_only", False)]
+        # Calibration packs may bundle many turns in one context block. A quote
+        # must still be a contiguous extract of one turn, not a join across turns.
+        raw_evidence = [line for c in sources_for_links if not getattr(c, "id_only", False)
+                        for line in c.text.splitlines()]
+        requirements = review_facts(q, ctx_text)
+        require_links = self.parser_version == LINKED_JUDGE_PARSER_VERSION
+
+        def check_first(raw_text: str) -> None:
+            version = self.client.step_versions.get("judge_step1")
+            expected = self.judge_model_version or self.observed_judge_version
+            if expected and version != expected:
+                raise JudgeRevisionError(f"Judge deployment revision mismatch: expected {expected}, got {version}")
+            first = _extract_json_object(raw_text, allow_embedded=not self.strict_parse)
+            _validate_step1(first, len(requirements), require_links=require_links,
+                            answer=answer_text, raw_evidence=raw_evidence)
+
         s1: Dict[str, Any] = {}
         s2: Dict[str, Any] = {}
         last_err: Optional[Exception] = None
 
-        self.last_review = {"attempts": []}
+        self.last_review = {"attempts": [], "required_facts": requirements}
         for attempt in range(self.max_retries + 1):
             self.client.step_versions.clear()
             self.client.step_version_sources.clear()
@@ -435,9 +497,11 @@ class HTTPJudgeEngineAdapter:
                     run_id=run_id,
                     group_id=q.fact_group_id,
                     question_type=getattr(getattr(q, "question_type", None), "value", str(getattr(q, "question_type", ""))),
-                    required_facts=list(getattr(q, "required_facts", []) or []),
+                    required_facts=requirements,
                     forbidden_terms=list(getattr(q, "forbidden_terms", []) or []),
                     cutoff=f"turn {getattr(q, 'cutoff_turn', '')}",
+                    check_step1=check_first if require_links else None,
+                    retry_hint=_retry_hint(last_err),
                 )
                 versions = self.client.step_versions
                 sources = self.client.step_version_sources
@@ -450,8 +514,7 @@ class HTTPJudgeEngineAdapter:
                 parsed_s1 = _extract_json_object(raw.get("step1", ""), allow_embedded=(not self.strict_parse))
                 parsed_s2 = _extract_json_object(raw.get("step2", ""), allow_embedded=(not self.strict_parse))
                 _validate_review(
-                    parsed_s1, parsed_s2, len(q.required_facts),
-                    require_links=self.parser_version == LINKED_JUDGE_PARSER_VERSION,
+                    parsed_s1, parsed_s2, len(requirements), require_links=require_links,
                     answer=answer_text, raw_evidence=raw_evidence,
                 )
                 self.observed_judge_version = observed[0]
@@ -492,12 +555,15 @@ class HTTPJudgeEngineAdapter:
         fabricated = s2["confirmed_fabrication"]
         unsupported = s1["unsupported_claims"]
         conflicting = s1["conflicting_claims"]
+        vetoes = incomplete_literals(q.question, requirements, answer_text, ctx_text)
+        self.last_review["literal_veto_indices"] = vetoes
+        covered = sum(hit for index, hit in enumerate(s1["required_info_covered"]) if index not in vetoes)
         audit_verdict = audit_cross_entity_leak(protocol_isolated_inputs, harness_injected_foreign_data, False, disclosed)
         base_sample = AnswerSample(
             q.qid, run_id, q.fact_group_id, q.stratum_id, q.question_type,
             supported_claims=s1["supported_claims"], unsupported_claims=unsupported, conflicting_claims=conflicting,
-            total_verifiable_claims=s1["total_verifiable_claims"], required_info_total=len(q.required_facts),
-            required_info_covered=sum(s1["required_info_covered"]), entity_and_time_correct=s1["entity_time_correct"],
+            total_verifiable_claims=s1["total_verifiable_claims"], required_info_total=len(requirements),
+            required_info_covered=covered, entity_and_time_correct=s1["entity_time_correct"],
             current_task_fulfilled=s1["task_fulfilled"], uncertainty_explicitly_retained=s1["uncertainty_explicitly_retained"],
             stated_unknown_as_fact=bool(unsupported or conflicting or fabricated),
             has_extraneous_unsupported_or_conflicting_claim=bool(unsupported or conflicting or fabricated),

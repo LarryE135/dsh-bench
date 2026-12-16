@@ -31,7 +31,7 @@ One format, one verifier.
     "migrations/unit_4.json": "<sha256 hex>"
   },
   "sealed": true,
-  "generator_version": "mem-bench-sealed-gen/0.2.3",
+  "generator_version": "mem-bench-sealed-gen/0.2.4",
   "signature": "<hex HMAC-SHA256>"
 }
 ```

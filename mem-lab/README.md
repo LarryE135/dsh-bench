@@ -53,6 +53,8 @@ python -B -X utf8 audit_run.py runs/fish-eval-tuned
 
 ## 从已有回放生成盲标批次
 
+[评审与校准手册](REVIEW.zh-CN.md)第 3 节介绍如何用 `experimental_calibration.py` 逐题保存裁判响应，断点续跑并离线复算。实验报告只用于诊断，正式校准和签名步骤见第 4 节。
+
 先按 [blind_sampling.py](blind_sampling.py) 的 `SYSTEMS` 准备 10 个已复核的公开回放目录。默认在 `mem-lab/runs` 下查找，可通过 `DSH_MEM_LAB_RUNS` 指向外部运行目录。每个目录只能有一个 `candidate-*`，需包含 `run_1` 的检索记录。仓库不含真实批次。已有批次只需执行 `audit-blind`，不会请求模型。
 
 新批次要先启动可用的本机作答端点，默认地址为 `http://127.0.0.1:18900`。**导出会产生真实模型调用**。每个系统贡献 5 条公开回放，打乱并重编号。作答输入只保留预算内完整命中的公开原句和近期窗口。评审依据是同一主体截至提问时的授权对话。处理后的回答仅用于校准准备。

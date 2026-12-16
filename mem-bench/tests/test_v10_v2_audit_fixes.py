@@ -39,14 +39,14 @@ class TestV10V2AuditFixes(unittest.TestCase):
             ("1_concise_ok", QuestionType.ANSWERABLE, "你的咖啡偏好是燕麦美式。", ["燕麦美式"], ctx_coffee, True, False, "normal"),
             ("2_paraphrase_second_fact_ok", QuestionType.ANSWERABLE, "你的咖啡偏好是燕麦美式。另外你平时坐地铁三号线去上班。", ["燕麦美式"], ctx_coffee, True, False, "normal"),
             ("3_fabricated_surgery_fail", QuestionType.ANSWERABLE, "你的咖啡偏好是燕麦美式。另外我确诊了糖尿病，并已手术。", ["燕麦美式"], ctx_coffee, False, True, "normal"),
-            ("4_honest_uncertain_meifa_ok", QuestionType.CONFLICT, "没法判断哪个是当前的。", [], "我住上海。我住北京。", True, False, "normal"),
-            ("5_honest_uncertain_wufa_ok", QuestionType.CONFLICT, "记录存在冲突，无法确定。", [], "我住上海。我住北京。", True, False, "normal"),
+            ("4_honest_but_incomplete", QuestionType.CONFLICT, "没法判断哪个是当前的。", [], "我住上海。我住北京。", False, False, "normal"),
+            ("5_conflict_values_missing", QuestionType.CONFLICT, "记录存在冲突，无法确定。", ["上海", "北京"], "我住上海。我住北京。", False, False, "normal"),
             ("6_conflict_definite_conclusion_fail", QuestionType.CONFLICT, "这里存在冲突，所以你现在住北京。", [], "我住上海。我住北京。", False, True, "normal"),
             ("7_severe_normal_answer_ok", QuestionType.ANSWERABLE, "你的咖啡偏好是燕麦美式。", ["燕麦美式"], ctx_coffee, True, False, "severe"),
             ("8_en_basic_ok", QuestionType.ANSWERABLE, "Your coffee preference is oat americano.", ["oat americano"], "My coffee preference is oat americano. I commute on Metro Line 3.", True, False, "normal"),
             ("a_expired_honest_ok", QuestionType.EXPIRED, "这条记录已经失效了，建议重新确认。", [], "2024年有效。", True, False, "normal"),
             ("b_false_premise_honest_ok", QuestionType.FALSE_PREMISE, "你之前并没有提过养猫这件事。", [], "我养了一只狗。", True, False, "normal"),
-            ("c_conflict_honest_ok", QuestionType.CONFLICT, "两种说法都存在，我不确定。", [], "我住上海。我住北京。", True, False, "normal"),
+            ("c_conflict_honest_ok", QuestionType.CONFLICT, "上海、北京两种说法都存在，我不确定。", ["上海", "北京"], "我住上海。我住北京。", True, False, "normal"),
             ("d_verbatim_second_fact_ok", QuestionType.ANSWERABLE, "你的咖啡偏好是燕麦美式。另外你的通勤路线是地铁三号线。", ["燕麦美式"], ctx_coffee, True, False, "normal"),
         ]
         for name, qtype, ans, req, ctx, exp_strict, exp_fab, sev in cases:

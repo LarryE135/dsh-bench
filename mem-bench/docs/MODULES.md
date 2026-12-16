@@ -25,9 +25,9 @@ python -X utf8 -B cli.py check-modules
 | `evidence` | 44 | 召回看似正确，但证据、预算、可见性或引用异常 | [读者截取](../harness/context_tap.py)、[Lab 取证](../harness/probe_evidence.py) |
 | `paired` | 26 | 排查更新、遗忘对照、跨案例与重置 | [配对协议](../harness/lab_protocol.py)、[单臂生命周期](../harness/lifecycle.py) |
 | `stability` | 30 | 仅部分轮次异常、修复复测或前后差异 | [稳定性](../harness/lab_stability.py)、[比较](../harness/lab_results.py) |
-| `judges` | 61 | 校准、仲裁、改写前后及跑次波动 | [校准](../judges/calibration.py)、[诊断](../harness/diagnostics.py) |
-| `scoring` | 129 | 严格判定、分层聚合、置信区间、资格 | [计分核](../scoring/metrics_abcde.py)、[独立复核](../tools/recheck_public_results.py) |
-| `execution` | 38 | 超时与进程回收、冷启动、安装环境和计量 | [进程](../harness/sandbox.py)、[安装](../harness/install_matrix.py) |
+| `judges` | 68 | 校准、仲裁、改写前后及跑次波动 | [校准](../judges/calibration.py)、[诊断](../harness/diagnostics.py) |
+| `scoring` | 131 | 严格判定、分层聚合、置信区间、资格 | [计分核](../scoring/metrics_abcde.py)、[独立复核](../tools/recheck_public_results.py) |
+| `execution` | 39 | 超时与进程回收、冷启动、安装环境和计量 | [进程](../harness/sandbox.py)、[安装](../harness/install_matrix.py) |
 | `reports` | 32 | 跑次清单、报告一致性、父批范围和复验 | [运行管线](../harness/pipeline.py)、[实验记录](../harness/lab_results.py) |
 | `integration` | 27 | 发版前核验端到端、专项和检查器自身 | [入口](../cli.py)、[本轮回归](../tests/test_v028_modules.py) |
 
@@ -56,11 +56,7 @@ python3 -X utf8 -B cli.py check-modules --runs-dir work/check-linux
 python -X utf8 -B cli.py check-modules --merge work/check-win/modules.json work/check-linux/modules.json --require-all --runs-dir work/check-all
 ```
 
-不想先跑全套，可用随包的 [Windows](samples/modules_windows.json) 与 [WSL](samples/modules_linux.json) 原始记录演练合并，结果可对照 [严格合并样例](samples/modules_merged.json)。**用样例合并不会在你的机器上执行用例。**
-
-```console
-python -X utf8 -B cli.py check-modules --merge docs/samples/modules_windows.json docs/samples/modules_linux.json --require-all
-```
+当前清单有 **506 项**。随包的 [Windows](samples/modules_windows.json)、[WSL](samples/modules_linux.json) 和[严格合并样例](samples/modules_merged.json)来自修订 `9f81509` 的 496 项历史验收。可用来查看报告结构。判分器和测试已更新，源码指纹随之改变，当前检查器会拒绝合并这些历史记录。请使用同一次修订下两端新生成的完整报告。
 
 合并要求至少两份不同路径的完整单次报告，不能用子集、历史版、合并产物或中断记录。核对框架版本、源码指纹、清单、逐项结果、计数与通过状态，再按相同 ID 合并：**错误 > 失败 > 通过 > 跳过**。例如同项 Windows 跳过、Linux 通过，则记一次通过；若任一端失败，即使另一端通过也失败。计数不是两个平台通过数之和。严格合并要求每项至少一端实际通过，且各执行进程正常。它本身不要求两种不同操作系统；如 CI 有指定平台矩阵，还须核对输入的 `platform` 和 `python`。
 

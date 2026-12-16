@@ -14,6 +14,7 @@ import unittest
 
 from adapters import strict_json
 from harness.pipeline import HARNESS_VERSION, atomic_write_json
+from harness.run_identity import system_name
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tests/modules.txt"
@@ -252,7 +253,7 @@ def run(args):
     dest = folder / "modules.json"
     print(f"[REPORT] {dest}", flush=True)
     report = {"schema": SCHEMA, "kind": "merge" if merged else "run", "harness_version": HARNESS_VERSION,
-              "source_sha256": source, "platform": platform.system(), "python": platform.python_version(),
+              "source_sha256": source, "platform": system_name(), "python": platform.python_version(),
               "selected": names, "require_all": args.require_all, "state": "running", "modules": {}}
     if merged:
         report["inputs"] = [r["platform"] + " / " + r["python"] for r in reports]

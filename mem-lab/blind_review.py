@@ -224,7 +224,9 @@ def audit_bundle(public):
                 or rec['answer_sha256'] != digest(row['model_answer'])
                 or not valid_usage(rec.get('usage'))):
             raise ValueError(f'{row["qid"]}: replay or answer receipt mismatch')
-    for name, expected in [('blind_review.html', page(pack, sha)), ('blind_review_worksheet.md', worksheet(pack))]:
+    version = manifest.get('review_rules_version', 1)
+    for name, expected in [('blind_review.html', page(pack, sha, version=version)),
+                           ('blind_review_worksheet.md', worksheet(pack, version=version))]:
         if (folder / name).read_text(encoding='utf-8') != expected:
             raise ValueError(f'{name}: stale or modified reviewer material')
     rows = pack['items']

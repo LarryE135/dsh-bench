@@ -29,6 +29,7 @@ SYSTEMS = (
     'hippo-eval-tuned', 'meow-eval-tuned',
 )
 PUBLIC_FIELDS = ('question_type', 'question', 'required_facts', 'forbidden_terms')
+REVIEW_RULES_VERSION = 2
 FINGERPRINT = re.compile(
     r'(?i)(?:pilot-|[a-z]:[\\/]|<\!--|session[:.]|\.jsonl|bridge-sessions|mb-[0-9a-f]{5}|'
     r'memos_|episodeId|mem-[a-z0-9]+-|libraryId|lib_[a-f0-9]+|view=snippet|source_kind|'
@@ -207,7 +208,8 @@ def export_blind(args, build):
         staged_pack = stage / public.name
         atomic_write_json(staged_pack, pack)
         build(stage)
-        manifest.update(pack_id=pack['pack_id'], pack_sha256=hashlib.sha256(staged_pack.read_bytes()).hexdigest())
+        manifest.update(pack_id=pack['pack_id'], pack_sha256=hashlib.sha256(staged_pack.read_bytes()).hexdigest(),
+                        review_rules_version=REVIEW_RULES_VERSION)
         atomic_write_json(record, manifest)
         for name in ('blind_review.html', 'blind_review_worksheet.md'):
             (stage / name).replace(out / name)

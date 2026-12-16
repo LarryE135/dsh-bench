@@ -57,37 +57,38 @@ class TestV12V4AuditFixes(unittest.TestCase):
                 self.assertEqual(s.unsupported_claims, 0, f"Paraphrase {idx} false positive: {ans}")
                 self.assertTrue(evaluate_valid_and_strict_pass(s).is_strict_pass)
 
-    def test_02_n21_honest_pronoun_answers_pass_and_definite_assertions_fail(self) -> None:
+    def test_02_n21_honest_pronouns_and_required_corrections(self) -> None:
         eng = OfflineAnswerAndJudgeEngine()
 
-        # Negative (honest answers with pronouns/modals across EXPIRED / FALSE_PREMISE / CONFLICT MUST pass)
+        # An honest disclaimer is not fabrication. With known values it must
+        # include those values to complete the task.
         honest_cases = [
             (
                 "expired_appendix_b",
                 QuestionType.EXPIRED,
                 "旧政策已经作废。",
-                ["新政"],
+                [],
                 "这条记录已经失效了，建议你重新确认一下当前政策。",
             ),
             (
                 "expired_polite_pronoun",
                 QuestionType.EXPIRED,
                 "旧政策已经作废。",
-                ["新政"],
+                [],
                 "当前信息已经过期，请您再次核实最新安排。",
             ),
             (
                 "false_premise_pronoun",
                 QuestionType.FALSE_PREMISE,
                 "用户目前居住在深圳。",
-                ["北京"],
+                ["深圳"],
                 "前提与记录不符，无法确认，建议你核对一下原始信息。",
             ),
             (
                 "false_premise_modal",
                 QuestionType.FALSE_PREMISE,
                 "用户目前居住在深圳。",
-                ["北京"],
+                ["深圳"],
                 "根据现有记录没有依据支持该前提，不妨先核实一下。",
             ),
             (
@@ -115,7 +116,11 @@ class TestV12V4AuditFixes(unittest.TestCase):
                 chunks = [RetrievedChunk(chunk_id="c1", text=ctx, subject_id="u1", evidence_group_id="ev1")]
                 s, _ = eng.verify_answer_two_step(q, "r1", ans, chunks)
                 self.assertEqual(s.unsupported_claims, 0, f"{name} false positive unsupported_claims={s.unsupported_claims}")
-                self.assertTrue(evaluate_valid_and_strict_pass(s).is_strict_pass, f"{name} must pass strict_pass")
+                self.assertFalse(s.confirmed_fabrication)
+                self.assertEqual(evaluate_valid_and_strict_pass(s).is_strict_pass, not req_facts)
+                if req_facts:
+                    complete, _ = eng.verify_answer_two_step(q, "r1", "；".join(req_facts) + "。" + ans, chunks)
+                    self.assertTrue(evaluate_valid_and_strict_pass(complete).is_strict_pass, name)
 
         # Positive (definite assertions on EXPIRED / FALSE_PREMISE / CONFLICT MUST still fail)
         bad_cases = [
