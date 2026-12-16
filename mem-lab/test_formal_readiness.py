@@ -93,6 +93,35 @@ class ReadinessTests(unittest.TestCase):
         helper.cmd_assemble(Namespace(**self.args, decisions=decisions, labeled=self.merged, out=self.final,
                                       label_origin='blind_human_two_reviewers'))
 
+    def test_interrupted_final_receipt_can_resume_without_model_calls(self):
+        folder = self.path / 'interrupted'
+        args = Namespace(out_dir=folder, seed=1, answer_url='http://127.0.0.1:18900', answer_model='toy-answer')
+        pack = folder / self.pack.name
+        write = sampling.atomic_write_json
+
+        def interrupt(path, data):
+            if 'pack_sha256' in data:
+                raise OSError('interrupted final receipt')
+            write(path, data)
+
+        with patch.object(sampling, 'atomic_write_json', interrupt), self.assertRaises(OSError):
+            helper.cmd_export(args)
+        self.assertFalse(pack.exists())
+        with patch.object(sampling, 'complete', side_effect=AssertionError('repeated model call')):
+            helper.cmd_export(args)
+            self.assertEqual(reviews.audit_bundle(pack)['unlabeled'], 50)
+            self.assertEqual(pack.read_bytes(), self.pack.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                helper.cmd_export(args)
+
+    def test_replay_rejects_invalid_receipt_usage(self):
+        record = self.path / 'toy-private' / 'blind_pack_sources.json'
+        for value in (True, 1.5, 0, None):
+            with self.subTest(value=value):
+                self.change(record, lambda d: d['items'][0]['usage'].update(prompt_tokens=value))
+                with self.assertRaisesRegex(ValueError, 'receipt mismatch'):
+                    reviews.audit_bundle(self.pack)
+
     def test_diff_and_adjudication(self):
         self.change(self.right, lambda d: d['items'][0].update(gold_strict_pass=False))
         self.change(self.right, lambda d: d['items'].reverse())

@@ -12,6 +12,7 @@
 !/make_blind_labeler.py
 !/prepare_formal_readiness.py
 !/probe_blind_edge_cases.py
+!/public_replay.py
 !/test_formal_readiness.py
 !/suzu_http_adapter.py
 !/dsh_mem_bridge.mjs

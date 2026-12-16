@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import audit_run
+import blind_sampling
 import bridge_pmem
+from public_replay import RETRIEVAL_SUFFIX, load_suites, read_jsonl
 
 
 class LabTests(unittest.TestCase):
@@ -31,15 +33,22 @@ class LabTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(report['risk_status'], 'invalid')
 
-    def test_boundary_finding_is_distinct_from_incomplete_data(self):
+    def replay(self):
         folder = self.root / 'candidate-toy' / 'run_1'
         folder.mkdir(parents=True)
-        for suite, (subject, size) in audit_run.SUITES.items():
-            rows = [{'qid': f'toy_{i}', 'chunks': [{'subject_id': subject}]} for i in range(size)]
-            if size == 1:
+        paths = []
+        for suite in load_suites().values():
+            rows = [{'qid': q['qid'], 'chunks': [{'subject_id': q['subject_id']}]}
+                    for q in reversed(suite['questions'])]
+            if len(rows) == 1:
                 rows[0]['chunks'][0]['subject_id'] = 'someone_else'
-            path = folder / (suite + '__02_retrievals.jsonl')
+            path = folder / (suite['suite_id'] + RETRIEVAL_SUFFIX)
             path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            paths.append(path)
+        return paths
+
+    def test_boundary_finding_is_distinct_from_incomplete_data(self):
+        self.replay()
         code, report = self.audit()
         self.assertEqual(code, 0)
         self.assertEqual(report['risk_status'], 'boundary_risk')
@@ -47,6 +56,29 @@ class LabTests(unittest.TestCase):
         self.assertEqual(report['stats']['runs_complete_50q'], 1)
         (self.root / 'candidate-toy' / 'run_2').mkdir()
         self.assertEqual(self.audit()[0], 1)
+
+    def test_audit_and_sampling_reject_wrong_coverage_before_model_call(self):
+        main, peer, *_ = self.replay()
+        rows = read_jsonl(main)
+        other = read_jsonl(peer)[0]
+        with patch.object(blind_sampling, 'RUNS', self.root):
+            self.assertEqual(len(blind_sampling.run_rows('.', load_suites())), 50)
+            for replacement in (rows[0], other, {}, dict(rows[-1], chunks=None)):
+                with self.subTest(replacement=replacement):
+                    changed = [*rows[:-1], replacement]
+                    main.write_text(''.join(json.dumps(row) + '\n' for row in changed), encoding='utf-8')
+                    code, report = self.audit()
+                    self.assertEqual(code, 1)
+                    self.assertEqual(report['stats']['runs_complete_50q'], 0)
+                    with self.assertRaises(ValueError):
+                        blind_sampling.run_rows('.', load_suites())
+
+    def test_audit_rejects_extra_suite_and_invalid_json(self):
+        main, *_ = self.replay()
+        main.write_text('bad json\n', encoding='utf-8')
+        self.assertIn('invalid JSON', self.audit()[1]['integrity_errors'][0])
+        main.with_name('extra' + RETRIEVAL_SUFFIX).write_text('', encoding='utf-8')
+        self.assertIn('unexpected', self.audit()[1]['integrity_errors'][0])
 
     def test_pmem_append_only_and_separate_stores(self):
         state = bridge_pmem.BridgeState(self.root)

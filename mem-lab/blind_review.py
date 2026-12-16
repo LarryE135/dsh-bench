@@ -7,7 +7,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from blind_sampling import PUBLIC_FIELDS, check_blind, digest, samples, request_payload
+from blind_sampling import PUBLIC_FIELDS, check_blind, digest, samples, request_payload, valid_usage
+from public_replay import read_json
 from judges.calibration import compute_cohens_kappa
 
 REVIEWER = re.compile(r'[A-Za-z0-9_-]{1,48}')
@@ -19,27 +20,6 @@ REVIEW_SCHEMA = 'blind-review-2'
 
 def sha256_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def _unique_fields(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f'Duplicate JSON field: {key}')
-        result[key] = value
-    return result
-
-
-def _invalid_number(value):
-    raise ValueError(f'Invalid JSON number: {value}')
-
-
-def read_json(path):
-    data = json.loads(Path(path).read_text(encoding='utf-8-sig'),
-                      object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
-    if not isinstance(data, dict):
-        raise ValueError(f'{path}: expected JSON object')
-    return data
 
 
 def write_new(path, data):
@@ -242,7 +222,7 @@ def audit_bundle(public):
                 or any(rec.get(k) != v for k, v in source.items()) or rec['model'] != model
                 or rec['request_sha256'] != digest(json.dumps(payload, sort_keys=True))
                 or rec['answer_sha256'] != digest(row['model_answer'])
-                or min(rec['usage']['prompt_tokens'], rec['usage']['completion_tokens']) <= 0):
+                or not valid_usage(rec.get('usage'))):
             raise ValueError(f'{row["qid"]}: replay or answer receipt mismatch')
     for name, expected in [('blind_review.html', page(pack, sha)), ('blind_review_worksheet.md', worksheet(pack))]:
         if (folder / name).read_text(encoding='utf-8') != expected:

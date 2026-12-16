@@ -8,13 +8,15 @@ import random
 import re
 import secrets
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
+from public_replay import BENCH, SUITES, load_suites, read_json, read_retrievals
+
 LAB = Path(__file__).resolve().parent
 RUNS = Path(os.environ.get('DSH_MEM_LAB_RUNS') or LAB / 'runs').expanduser().resolve()
-BENCH = LAB.parent / 'mem-bench'
 sys.path.insert(0, str(BENCH))
 from harness import net
 from harness.pipeline import BenchmarkPipeline, atomic_write_json
@@ -26,8 +28,6 @@ SYSTEMS = (
     'memu-eval-fixed', 'keeper-eval-fixed', 'dream-eval-fixed', 'memos-eval-fixed',
     'hippo-eval-tuned', 'meow-eval-tuned',
 )
-SUITES = ('dev/main_suite.json', 'audit/cross_subject_audit.json',
-          'migrations/unit_1.json', 'migrations/unit_2.json', 'migrations/unit_3.json', 'migrations/unit_4.json')
 PUBLIC_FIELDS = ('question_type', 'question', 'required_facts', 'forbidden_terms')
 FINGERPRINT = re.compile(
     r'(?i)(?:pilot-|[a-z]:[\\/]|<\!--|session[:.]|\.jsonl|bridge-sessions|mb-[0-9a-f]{5}|'
@@ -47,16 +47,15 @@ def check_blind(data):
         raise ValueError('Source or infrastructure marker in blind data. Review before export.')
 
 
-def run_rows(name):
-    candidates = list((RUNS / name).glob('candidate-*'))
+def run_rows(name, suites):
+    candidates = [p for p in (RUNS / name).glob('candidate-*') if p.is_dir()]
     if len(candidates) != 1:
         raise ValueError(f'{name}: expected exactly one candidate')
     rows = {}
-    for path in sorted(candidates[0].rglob('run_1/*__02_retrievals.jsonl')):
-        for line in path.read_text(encoding='utf-8').splitlines():
-            row = json.loads(line)
-            if row['qid'] in rows or row.get('failure_type'):
-                raise ValueError(f'{name}: duplicate or failed retrieval {row["qid"]}')
+    for records in read_retrievals(candidates[0] / 'run_1', suites).values():
+        for row in records:
+            if row.get('failure_type'):
+                raise ValueError(f'{name}: failed retrieval {row["qid"]}')
             rows[row['qid']] = row
     return rows
 
@@ -85,13 +84,8 @@ def replay_context(turns, row):
 
 
 def samples(seed):
-    questions = {}
-    for rel in SUITES:
-        suite = json.loads((BENCH / 'datasets' / rel).read_text(encoding='utf-8'))
-        for q in suite['questions']:
-            if q['qid'] in questions:
-                raise ValueError('Duplicate public qid')
-            questions[q['qid']] = (rel, suite, q)
+    suites = load_suites()
+    questions = {q['qid']: (rel, suite, q) for rel, suite in suites.items() for q in suite['questions']}
     rng = random.Random(seed)
     allocation = list(SYSTEMS) * 5
     if len(questions) != len(allocation):
@@ -101,7 +95,7 @@ def samples(seed):
     rng.shuffle(pairs)
     if any(len({name for _, name in pairs[i::10]}) == 1 for i in range(10)):
         raise ValueError('Periodic source assignment. Use another seed.')
-    rows = {name: run_rows(name) for name in SYSTEMS}
+    rows = {name: run_rows(name, suites) for name in SYSTEMS}
     for n, (qid, name) in enumerate(pairs, 1):
         rel, suite, q = questions[qid]
         row = rows[name][qid]
@@ -127,6 +121,11 @@ def request_payload(question, context, model):
     ]}
 
 
+def valid_usage(usage):
+    return isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] > 0
+                                           for k in ('prompt_tokens', 'completion_tokens'))
+
+
 def fetch_answer(url, payload):
     req = urllib.request.Request(url + '/v1/chat/completions', method='POST',
                                  data=json.dumps(payload).encode(),
@@ -138,7 +137,7 @@ def fetch_answer(url, payload):
     usage = body.get('usage') or {}
     if (body.get('mem_bench_simulated') or body.get('model') != payload['model']
             or choice.get('finish_reason') != 'stop' or not isinstance(answer, str) or not answer.strip()
-            or any(type(usage.get(k)) is not int or usage[k] <= 0 for k in ('prompt_tokens', 'completion_tokens'))):
+            or not valid_usage(usage)):
         raise ValueError('Incomplete, simulated, unmetered or wrong-model completion')
     check_blind(answer)
     return {'model_answer': answer, 'model': body['model'], 'request_id': body.get('id'),
@@ -156,7 +155,7 @@ def complete(url, payload):
             time.sleep(2 ** attempt)
 
 
-def export_blind(args):
+def export_blind(args, build):
     out = Path(args.out_dir).resolve()
     private = out.with_name(out.name + '-private')
     out.mkdir(parents=True, exist_ok=True)
@@ -169,7 +168,7 @@ def export_blind(args):
     if not re.fullmatch(r'http://127\.0\.0\.1:\d+', url):
         raise ValueError('Use the local lab proxy URL')
     if record.exists():
-        manifest = json.loads(record.read_text(encoding='utf-8'))
+        manifest = read_json(record)
         if (manifest['answer_model'] != args.answer_model or manifest['url'] != url
                 or (args.seed is not None and args.seed != manifest['seed'])):
             raise ValueError('Cannot change settings during a resumed export')
@@ -185,7 +184,7 @@ def export_blind(args):
         if i < len(completed):
             rec = completed[i]
             if (any(rec.get(k) != v for k, v in source.items()) or rec['answer_sha256'] != digest(rec['model_answer'])
-                    or rec['model'] != args.answer_model):
+                    or rec['model'] != args.answer_model or not valid_usage(rec.get('usage'))):
                 raise ValueError('Changed input or completion in the private resume file')
         else:
             answer = complete(url, payload)
@@ -201,7 +200,16 @@ def export_blind(args):
             'kappa_gate_threshold': 0.75, 'evidence_scope': 'authorized_raw_dialogue_through_cutoff',
             'items': result}
     check_blind(pack)
-    atomic_write_json(public, pack)
-    manifest.update(pack_id=pack['pack_id'], pack_sha256=hashlib.sha256(public.read_bytes()).hexdigest())
-    atomic_write_json(record, manifest)
+    # The public JSON is the completion marker. If any earlier write fails,
+    # the same command can reuse the receipts and finish without new model calls.
+    with tempfile.TemporaryDirectory(dir=out, prefix='.export-') as temp:
+        stage = Path(temp)
+        staged_pack = stage / public.name
+        atomic_write_json(staged_pack, pack)
+        build(stage)
+        manifest.update(pack_id=pack['pack_id'], pack_sha256=hashlib.sha256(staged_pack.read_bytes()).hexdigest())
+        atomic_write_json(record, manifest)
+        for name in ('blind_review.html', 'blind_review_worksheet.md'):
+            (stage / name).replace(out / name)
+        staged_pack.replace(public)
     print(f'Exported {len(result)} unlabeled items to {public}')

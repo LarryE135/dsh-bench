@@ -168,8 +168,7 @@ def cmd_sign(a):
 
 def cmd_export(a):
     from make_blind_labeler import build
-    export_blind(a)
-    build(Path(a.out_dir))
+    export_blind(a, build)
 
 
 def cmd_audit(a):

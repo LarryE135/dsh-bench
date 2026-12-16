@@ -44,7 +44,7 @@ node dsh_mem_bridge.mjs --runtime 0.3.0-rc.1 --plugin fish --home homes/pilot-fi
 node smoke_client.mjs http://127.0.0.1:19101
 ```
 
-对已完成的 `eval` 使用下面两道检查。第一道核对收据，第二道检查六个公开套件每轮共 50 条检索记录。完整性错误会导致非零退出。主体归属或边界问题另列在 `boundary_findings`，应随结果披露。生命周期目录没有这些检索记录，不能用该脚本验收。
+对已完成的 `eval` 使用下面两道检查。第一道核对收据，第二道根据六个公开套件逐题核对每轮的 50 个题号。重复、缺失、错放或额外的记录都会导致非零退出。主体归属或边界问题另列在 `boundary_findings`，应随结果披露。生命周期目录没有这些检索记录，不能用该脚本验收。
 
 ```powershell
 python -B -X utf8 ../mem-bench/cli.py verify-run runs/fish-eval-tuned/smoke_leaderboard.json
@@ -63,4 +63,4 @@ python -B -X utf8 prepare_formal_readiness.py export-blind --out-dir (Join-Path 
 python -B -X utf8 prepare_formal_readiness.py audit-blind
 ```
 
-已完成批次禁止覆盖，中断后沿用原设置续跑。核验通过后只向两位评审分发 `formal-readiness/blind_review.html`。相邻的 `formal-readiness-private` 目录包含来源、种子和回执。`probe_blind_edge_cases.py` 单独调用在线模型生成 6 条受控诊断，禁止混入正式标注。后续步骤见[评审与校准手册](REVIEW.zh-CN.md)。
+已完成批次禁止覆盖。中断后沿用原设置续跑，工具会复用已保存且通过核对的回执。评审页、打印表和私有清单都成功写入后，才会生成表示批次完成的 `blind_pack_unlabeled.json`。核验通过后只向两位评审分发 `formal-readiness/blind_review.html`。相邻的 `formal-readiness-private` 目录包含来源、种子和回执。`probe_blind_edge_cases.py` 单独调用在线模型生成 6 条受控诊断，禁止混入正式标注。后续步骤见[评审与校准手册](REVIEW.zh-CN.md)。

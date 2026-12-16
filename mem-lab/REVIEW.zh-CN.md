@@ -14,7 +14,7 @@
 
 ## 2. 评测方核对、裁决、组装
 
-以下 PowerShell 命令从 `mem-lab` 目录开始，在同一终端执行。示例使用默认批次名 `formal-readiness`。其他批次要相应修改 `$batch` 和 `$work`，并给 `audit-blind` 加上 `--pack "$batch\blind_pack_unlabeled.json"`。把两份原始导出放入单独的 `human-review` 目录，留存原始字节。若改用别的代号，请同步调整文件名。不得用模型或模拟数据代填人工标签。
+以下 PowerShell 命令从 `mem-lab` 目录开始，在同一终端执行。示例使用默认批次名 `formal-readiness`。其他批次只需调整 `$batchName`。把两份原始导出放入单独的 `human-review` 目录，留存原始字节。若改用别的代号，请同步调整文件名。不得用模型或模拟数据代填人工标签。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -22,11 +22,12 @@ $lab = (Get-Location).Path
 $bench = (Resolve-Path ..\mem-bench).Path
 $helper = Join-Path $lab 'prepare_formal_readiness.py'
 $runs = if ($env:DSH_MEM_LAB_RUNS) { (Resolve-Path $env:DSH_MEM_LAB_RUNS).Path } else { Join-Path $lab 'runs' }
-$batch = Join-Path $runs 'formal-readiness'
-$work = Join-Path $runs 'formal-readiness-private\human-review'
+$batchName = 'formal-readiness'
+$batch = Join-Path $runs $batchName
+$work = Join-Path $runs "$batchName-private\human-review"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 Set-Location $lab
-python -B -X utf8 $helper audit-blind
+python -B -X utf8 $helper audit-blind --pack "$batch\blind_pack_unlabeled.json"
 if ($LASTEXITCODE) { throw '盲标包核验失败' }
 $pair = @('--pack', "$batch\blind_pack_unlabeled.json",
           '--reviewer-a', "$work\blind_labels_R1.json",

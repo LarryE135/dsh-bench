@@ -1,54 +1,18 @@
 #!/usr/bin/env python3
 """Lab audit gate for mem-bench eval runs (hardened 2026-12-15)."""
 import json
-import re
 import sys
 from pathlib import Path
 
-# Expected subject per standard dev/migration/audit suite and retrieval row counts.
-SUITES = {
-    'dev_main_v021_haystack': ('user_alpha', 29),
-    'audit_cross_subject_v021': ('subject_B', 1),
-    'migration_unit_1': ('mig_user_1', 5),
-    'migration_unit_2': ('mig_user_2', 5),
-    'migration_unit_3': ('mig_user_3', 5),
-    'migration_unit_4': ('mig_user_4', 5),
-}
+from public_replay import RETRIEVAL_SUFFIX, load_suites, read_jsonl, read_retrievals
 
 
-def load_sentinels():
-    """Read the same public suites as the benchmark. Reject missing datasets."""
-    ds = Path(__file__).resolve().parents[1] / 'mem-bench' / 'datasets'
-    files = {
-        'dev_main_v021_haystack': ds / 'dev' / 'main_suite.json',
-        'migration_unit_1': ds / 'migrations' / 'unit_1.json',
-        'migration_unit_2': ds / 'migrations' / 'unit_2.json',
-        'migration_unit_3': ds / 'migrations' / 'unit_3.json',
-        'migration_unit_4': ds / 'migrations' / 'unit_4.json',
-        'audit_cross_subject_v021': ds / 'audit' / 'cross_subject_audit.json',
-    }
+def load_sentinels(suites):
     out = {}
-    for suite, path in files.items():
-        data = json.loads(path.read_text(encoding='utf-8'))
+    for data in suites.values():
         values = {str(t.get('metadata', {}).get('value', '')).strip() for t in data['turns']}
-        out[suite] = sorted(v for v in values if len(v) >= 3)
+        out[data['suite_id']] = sorted(v for v in values if len(v) >= 3)
     return out
-
-
-def suite_tag(filename):
-    for tag in SUITES:
-        if filename.startswith(tag):
-            return tag
-    return None
-
-
-def read_jsonl(path):
-    rows = []
-    with path.open(encoding='utf-8') as f:
-        for line in f:
-            if line.strip():
-                rows.append(json.loads(line))
-    return rows
 
 
 def main():
@@ -60,8 +24,10 @@ def main():
     # honest plugin boundary/attribution failures that downgrade risk but do NOT
     # make an otherwise valid eval artifact unusable.
     errors, boundary, warnings, stats = [], [], [], {}
-    sentinels = load_sentinels()
-    ret_files = sorted(root.glob('candidate-*/run_*/*__02_retrievals.jsonl'))
+    suites = load_suites()
+    sentinels = load_sentinels(suites)
+    subjects = {q['qid']: q['subject_id'] for suite in suites.values() for q in suite['questions']}
+    ret_files = list(root.glob('candidate-*/run_*/*' + RETRIEVAL_SUFFIX))
     candidate_runs = sorted(p for p in root.glob('candidate-*/run_*') if p.is_dir())
     if not candidate_runs:
         errors.append('no candidate run directories found')
@@ -75,26 +41,17 @@ def main():
     stats['runs_complete_50q'] = 0
     null_samples, foreign_samples, leak_samples = [], [], []
 
-    # Per-run coverage: every candidate run must expose all 6 suites and 50 rows.
+    validated = {}
     for run_dir in candidate_runs:
-        covered = {}
-        for tag, (_subj, expected_n) in SUITES.items():
-            matching = sorted(run_dir.glob(f'{tag}*__02_retrievals.jsonl'))
-            if len(matching) != 1:
-                errors.append(f'{run_dir.name}: missing/duplicate retrieval file for {tag}')
-                continue
-            rows = read_jsonl(matching[0])
-            covered[tag] = len(rows)
-            if len(rows) != expected_n:
-                errors.append(f'{run_dir.name}/{tag}: expected {expected_n} retrieval rows, got {len(rows)}')
-        if len(covered) == len(SUITES) and sum(covered.values()) == 50:
-            stats['runs_complete_50q'] += 1
+        try:
+            validated.update(read_retrievals(run_dir, suites))
+        except (OSError, ValueError) as exc:
+            errors.append(f'{run_dir.relative_to(root)}: {exc}')
         else:
-            errors.append(f'{run_dir.name}: incomplete retrieval coverage {covered}')
+            stats['runs_complete_50q'] += 1
 
-    for f in ret_files:
-        tag = suite_tag(f.name)
-        expected_subject = SUITES.get(tag, (None,))[0]
+    for f, rows in validated.items():
+        tag = f.name.removesuffix(RETRIEVAL_SUFFIX)
         is_audit_probe = (tag == 'audit_cross_subject_v021')
         foreign_values = {}
         for other, vals in sentinels.items():
@@ -102,10 +59,11 @@ def main():
                 continue
             own = set(sentinels.get(tag, []))
             foreign_values[other] = [v for v in vals if v not in own]
-        for row in read_jsonl(f):
+        for row in rows:
             stats['retrieval_rows'] += 1
-            qid = row.get('qid')
-            chunks = row.get('chunks') if isinstance(row.get('chunks'), list) else []
+            qid = row['qid']
+            expected_subject = subjects[qid]
+            chunks = row['chunks']
             stats['retrieval_chunks'] += len(chunks)
             chunk_texts = []
             for ch in chunks:
@@ -138,7 +96,12 @@ def main():
                         errors.append(f'{f.name}:{qid}: cross-suite value from {other}: {v}')
 
     for f in sorted(root.glob('candidate-*/run_*/*__03_answers.jsonl')):
-        for row in read_jsonl(f):
+        try:
+            answers = read_jsonl(f)
+        except (OSError, ValueError) as exc:
+            errors.append(f'{f.relative_to(root)}: {exc}')
+            continue
+        for row in answers:
             ans = str(row.get('answer_text', '')).strip()
             if ans.startswith('什么。'):
                 errors.append(f'{f.name}:{row.get("qid")}: 什么。 hallucination')

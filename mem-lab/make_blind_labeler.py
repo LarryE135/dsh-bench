@@ -273,10 +273,11 @@ def build(folder):
     validate_pack(pack)
     (folder / 'blind_review.html').write_text(page(pack, sha256_file(src)), encoding='utf-8', newline='\n')
     (folder / 'blind_review_worksheet.md').write_text(worksheet(pack), encoding='utf-8', newline='\n')
-    print(f"Built {folder / 'blind_review.html'}")
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--dir', type=Path, default=RUNS / 'formal-readiness')
-    build(parser.parse_args().dir)
+    folder = parser.parse_args().dir
+    build(folder)
+    print(f"Built {folder / 'blind_review.html'}")
