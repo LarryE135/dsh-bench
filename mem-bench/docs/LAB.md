@@ -23,7 +23,7 @@ python -X utf8 cli.py lab-verify docs/samples/lab.json
 python -X utf8 cli.py lab-retest docs/samples/lab.json --before-id ref-full-state-memory --preset full --open-report
 ```
 
-在含 `cli.py` 的目录运行。Windows 双击 [lab.cmd](../lab.cmd) 会自动打开报告；传参时它是 `python -X utf8 -B cli.py lab` 的简写，不自动暂停或开页面。也可使用 `py -3` 或 Linux 的 `python3`。如已用虚拟环境，建议直接调用其中的 Python。仅使用本地示例时不需要网络或模型。
+在含 `cli.py` 的目录运行。Windows 双击 [lab.cmd](../lab.cmd) 会自动打开报告。在 PowerShell 或命令提示符中请写明当前目录，例如 `.\lab.cmd --preset indexed --case 0 --strict`。传参时它是 `python -X utf8 -B cli.py lab` 的简写，不自动暂停或开页面。也可使用 `py -3` 或 Linux 的 `python3`。如已用虚拟环境，建议直接调用其中的 Python。仅使用本地示例时不需要网络或模型。
 
 ```console
 python -X utf8 cli.py lab --runs-dir work/demo

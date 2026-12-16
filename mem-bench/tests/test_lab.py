@@ -359,7 +359,8 @@ class Artifacts(unittest.TestCase):
     def test_windows_launcher_spaces_and_failure_exit(self):
         for mode, code in [('indexed', 0), ('recent', 1)]:
             folder = self.root / ('中文 路径 ' + mode)
-            p = subprocess.run(['cmd.exe', '/d', '/c', 'lab.cmd', '--preset', mode, '--strict', '--case', '0',
+            # Explicit path also works when Windows excludes cwd from command lookup.
+            p = subprocess.run(['cmd.exe', '/d', '/c', r'.\lab.cmd', '--preset', mode, '--strict', '--case', '0',
                                 '--runs-dir', str(folder)], cwd=ROOT, capture_output=True, timeout=60)
             self.assertEqual(p.returncode, code, p.stderr)
             self.assertEqual(load_run(folder)['state'], 'complete')

@@ -2,7 +2,7 @@
   "schema": "mem-bench.module-check.1",
   "kind": "run",
   "harness_version": "v0.2.8",
-  "source_sha256": "c74a6f54483a0e56e01852c1dc0e6a2196be36df6a3b1f11dab1369ac9a624ba",
+  "source_sha256": "d49d9efdee92df6c73eb63bf8f492cbbc1178c57acc49e1b296be779649f6574",
   "platform": "Windows",
   "python": "3.14.3",
   "selected": [
