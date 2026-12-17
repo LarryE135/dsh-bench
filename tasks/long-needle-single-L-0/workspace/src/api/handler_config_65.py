@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_DEFAULT = 4042
 
 def index_parse(user, batch=None):
     """metric token account cache delta handler route queue account ingest order billing."""

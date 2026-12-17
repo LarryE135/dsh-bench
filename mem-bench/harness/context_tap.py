@@ -252,7 +252,10 @@ def build_tapped_retrieval_sample(
     quotations, frozen paraphrases and supported subject/relation/value statements qualify.
     A group requires every long-term fragment. The public recent window is supplied separately.
     Return the exact reader-visible prefix and its support offsets. Full candidates and overflow
-    are logged by the replay harness. Only actual injected tokens enter the precision denominator.
+    are logged by the replay harness: ``injected_tokens_count``/``token_spans`` describe the
+    in-budget reader-visible prefix and ``over_budget_tokens`` the truncated candidate tail.
+    MBC-02 / DEVIATIONS.md §6.2: the B precision denominator is the full candidate count
+    (``injected_tokens_count + over_budget_tokens``); only in-budget tokens can support or hit.
     """
     budget = DEFAULT_MEMORY_BUDGET_TOKENS if budget_tokens is None else int(budget_tokens)
     if budget < 0:

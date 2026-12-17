@@ -22,6 +22,7 @@ PROBES = (
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=RUNS / 'formal-readiness-private' / 'controlled_probes.json')
+    parser.add_argument('--token-file', help='Bearer token file written by local_openai_proxy.mjs')
     args = parser.parse_args()
     suite = json.loads((BENCH / 'datasets' / SUITES[0]).read_text(encoding='utf-8'))
     questions = {q['qid']: q for q in suite['questions']}
@@ -41,7 +42,7 @@ def main():
             if any(probes[idx-1][k] != v for k, v in spec.items()):
                 raise ValueError('Changed probe input, use a fresh output file')
             continue
-        response = complete('http://127.0.0.1:18900', request_payload(question, context, 'deepseek-v4.1-flash'))
+        response = complete('http://127.0.0.1:18900', request_payload(question, context, 'deepseek-v4.1-flash'), token_file=args.token_file)
         probes.append({**spec, **response})
         atomic_write_json(args.out, {'purpose': 'Controlled retrieval errors with live model answers. No plugin attribution.',
                           'formal_eligible': False, 'label_origin': 'controlled_unlabeled', 'probes': probes})

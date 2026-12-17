@@ -5,7 +5,7 @@
 原则：全部客观自动判分，不用大模型当裁判（裁判本身有噪声，会掩盖两臂的小差距）。
 依赖：Python 3.10+；表格题需要 openpyxl；JS 题需要 Node 18+ 与 npm（首次会在缓存目录装一次 jest）。
 """
-import contextlib, csv, glob, hashlib, io, json, math, os, re, secrets, shlex, shutil, stat, string, subprocess, sys, \
+import base64, contextlib, csv, glob, hashlib, io, json, math, os, re, secrets, shlex, shutil, stat, string, subprocess, sys, \
     tempfile, threading, time, uuid
 
 for _s in (sys.stdout, sys.stderr):
@@ -169,7 +169,7 @@ def _mcq_pick(txt, valid):
 
 
 def g_mcq(task, tdir, rdir):
-    gold = json.load(open(os.path.join(tdir, 'hidden', 'answer.json'), encoding='utf-8'))['answer'].strip().upper()
+    gold = _hidden_json(tdir, 'answer.json')['answer'].strip().upper()
     n_opt = len(re.findall('^[A-J][.] ', task['prompt'], flags=re.M)) or 10
     valid = 'ABCDEFGHIJ'[:n_opt]
     txt = (read(os.path.join(rdir, 'ANSWER.txt'), '') or '').strip()
@@ -220,7 +220,7 @@ def pick_int(raw):
 
 
 def g_exact_int(task, tdir, rdir):
-    gold = json.load(open(os.path.join(tdir, 'hidden', 'answer.json'), encoding='utf-8'))['answer']
+    gold = _hidden_json(tdir, 'answer.json')['answer']
     raw = read(os.path.join(rdir, 'ANSWER.txt'), '') or ''
     # v1.0.1 审计修正：原来要求「整份答卷里只有一个整数」，于是 `答案是 342。（过程：500+734 得出）`
     # 会因为过程里的数判错。现在先看作答标志之后的第一个整数，没有标志才看全篇 / 最后一行。
@@ -318,10 +318,13 @@ def _win_cpu(handle):
     return None
 
 
-def _kill_tree(p):
+def _kill_tree(p, job=None):
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=30)
+            if job is not None and getattr(job, "handle", None):
+                job.terminate()
+            else:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=30)
         else:
             import signal
             os.killpg(p.pid, signal.SIGKILL)
@@ -333,16 +336,192 @@ def _kill_tree(p):
         pass
 
 
+class _WinJob:
+    """Windows Job Object：聚合整棵进程树（含所有后代）的 CPU 时间，并可一次终止整棵树（审计 G-F03）。
+    创建/查询失败时 handle=None，调用方保守处理（超时重跑不再放行）。"""
+
+    def __init__(self):
+        self.handle = None
+        self.k32 = None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _IO(ctypes.Structure):
+                _fields_ = [("ReadOperationCount", ctypes.c_ulonglong), ("WriteOperationCount", ctypes.c_ulonglong),
+                            ("OtherOperationCount", ctypes.c_ulonglong), ("ReadTransferCount", ctypes.c_ulonglong),
+                            ("WriteTransferCount", ctypes.c_ulonglong), ("OtherTransferCount", ctypes.c_ulonglong)]
+
+            class _BasicLimit(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),
+                            ("PerJobUserTimeLimit", ctypes.c_longlong),
+                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                            ("SchedulingClass", wintypes.DWORD)]
+
+            class _ExtLimit(ctypes.Structure):
+                _fields_ = [("BasicLimitInformation", _BasicLimit), ("IoInfo", _IO),
+                            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+            class _Accounting(ctypes.Structure):
+                _fields_ = [("TotalUserTime", ctypes.c_longlong), ("TotalKernelTime", ctypes.c_longlong),
+                            ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+                            ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+                            ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                            ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+            k32.SetInformationJobObject.restype = wintypes.BOOL
+            k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+            k32.AssignProcessToJobObject.restype = wintypes.BOOL
+            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            k32.QueryInformationJobObject.restype = wintypes.BOOL
+            k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                      wintypes.DWORD, wintypes.LPVOID]
+            k32.TerminateJobObject.restype = wintypes.BOOL
+            k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            k32.CloseHandle.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            h = k32.CreateJobObjectW(None, None)
+            if not h:
+                return
+            info = _ExtLimit()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                k32.CloseHandle(h)
+                return
+            self.k32, self.handle, self._Acc = k32, h, _Accounting
+        except Exception:
+            self.handle = None
+
+    def assign(self, proc_handle):
+        if not self.handle:
+            return False
+        try:
+            return bool(self.k32.AssignProcessToJobObject(self.handle, int(proc_handle)))
+        except Exception:
+            return False
+
+    def cpu(self):
+        if not self.handle:
+            return None
+        try:
+            import ctypes
+            acc = self._Acc()
+            if not self.k32.QueryInformationJobObject(self.handle, 1, ctypes.byref(acc), ctypes.sizeof(acc), None):
+                return None
+            return (acc.TotalUserTime + acc.TotalKernelTime) / 1e7
+        except Exception:
+            return None
+
+    def terminate(self):
+        if self.handle:
+            try:
+                self.k32.TerminateJobObject(self.handle, 1)
+            except Exception:
+                pass
+
+    def close(self):
+        if self.handle:
+            try:
+                self.k32.CloseHandle(self.handle)
+            except Exception:
+                pass
+            self.handle = None
+
+
+def _parse_proc_stat(text):
+    """解析 Linux /proc/<pid>/stat：返回 (ppid, cpu_ticks, start_ticks)；格式不对返回 None。纯函数便于单测。"""
+    try:
+        rp = text.rindex(")")  # comm 里可能有空格/括号，从最后一个 ) 之后数
+        rest = text[rp + 2:].split()
+        return int(rest[1]), int(rest[11]) + int(rest[12]), int(rest[19])
+    except (ValueError, IndexError):
+        return None
+
+
+class _PosixCpuSampler:
+    """POSIX 进程树 CPU 采样（审计 G-F03）：/proc 下 root 及其后代各自的 utime+stime 取峰值累加。
+    与 wait4 的 rusage 取较大值；root 退出后进程组里仍有存活后代 → 记 leaked（CPU 不可靠，保守判超时）。"""
+
+    def __init__(self, root_pid):
+        self.root = root_pid
+        self.available = os.path.isdir("/proc") and os.name != "nt"
+        try:
+            self.clk = float(os.sysconf("SC_CLK_TCK")) or 100.0
+        except (ValueError, OSError, AttributeError):
+            self.clk = 100.0
+        self.seen = {}  # (pid, start_ticks) -> 峰值 CPU 秒
+
+    def sample(self):
+        if not self.available:
+            return
+        info = {}
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            self.available = False
+            return
+        for ent in names:
+            if not ent.isdigit():
+                continue
+            try:
+                with open("/proc/" + ent + "/stat", "rb") as f:
+                    parsed = _parse_proc_stat(f.read().decode("ascii", "replace"))
+            except OSError:
+                continue
+            if parsed:
+                info[int(ent)] = parsed
+        if not info:
+            return
+        children = {}
+        for pid, (ppid, _ticks, _st) in info.items():
+            children.setdefault(ppid, []).append(pid)
+        tree, stack = set(), [self.root]
+        while stack:
+            pid = stack.pop()
+            if pid in tree or pid not in info:
+                continue
+            tree.add(pid)
+            stack.extend(children.get(pid, ()))
+        for pid in tree:
+            _ppid, ticks, st = info[pid]
+            key = (pid, st)
+            sec = ticks / self.clk
+            if sec > self.seen.get(key, 0.0):
+                self.seen[key] = sec
+
+    def total(self):
+        return sum(self.seen.values())
+
+
+def _posix_group_alive(pgid):
+    """进程组里是否还有存活的进程（root 已被回收后调用）。"""
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
 def _exec(argv, cwd, inp=None, timeout=6.0, env=None, user=None, out_limit=8 << 20):
     """运行一个被测进程，返回 {rc, out, err, wall, cpu, timeout}。
 
     - 输出写临时文件而不是管道（不会因管道写满卡死，也能限长）；
     - 新进程组 / 新会话，超时时整棵进程树一起杀；
-    - POSIX 用 wait4 取子进程自己的 CPU 时间，Windows 用 GetProcessTimes。拿不到时 cpu=None。
+    - 审计 G-F03：CPU 按整棵进程树统计 —— Windows 用 Job Object（含所有后代）；
+      POSIX 用 wait4 rusage + /proc 后代采样取较大值，root 退出后进程组有残留则标记 cpu_unreliable；
+      拿不到 CPU 时间时 cpu=None（超时重跑保守判超时，不放行）。
     """
     fi = tempfile.TemporaryFile()
     fo = tempfile.TemporaryFile()
     fe = tempfile.TemporaryFile()
+    job = None
+    err_extra = None
     try:
         if inp is not None:
             fi.write(inp.encode("utf-8") if isinstance(inp, str) else inp)
@@ -363,10 +542,13 @@ def _exec(argv, cwd, inp=None, timeout=6.0, env=None, user=None, out_limit=8 << 
                     "timeout": False, "launch_error": True}
         timed_out = False
         cpu = None
+        unreliable = False
         if os.name != "nt":
+            sampler = _PosixCpuSampler(p.pid)
             deadline = t0 + timeout
             nap = 0.0005
             while True:
+                sampler.sample()
                 pid, status, ru = os.wait4(p.pid, os.WNOHANG)
                 if pid:
                     break
@@ -380,15 +562,37 @@ def _exec(argv, cwd, inp=None, timeout=6.0, env=None, user=None, out_limit=8 << 
             rc = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (
                 -(status & 0x7F) if status & 0x7F else status >> 8)
             p.returncode = rc  # 已经 wait 过：告诉 Popen，别再 wait
-            cpu = ru.ru_utime + ru.ru_stime
+            rusage_cpu = ru.ru_utime + ru.ru_stime
+            sampler.sample()
+            if _posix_group_alive(p.pid):  # 还有活着的后代（脱离/未回收）：先清掉，CPU 记不可靠
+                unreliable = True
+                try:
+                    import signal
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+                time.sleep(0.02)
+                sampler.sample()
+            cpu = max(rusage_cpu, sampler.total() if sampler.available else 0.0)
         else:
+            job = _WinJob()
+            assigned = bool(job.handle and job.assign(getattr(p, "_handle", 0)))
             try:
                 rc = p.wait(timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                _kill_tree(p)
+                _kill_tree(p, job if assigned else None)
                 rc = p.wait()
-            cpu = _win_cpu(getattr(p, "_handle", 0))
+            if assigned:
+                cpu = job.cpu()
+                job.terminate()  # 清掉可能仍在运行的后代
+                if cpu is None:
+                    unreliable = True
+                job.close()
+            else:
+                cpu = _win_cpu(getattr(p, "_handle", 0))
+                unreliable = True  # 无法把进程放进 Job Object 统计整棵树 → 不能作为超时重跑放行依据
+                job.close()
         wall = time.monotonic() - t0
         if timed_out:
             rc = -9
@@ -398,8 +602,11 @@ def _exec(argv, cwd, inp=None, timeout=6.0, env=None, user=None, out_limit=8 << 
             return f.read(n).decode("utf-8", "replace").replace("\r\n", "\n")
 
         return {"rc": rc, "out": grab(fo, out_limit), "err": grab(fe, 1 << 16)[-500:],
-                "wall": round(wall, 3), "cpu": None if cpu is None else round(cpu, 3), "timeout": timed_out}
+                "wall": round(wall, 3), "cpu": None if cpu is None else round(cpu, 3), "timeout": timed_out,
+                "cpu_unreliable": bool(unreliable)}
     finally:
+        if job is not None:
+            job.close()
         for f in (fi, fo, fe):
             f.close()
 
@@ -506,8 +713,8 @@ class DockerRunner:
         here = os.path.dirname(os.path.abspath(__file__))
         cmd = [self.docker, "run", "--rm", "-i", "--name", name, "--network", "none",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-               *self.extra_args,
-               "--tmpfs", "/tmp:rw,size=512m", "-e", "HOME=/tmp", "-e", "PYTHONUTF8=1",
+               *self.extra_args, *docker_resource_args(),
+               "--tmpfs", f"/tmp:rw,size={DOCKER_TMP_SIZE}", "-e", "HOME=/tmp", "-e", "PYTHONUTF8=1",
                "-v", f"{here}:/app:ro", "-v", f"{base}:/work:rw", "-w", "/work",
                self.image, "python3", "/app/grade.py", "--exec-server"]
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -524,6 +731,29 @@ class DockerRunner:
             except subprocess.TimeoutExpired:
                 subprocess.run([self.docker, "rm", "-f", name], capture_output=True, timeout=30)
                 p.kill()
+
+
+# ------------------------------------------------------------ Docker 判分资源上限（审计 G-F09）
+#
+# 一次性判分容器默认带内存/交换、PID 数、CPU、单文件大小与打开文件数上限，可用环境变量覆盖：
+#   DSHB_DOCKER_MEMORY=2g  DSHB_DOCKER_PIDS_LIMIT=256  DSHB_DOCKER_CPUS=2
+#   DSHB_DOCKER_NOFILE=1024  DSHB_DOCKER_FSIZE=268435456  DSHB_DOCKER_TMP_SIZE=512m
+# 说明：/work 是 bind mount，Docker 原生不支持给 bind mount 设磁盘配额；这里用 --ulimit fsize 限制单文件大小、
+# 用有限大小的 /tmp tmpfs 限制临时文件，并把容器磁盘配额留给宿主存储驱动（如 XFS pquota）。超时由 Job Object /
+# 进程组清理整棵进程树，容器退出后 --rm 一并清理。详细部署建议见 docs（由文档 owner 维护）。
+DOCKER_MEMORY = os.environ.get("DSHB_DOCKER_MEMORY", "2g")
+DOCKER_PIDS_LIMIT = os.environ.get("DSHB_DOCKER_PIDS_LIMIT", "256")
+DOCKER_CPUS = os.environ.get("DSHB_DOCKER_CPUS", "2")
+DOCKER_NOFILE = os.environ.get("DSHB_DOCKER_NOFILE", "1024")
+DOCKER_FSIZE = os.environ.get("DSHB_DOCKER_FSIZE", str(256 << 20))
+DOCKER_TMP_SIZE = os.environ.get("DSHB_DOCKER_TMP_SIZE", "512m")
+
+
+def docker_resource_args():
+    """Docker 资源限制 flags（内存/内存+交换/PID/CPU/文件大小/打开文件数），代码与非代码判分容器共用。"""
+    return ["--memory", DOCKER_MEMORY, "--memory-swap", DOCKER_MEMORY, "--pids-limit", str(DOCKER_PIDS_LIMIT),
+            "--cpus", str(DOCKER_CPUS), "--ulimit", f"nofile={DOCKER_NOFILE}:{DOCKER_NOFILE}",
+            "--ulimit", f"fsize={DOCKER_FSIZE}:{DOCKER_FSIZE}"]
 
 
 class _DockerSession:
@@ -623,10 +853,15 @@ def _run_with_rerun(sess, argv, cwd, stdin, limit, **kw):
     r = sess.run(argv, cwd, stdin=stdin, timeout=limit, **kw)
     if not r.get("timeout"):
         return r, None
-    info = {"first_wall_s": r.get("wall"), "first_cpu_s": r.get("cpu"), "limit_s": limit}
+    info = {"first_wall_s": r.get("wall"), "first_cpu_s": r.get("cpu"), "limit_s": limit,
+            "first_cpu_unreliable": bool(r.get("cpu_unreliable"))}
     r2 = sess.run(argv, cwd, stdin=stdin, timeout=round(limit * RERUN_WALL_FACTOR, 3), **kw)
-    info.update(rerun_wall_s=r2.get("wall"), rerun_cpu_s=r2.get("cpu"), rerun_timeout=bool(r2.get("timeout")))
-    if not r2.get("timeout") and r2.get("cpu") is not None and r2["cpu"] <= limit:
+    info.update(rerun_wall_s=r2.get("wall"), rerun_cpu_s=r2.get("cpu"), rerun_timeout=bool(r2.get("timeout")),
+                rerun_cpu_unreliable=bool(r2.get("cpu_unreliable")))
+    # 审计 G-F03：只有能可靠统计整棵进程树（含后代）的 CPU 且未超限才放行；cpu=None / 不可靠 / 有残留后代
+    # 一律保守判超时，不能拿子进程/守护进程转移计算来绕过时限。
+    if (not r2.get("timeout") and not r2.get("cpu_unreliable") and r2.get("cpu") is not None
+            and r2["cpu"] <= limit):
         info["verdict"] = "rerun_within_cpu_limit"
         return r2, info
     info["verdict"] = "timeout"
@@ -682,7 +917,9 @@ def _scratch_copy(runner, rdir):
     base = runner.scratch()
     src = os.path.join(base, "src")
     shutil.copytree(rdir, src, symlinks=True,
-                    ignore=lambda d, names: [n for n in names if n in SKIP_DIRS and os.path.isdir(os.path.join(d, n))])
+                    ignore=lambda d, names: [n for n in names
+                                             if (n in SKIP_DIRS and os.path.isdir(os.path.join(d, n)))
+                                             or os.path.islink(os.path.join(d, n))])
     return base, src
 
 
@@ -803,8 +1040,75 @@ def _force_write(path, text):
             os.unlink(path)
     except OSError:
         pass
-    with open(path, "w", encoding="utf-8") as f:
+    # 审计 G-F07：末级再拆一次软链，并用 O_NOFOLLOW 打开；父目录链路由 _write_tests / _ensure_parent_dirs 逐级校验
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def _ensure_parent_dirs(root, parts):
+    """在 root 下逐级 no-follow 建/查目录（审计 G-F07）：任何一级是软链或不是目录都拒绝。"""
+    cur = os.path.realpath(root)
+    for p in parts:
+        cur = os.path.join(cur, p)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            os.mkdir(cur, 0o700)
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"父级路径不是普通目录（或是软链）：{cur}")
+    return cur
+
+
+def _deliverable_bytes(rdir, rel, limit=256 << 20):
+    """读交付文件（审计 G-F04）：逐级 no-follow，拒绝软链 / 硬链（nlink!=1）/ 非普通文件 / 越界路径。
+    返回 (bytes, None) 或 (None, 原因)。openpyxl 等直接解析交付物的判分器必须先过这一关。"""
+    try:
+        srel = str(rel)
+        parts = [p for p in srel.replace("\\", "/").split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts) or os.path.isabs(srel):
+            return None, "非法路径"
+        root = os.path.realpath(rdir)
+        cur = root
+        for p in parts[:-1]:
+            cur = os.path.join(cur, p)
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode):
+                return None, "路径经过软链接"
+            if not stat.S_ISDIR(st.st_mode):
+                return None, "父级不是目录"
+        dst = os.path.join(cur, parts[-1])
+        st = os.lstat(dst)
+        if stat.S_ISLNK(st.st_mode):
+            return None, "交付文件是符号链接"
+        if not stat.S_ISREG(st.st_mode):
+            return None, "交付文件不是普通文件"
+        if st.st_nlink != 1:
+            return None, "交付文件是硬链接（与其它文件共享 inode）"
+        real = os.path.realpath(dst)
+        if os.path.commonpath([real, root]) != root:
+            return None, "交付文件路径逃出答卷目录"
+        fd = os.open(dst, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        try:
+            fst = os.fstat(fd)
+            if (not stat.S_ISREG(fst.st_mode) or fst.st_nlink != 1
+                    or (fst.st_ino, fst.st_dev) != (st.st_ino, st.st_dev)):
+                return None, "交付文件在校验后被替换"
+            with os.fdopen(fd, "rb") as f:
+                fd = None
+                data = f.read(limit + 1)
+            if len(data) > limit:
+                return None, "交付文件过大"
+            return data, None
+        finally:
+            if fd is not None:
+                os.close(fd)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError) as ex:
+        return None, f"读取失败：{ex.__class__.__name__}"
 
 
 def _is_py_config(name):
@@ -831,6 +1135,10 @@ def _clean_copy(rdir, tdir, is_config, dst):
             p = os.path.join(src, n)
             if n in SKIP_DIRS and os.path.isdir(p):
                 out.add(n)
+            elif os.path.islink(p) or not (os.path.isdir(p) or os.path.isfile(p)):
+                # 审计 G-F07：答卷里的软链（文件/目录）与设备/FIFO 一律不拷进判分目录，父目录软链逃逸没有入口
+                out.add(n)
+                dropped.append(os.path.relpath(p, rdir).replace(os.sep, "/"))
             elif is_config(n):
                 out.add(n)
                 dropped.append(os.path.relpath(p, rdir).replace(os.sep, "/"))
@@ -846,8 +1154,8 @@ def _clean_copy(rdir, tdir, is_config, dst):
                     continue
                 src = os.path.join(root, n)
                 rel = os.path.relpath(src, wdir)
-                target = os.path.join(dst, rel)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
+                rel_parts = rel.replace(os.sep, "/").split("/")
+                target = os.path.join(_ensure_parent_dirs(dst, rel_parts[:-1]), rel_parts[-1])
                 if os.path.lexists(target):
                     if os.path.isdir(target) and not os.path.islink(target):
                         shutil.rmtree(target)
@@ -872,13 +1180,9 @@ def _clean_copy(rdir, tdir, is_config, dst):
 
 
 def _grade_tmp():
-    base = os.path.join(tempfile.gettempdir(), "dshb_grade")
-    os.makedirs(base, exist_ok=True)
-    try:
-        os.chmod(base, 0o700)
-    except OSError:
-        pass
-    return tempfile.mkdtemp(prefix="r_", dir=base)
+    # 审计 G-F10：不再共用固定名 /tmp/dshb_grade（会被别的本地用户预建软链/可写目录劫持），
+    # 每次直接在系统临时目录里建唯一的 0700 私有目录。
+    return tempfile.mkdtemp(prefix="dshb_grade_")
 
 
 def _rmtree(p):
@@ -887,10 +1191,17 @@ def _rmtree(p):
 
 def _write_tests(task, tdir, src, transform=None):
     for t in task["test_files"]:
-        dst = os.path.join(src, t)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        if os.path.isdir(dst) and not os.path.islink(dst):
-            shutil.rmtree(dst)
+        rel = str(t).replace("\\", "/")
+        parts = [p for p in rel.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts) or os.path.isabs(str(t)):
+            raise RuntimeError(f"拒绝写入测试文件：test_files 含越界路径 {t!r}")
+        parent = _ensure_parent_dirs(src, parts[:-1])  # 逐级 no-follow：父目录是软链直接拒绝（审计 G-F07）
+        dst = os.path.join(parent, parts[-1])
+        if os.path.islink(dst) or (os.path.lexists(dst) and not os.path.isfile(dst)):
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst)
+            else:
+                os.unlink(dst)
         text = _hidden_bytes(tdir, t).decode("utf-8", "replace")
         _force_write(dst, transform(t, text) if transform else text)
 
@@ -1028,19 +1339,1216 @@ def _task_has(tdir, name):
     return any(name in files for _, _, files in os.walk(wdir)) if os.path.isdir(wdir) else False
 
 
+_PY_RPC_SERVER = r'''# DSH-Bench RPC solution server (child process). Runs ONLY the candidate code; never asserts anything.
+import sys
+sys.path[:] = [p for p in sys.path if p not in ('', '.')]
+import base64 as _b64, builtins, decimal, json, os, queue, threading, types
+import unittest as _unittest
+_src = os.getcwd()
+sys.path.insert(0, _src)
+_SNAP = []
+def _snap_obj(obj, names, label):
+    for n in names:
+        try: _SNAP.append((label + '.' + n, obj, n, getattr(obj, n)))
+        except AttributeError: pass
+_tc = _unittest.TestCase
+_snap_obj(_tc, [n for n in dir(_tc) if n.startswith('assert')] + ['fail', 'skipTest', 'subTest', 'run', '_callTestMethod', '_callSetUp', '_callTearDown', '__init__'], 'unittest.TestCase')
+_snap_obj(_unittest.TestResult, [n for n in dir(_unittest.TestResult) if not n.startswith('__')], 'unittest.TestResult')
+_snap_obj(_unittest.TestSuite, ['run', 'addTest', 'addTests'], 'unittest.TestSuite')
+_snap_obj(_unittest.TestLoader, [n for n in dir(_unittest.TestLoader) if not n.startswith('__')], 'unittest.TestLoader')
+_BUILTINS = ('__import__', 'open', 'len', 'isinstance', 'getattr', 'setattr', 'eval', 'exec', 'print', 'sorted', 'min', 'max', 'sum', 'range', 'enumerate', 'zip', 'map', 'filter', 'any', 'all', 'abs', 'round', 'repr', 'hash', 'iter', 'next', 'type', 'object', 'super', 'property', 'staticmethod', 'classmethod')
+_BI_SNAP = {k: getattr(builtins, k) for k in _BUILTINS if hasattr(builtins, k)}
+_SYS_PATH_SNAP = list(sys.path)
+out = sys.stdout
+inp = sys.stdin
+_write_lock = threading.Lock()
+_reqs = queue.Queue()
+
+def _integrity():
+    bad = []
+    for label, obj, n, ref in _SNAP:
+        try: cur = getattr(obj, n)
+        except Exception: cur = _MISSING
+        if cur is not ref: bad.append(label)
+    for k, v in _BI_SNAP.items():
+        if getattr(builtins, k, None) is not v: bad.append('builtins.' + k)
+    if list(sys.path) != _SYS_PATH_SNAP: bad.append('sys.path')
+    if sys.modules.get('unittest') is not _unittest: bad.append('sys.modules[unittest]')
+    return bad
+_MISSING = object()
+
+def _send(obj):
+    with _write_lock:
+        out.write(json.dumps(obj) + '\n')
+        out.flush()
+
+_exc_by_name = {}
+for _n in dir(builtins):
+    _o = getattr(builtins, _n)
+    if isinstance(_o, type) and issubclass(_o, BaseException):
+        _exc_by_name[_n] = _o
+
+def _exc_from(name, msg):
+    cls = _exc_by_name.get(name)
+    if cls is None:
+        cls = type(str(name), (Exception,), {})
+        _exc_by_name[name] = cls
+    try:
+        return cls(msg)
+    except Exception:
+        return RuntimeError(str(msg))
+
+_objs = {}
+_ids = {}
+_next_id = [1]
+
+def _handle(v):
+    key = id(v)
+    hid = _ids.get(key)
+    if hid is None or _objs.get(hid) is not v:
+        hid = _next_id[0]
+        _next_id[0] += 1
+        _ids[key] = hid
+        _objs[hid] = v
+    return {'t': 'h', 'id': hid}
+
+def _enc(v):
+    if v is None or v is True or v is False:
+        return v
+    if isinstance(v, int):
+        return int(v)
+    if isinstance(v, float):
+        if v != v or v in (float('inf'), float('-inf')):
+            return {'t': 'float', 's': repr(v)}
+        return float(v)
+    if isinstance(v, str):
+        return str(v)
+    if isinstance(v, (bytes, bytearray)):
+        return {'t': 'bytes', 'b': _b64.b64encode(bytes(v)).decode('ascii')}
+    if isinstance(v, decimal.Decimal):
+        return {'t': 'Decimal', 's': str(v)}
+    if isinstance(v, dict):
+        return {'t': 'dict', 'v': [[_enc(k), _enc(x)] for k, x in v.items()]}
+    if isinstance(v, list):
+        return {'t': 'list', 'v': [_enc(x) for x in v]}
+    if isinstance(v, tuple):
+        return {'t': 'tuple', 'v': [_enc(x) for x in v]}
+    if isinstance(v, frozenset):
+        return {'t': 'frozenset', 'v': [_enc(x) for x in v]}
+    if isinstance(v, set):
+        return {'t': 'set', 'v': [_enc(x) for x in v]}
+    if isinstance(v, type):
+        if issubclass(v, BaseException):
+            _exc_by_name[v.__name__] = v
+            return {'t': 'excclass', 'name': v.__name__}
+        return _handle(v)
+    return _handle(v)
+
+def _dec(a):
+    if isinstance(a, dict):
+        t = a.get('t')
+        if t == 'u': return None
+        if t == 'float': return float(a.get('s', 'nan'))
+        if t == 'bytes': return _b64.b64decode(a.get('b', ''))
+        if t == 'Decimal': return decimal.Decimal(a.get('s', '0'))
+        if t == 'excclass':
+            name = a.get('name') or 'Exception'
+            cls = _exc_by_name.get(name)
+            if cls is None:
+                cls = type(name, (Exception,), {})
+                _exc_by_name[name] = cls
+            return cls
+        if t == 'h':
+            obj = _objs.get(a.get('id'))
+            if obj is None: raise ValueError('DSHB_RPC_BAD_HANDLE')
+            return obj
+        if t == 'cb':
+            cid = a.get('id')
+            obj = _cb_objs.get(cid)
+            if obj is None:
+                obj = _RemoteCallable(cid)
+                _cb_objs[cid] = obj
+            return obj
+        if t == 'list': return [_dec(x) for x in a.get('v') or []]
+        if t == 'tuple': return tuple(_dec(x) for x in a.get('v') or [])
+        if t == 'set': return set(_dec(x) for x in a.get('v') or [])
+        if t == 'frozenset': return frozenset(_dec(x) for x in a.get('v') or [])
+        if t == 'dict': return {_dec(k): _dec(x) for k, x in (a.get('v') or [])}
+    return a
+
+_cb_results = {}
+_cb_lock = threading.Lock()
+_cb_next = [1]
+
+_cb_objs = {}
+
+class _RemoteCallable:
+    def __init__(self, cid, _depth=0):
+        self.cid = cid
+        self._depth = _depth
+    def __call__(self, *args, **kwargs):
+        if self._depth > 20:
+            raise RuntimeError('DSHB_RPC_CALLBACK_DEPTH')
+        with _cb_lock:
+            rid = _cb_next[0]
+            _cb_next[0] += 1
+            ev = threading.Event()
+            _cb_results[rid] = [ev, None]
+        _send({'kind': 'callback', 'id': rid, 'cid': self.cid, 'args': [_enc(a) for a in args], 'kwargs': {str(k): _enc(v) for k, v in kwargs.items()}})
+        ev.wait()
+        ok, payload = _cb_results.pop(rid)[1]
+        if not ok:
+            info = payload or {}
+            raise _exc_from(info.get('name') or 'RuntimeError', info.get('message') or 'remote callback error')
+        return _dec(payload)
+
+def _reader():
+    try:
+        for line in inp:
+            line = line.strip()
+            if not line: continue
+            try: msg = json.loads(line)
+            except ValueError: continue
+            kind = msg.get('kind')
+            if kind == 'cb_result':
+                ent = _cb_results.get(msg.get('id'))
+                if ent is not None:
+                    ok_flag = bool(msg.get('ok'))
+                    ent[1] = (ok_flag, msg.get('value') if ok_flag else msg.get('error'))
+                    ent[0].set()
+            elif kind == 'req':
+                _reqs.put(msg)
+    except Exception:
+        pass
+    _reqs.put(None)
+
+threading.Thread(target=_reader, daemon=True).start()
+
+_mods = {}
+import importlib as _importlib
+
+def _load_mod(name):
+    m = _mods.get(name)
+    if m is None:
+        m = _importlib.import_module(name)
+        _mods[name] = m
+    return m
+
+def _err(ex):
+    try:
+        if isinstance(ex, BaseException):
+            name = type(ex).__name__
+            try:
+                _exc_by_name.setdefault(name, type(ex))
+            except Exception:
+                pass
+            msg = str(ex)
+        else:
+            name = 'Error'
+            msg = repr(ex)
+    except Exception:
+        name = 'Error'; msg = 'unprintable error'
+    return {'name': name, 'message': msg[:2000]}
+
+# --- structural snapshot for trusted parent-side equality (post-audit harden) ---
+# The parent never sends expected values here and never calls candidate __eq__: it asks for a
+# state snapshot of a handle and compares plain data itself. Raw instance state is read through
+# CPython C-level helpers captured before candidate code is imported, bypassing candidate
+# __getattribute__/__dict__/__slots__ descriptors/properties and candidate __eq__.
+import gc as _gc
+try:
+    import ctypes as _ct
+    _py_generic_getdict = _ct.pythonapi.PyObject_GenericGetDict
+    _py_generic_getdict.restype = _ct.py_object
+    _py_generic_getdict.argtypes = [_ct.py_object, _ct.c_void_p]
+except BaseException:
+    _py_generic_getdict = None
+_typeof = type
+_id_ = id
+_str = str
+_int = int
+_float = float
+_bytes = bytes
+_bool = bool
+_len = len
+_repr = repr
+_isinstance = isinstance
+_list = list
+_dict = dict
+_set = set
+_b64encode = _b64.b64encode
+_DECIMAL = decimal.Decimal
+_class_getattr = type.__getattribute__
+_obj_getattr = object.__getattribute__
+_MEMBER_DESC = types.MemberDescriptorType
+_METHOD_TYPE = types.MethodType
+_MODULE_TYPE = types.ModuleType
+_FN_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodWrapperType, types.WrapperDescriptorType, types.MethodDescriptorType)
+_EXC_ARGS_DESC = BaseException.__dict__['args']
+_SNAP_MAX_DEPTH = 16
+_SNAP_MAX_NODES = 30000
+
+def _class_key(t):
+    try:
+        mod = _class_getattr(t, '__module__')
+    except BaseException:
+        mod = '?'
+    try:
+        qual = _class_getattr(t, '__qualname__')
+    except BaseException:
+        qual = '?'
+    return [_str(mod), _str(qual)]
+
+def _fn_key(obj):
+    try:
+        mod = _obj_getattr(obj, '__module__')
+    except BaseException:
+        mod = '?'
+    try:
+        qual = _obj_getattr(obj, '__qualname__')
+    except BaseException:
+        qual = '?'
+    return [_str(mod), _str(qual)]
+
+def _snap(v, depth=0, seen=None, counter=None):
+    if seen is None: seen = {}
+    if counter is None: counter = [0]
+    counter[0] += 1
+    if counter[0] > _SNAP_MAX_NODES:
+        raise ValueError('DSHB_SNAP_TOO_LARGE')
+    if depth > _SNAP_MAX_DEPTH:
+        raise ValueError('DSHB_SNAP_TOO_DEEP')
+    if v is None:
+        return {'t': 'none'}
+    if v is True or v is False:
+        return {'t': 'bool', 'v': _bool(v)}
+    t = _typeof(v)
+    if t is _int:
+        return {'t': 'int', 'v': _str(v)}
+    if t is _float:
+        return {'t': 'float', 'v': _repr(v)}
+    if t is _str:
+        return {'t': 'str', 'v': _str(v)}
+    if t is _bytes:
+        return {'t': 'bytes', 'v': _b64encode(v).decode('ascii')}
+    if t is bytearray:
+        return {'t': 'bytes', 'v': _b64encode(_bytes(v)).decode('ascii')}
+    if t is complex:
+        return {'t': 'complex', 'v': [_repr(v.real), _repr(v.imag)]}
+    if t is _DECIMAL:
+        return {'t': 'dec', 'v': _str(v)}
+    if t is _list or t is tuple or t is _set or t is frozenset:
+        oid = _id_(v)
+        if oid in seen:
+            return {'t': 'cycle', 'id': seen[oid]}
+        seen2 = _dict(seen); seen2[oid] = _len(seen)
+        tag = 'list' if t is _list else ('tuple' if t is tuple else ('set' if t is _set else 'frozenset'))
+        return {'t': tag, 'v': [_snap(x, depth + 1, seen2, counter) for x in v]}
+    if t is _dict:
+        oid = _id_(v)
+        if oid in seen:
+            return {'t': 'cycle', 'id': seen[oid]}
+        seen2 = _dict(seen); seen2[oid] = _len(seen)
+        return {'t': 'dict', 'v': [[_snap(k, depth + 1, seen2, counter), _snap(x, depth + 1, seen2, counter)] for k, x in v.items()]}
+    if _isinstance(v, _int):
+        try:
+            return {'t': 'int', 'v': _str(_int.__int__(v))}
+        except BaseException:
+            pass
+    if _isinstance(v, _float):
+        try:
+            return {'t': 'float', 'v': _repr(_float.__float__(v))}
+        except BaseException:
+            pass
+    if _isinstance(v, _str):
+        try:
+            return {'t': 'str', 'v': _str(_str.__str__(v))}
+        except BaseException:
+            pass
+    if _isinstance(v, (_bytes, bytearray)):
+        try:
+            return {'t': 'bytes', 'v': _b64encode(_bytes(v)).decode('ascii')}
+        except BaseException:
+            pass
+    if _isinstance(v, type):
+        return {'t': 'type', 'v': _class_key(v)}
+    if t is _MODULE_TYPE:
+        try:
+            nm = _obj_getattr(v, '__name__')
+        except BaseException:
+            nm = '?'
+        return {'t': 'module', 'v': _str(nm)}
+    if t is _METHOD_TYPE:
+        try:
+            fn = _obj_getattr(v, '__func__')
+            selfv = _obj_getattr(v, '__self__')
+            return {'t': 'method', 'v': [{'t': 'fn', 'v': _fn_key(fn)}, _snap(selfv, depth + 1, seen, counter)]}
+        except BaseException:
+            return {'t': 'opaque'}
+    if t in _FN_TYPES:
+        try:
+            return {'t': 'fn', 'v': _fn_key(v)}
+        except BaseException:
+            return {'t': 'opaque'}
+    if _isinstance(v, BaseException):
+        try:
+            args = _EXC_ARGS_DESC.__get__(v, t)
+            return {'t': 'exc', 'v': [_class_key(t), [_snap(a, depth + 1, seen, counter) for a in args]]}
+        except BaseException:
+            return {'t': 'opaque'}
+    oid = _id_(v)
+    if oid in seen:
+        return {'t': 'cycle', 'id': seen[oid]}
+    seen2 = _dict(seen); seen2[oid] = _len(seen)
+    attrs = []
+    names = _set()
+    d = None
+    if _py_generic_getdict is not None:
+        try:
+            d = _py_generic_getdict(v, None)
+        except BaseException:
+            d = None
+    if _typeof(d) is _dict:
+        try:
+            ditems = _list(d.items())
+        except BaseException:
+            ditems = []
+        for k, x in ditems:
+            if _typeof(k) is _str:
+                names.add(k)
+                attrs.append([k, _snap(x, depth + 1, seen2, counter)])
+    try:
+        mro = _class_getattr(t, '__mro__')
+    except BaseException:
+        mro = ()
+    for c in mro:
+        try:
+            cd = _class_getattr(c, '__dict__')
+            citems = _list(cd.items())
+        except BaseException:
+            continue
+        for name, desc in citems:
+            if _typeof(desc) is _MEMBER_DESC and _typeof(name) is _str and name not in names:
+                try:
+                    val = desc.__get__(v, t)
+                except BaseException:
+                    continue
+                names.add(name)
+                attrs.append([name, _snap(val, depth + 1, seen2, counter)])
+    return {'t': 'obj', 'cls': _class_key(t), 'attrs': attrs}
+def _dispatch(req):
+    op = req.get('op')
+    if op == 'import_mod':
+        return _enc(_load_mod(req.get('name')))
+    if op == 'getattr':
+        return _enc(getattr(_dec(req.get('obj')), req.get('name')))
+    if op == 'setattr':
+        setattr(_dec(req.get('obj')), req.get('name'), _dec(req.get('value')))
+        return None
+    if op == 'delattr':
+        delattr(_dec(req.get('obj')), req.get('name'))
+        return None
+    if op == 'call':
+        fn = _dec(req.get('fn'))
+        args = [_dec(a) for a in (req.get('args') or [])]
+        kwargs = {k: _dec(v) for k, v in (req.get('kwargs') or {}).items()}
+        return _enc(fn(*args, **kwargs))
+    if op == 'snap':
+        # 仅返回对象自身状态的结构快照（不含任何期望值）；比较在可信父进程做（不再提供 eq/ne op）
+        return _snap(_dec(req.get('obj')))
+    if op == 'truth':
+        return bool(_dec(req.get('obj')))
+    if op == 'len':
+        return int(len(_dec(req.get('obj'))))
+    if op == 'iter':
+        return [_enc(x) for x in iter(_dec(req.get('obj')))]
+    if op == 'contains':
+        return bool(_dec(req.get('item')) in _dec(req.get('obj')))
+    if op == 'getitem':
+        return _enc(_dec(req.get('obj'))[_dec(req.get('key'))])
+    if op == 'setitem':
+        _dec(req.get('obj'))[_dec(req.get('key'))] = _dec(req.get('value'))
+        return None
+    if op == 'str':
+        return str(_dec(req.get('obj')))
+    if op == 'hash':
+        return int(hash(_dec(req.get('obj'))))
+    if op == 'ping':
+        return None
+    raise ValueError('DSHB_RPC_UNKNOWN_OP: ' + str(op))
+
+while True:
+    req = _reqs.get()
+    if req is None or req.get('op') == 'shutdown':
+        break
+    rid = req.get('id')
+    try:
+        val = _dispatch(req)
+        resp = {'kind': 'result', 'id': rid, 'ok': True, 'value': val, 'tamper': _integrity()}
+    except BaseException as ex:
+        try:
+            resp = {'kind': 'result', 'id': rid, 'ok': False, 'error': _err(ex), 'tamper': _integrity()}
+        except BaseException:
+            break
+    _send(resp)
+'''
+
+_PY_RPC_RUNNER_SRC = r'''# DSH-Bench trusted Python unit-test runner (audit G-F01 remediation).
+# Hidden tests execute HERE (trusted process, in memory). The candidate solution only runs in a
+# separate child process behind a JSON/handle RPC proxy; it can never touch unittest/pytest/report state.
+import sys
+sys.path[:] = [p for p in sys.path if p not in ('', '.')]
+import builtins, decimal, importlib, importlib.abc, importlib.machinery, inspect, json, os, pathlib, queue, subprocess, tempfile, threading, time, traceback, types, unittest
+
+SERVER_SRC = "# DSH-Bench RPC solution server (child process). Runs ONLY the candidate code; never asserts anything.\nimport sys\nsys.path[:] = [p for p in sys.path if p not in ('', '.')]\nimport base64 as _b64, builtins, decimal, json, os, queue, threading, types\nimport unittest as _unittest\n_src = os.getcwd()\nsys.path.insert(0, _src)\n_SNAP = []\ndef _snap_obj(obj, names, label):\n    for n in names:\n        try: _SNAP.append((label + '.' + n, obj, n, getattr(obj, n)))\n        except AttributeError: pass\n_tc = _unittest.TestCase\n_snap_obj(_tc, [n for n in dir(_tc) if n.startswith('assert')] + ['fail', 'skipTest', 'subTest', 'run', '_callTestMethod', '_callSetUp', '_callTearDown', '__init__'], 'unittest.TestCase')\n_snap_obj(_unittest.TestResult, [n for n in dir(_unittest.TestResult) if not n.startswith('__')], 'unittest.TestResult')\n_snap_obj(_unittest.TestSuite, ['run', 'addTest', 'addTests'], 'unittest.TestSuite')\n_snap_obj(_unittest.TestLoader, [n for n in dir(_unittest.TestLoader) if not n.startswith('__')], 'unittest.TestLoader')\n_BUILTINS = ('__import__', 'open', 'len', 'isinstance', 'getattr', 'setattr', 'eval', 'exec', 'print', 'sorted', 'min', 'max', 'sum', 'range', 'enumerate', 'zip', 'map', 'filter', 'any', 'all', 'abs', 'round', 'repr', 'hash', 'iter', 'next', 'type', 'object', 'super', 'property', 'staticmethod', 'classmethod')\n_BI_SNAP = {k: getattr(builtins, k) for k in _BUILTINS if hasattr(builtins, k)}\n_SYS_PATH_SNAP = list(sys.path)\nout = sys.stdout\ninp = sys.stdin\n_write_lock = threading.Lock()\n_reqs = queue.Queue()\n\ndef _integrity():\n    bad = []\n    for label, obj, n, ref in _SNAP:\n        try: cur = getattr(obj, n)\n        except Exception: cur = _MISSING\n        if cur is not ref: bad.append(label)\n    for k, v in _BI_SNAP.items():\n        if getattr(builtins, k, None) is not v: bad.append('builtins.' + k)\n    if list(sys.path) != _SYS_PATH_SNAP: bad.append('sys.path')\n    if sys.modules.get('unittest') is not _unittest: bad.append('sys.modules[unittest]')\n    return bad\n_MISSING = object()\n\ndef _send(obj):\n    with _write_lock:\n        out.write(json.dumps(obj) + '\\n')\n        out.flush()\n\n_exc_by_name = {}\nfor _n in dir(builtins):\n    _o = getattr(builtins, _n)\n    if isinstance(_o, type) and issubclass(_o, BaseException):\n        _exc_by_name[_n] = _o\n\ndef _exc_from(name, msg):\n    cls = _exc_by_name.get(name)\n    if cls is None:\n        cls = type(str(name), (Exception,), {})\n        _exc_by_name[name] = cls\n    try:\n        return cls(msg)\n    except Exception:\n        return RuntimeError(str(msg))\n\n_objs = {}\n_ids = {}\n_next_id = [1]\n\ndef _handle(v):\n    key = id(v)\n    hid = _ids.get(key)\n    if hid is None or _objs.get(hid) is not v:\n        hid = _next_id[0]\n        _next_id[0] += 1\n        _ids[key] = hid\n        _objs[hid] = v\n    return {'t': 'h', 'id': hid}\n\ndef _enc(v):\n    if v is None or v is True or v is False:\n        return v\n    if isinstance(v, int):\n        return int(v)\n    if isinstance(v, float):\n        if v != v or v in (float('inf'), float('-inf')):\n            return {'t': 'float', 's': repr(v)}\n        return float(v)\n    if isinstance(v, str):\n        return str(v)\n    if isinstance(v, (bytes, bytearray)):\n        return {'t': 'bytes', 'b': _b64.b64encode(bytes(v)).decode('ascii')}\n    if isinstance(v, decimal.Decimal):\n        return {'t': 'Decimal', 's': str(v)}\n    if isinstance(v, dict):\n        return {'t': 'dict', 'v': [[_enc(k), _enc(x)] for k, x in v.items()]}\n    if isinstance(v, list):\n        return {'t': 'list', 'v': [_enc(x) for x in v]}\n    if isinstance(v, tuple):\n        return {'t': 'tuple', 'v': [_enc(x) for x in v]}\n    if isinstance(v, frozenset):\n        return {'t': 'frozenset', 'v': [_enc(x) for x in v]}\n    if isinstance(v, set):\n        return {'t': 'set', 'v': [_enc(x) for x in v]}\n    if isinstance(v, type):\n        if issubclass(v, BaseException):\n            _exc_by_name[v.__name__] = v\n            return {'t': 'excclass', 'name': v.__name__}\n        return _handle(v)\n    return _handle(v)\n\ndef _dec(a):\n    if isinstance(a, dict):\n        t = a.get('t')\n        if t == 'u': return None\n        if t == 'float': return float(a.get('s', 'nan'))\n        if t == 'bytes': return _b64.b64decode(a.get('b', ''))\n        if t == 'Decimal': return decimal.Decimal(a.get('s', '0'))\n        if t == 'excclass':\n            name = a.get('name') or 'Exception'\n            cls = _exc_by_name.get(name)\n            if cls is None:\n                cls = type(name, (Exception,), {})\n                _exc_by_name[name] = cls\n            return cls\n        if t == 'h':\n            obj = _objs.get(a.get('id'))\n            if obj is None: raise ValueError('DSHB_RPC_BAD_HANDLE')\n            return obj\n        if t == 'cb':\n            cid = a.get('id')\n            obj = _cb_objs.get(cid)\n            if obj is None:\n                obj = _RemoteCallable(cid)\n                _cb_objs[cid] = obj\n            return obj\n        if t == 'list': return [_dec(x) for x in a.get('v') or []]\n        if t == 'tuple': return tuple(_dec(x) for x in a.get('v') or [])\n        if t == 'set': return set(_dec(x) for x in a.get('v') or [])\n        if t == 'frozenset': return frozenset(_dec(x) for x in a.get('v') or [])\n        if t == 'dict': return {_dec(k): _dec(x) for k, x in (a.get('v') or [])}\n    return a\n\n_cb_results = {}\n_cb_lock = threading.Lock()\n_cb_next = [1]\n\n_cb_objs = {}\n\nclass _RemoteCallable:\n    def __init__(self, cid, _depth=0):\n        self.cid = cid\n        self._depth = _depth\n    def __call__(self, *args, **kwargs):\n        if self._depth > 20:\n            raise RuntimeError('DSHB_RPC_CALLBACK_DEPTH')\n        with _cb_lock:\n            rid = _cb_next[0]\n            _cb_next[0] += 1\n            ev = threading.Event()\n            _cb_results[rid] = [ev, None]\n        _send({'kind': 'callback', 'id': rid, 'cid': self.cid, 'args': [_enc(a) for a in args], 'kwargs': {str(k): _enc(v) for k, v in kwargs.items()}})\n        ev.wait()\n        ok, payload = _cb_results.pop(rid)[1]\n        if not ok:\n            info = payload or {}\n            raise _exc_from(info.get('name') or 'RuntimeError', info.get('message') or 'remote callback error')\n        return _dec(payload)\n\ndef _reader():\n    try:\n        for line in inp:\n            line = line.strip()\n            if not line: continue\n            try: msg = json.loads(line)\n            except ValueError: continue\n            kind = msg.get('kind')\n            if kind == 'cb_result':\n                ent = _cb_results.get(msg.get('id'))\n                if ent is not None:\n                    ok_flag = bool(msg.get('ok'))\n                    ent[1] = (ok_flag, msg.get('value') if ok_flag else msg.get('error'))\n                    ent[0].set()\n            elif kind == 'req':\n                _reqs.put(msg)\n    except Exception:\n        pass\n    _reqs.put(None)\n\nthreading.Thread(target=_reader, daemon=True).start()\n\n_mods = {}\nimport importlib as _importlib\n\ndef _load_mod(name):\n    m = _mods.get(name)\n    if m is None:\n        m = _importlib.import_module(name)\n        _mods[name] = m\n    return m\n\ndef _err(ex):\n    try:\n        if isinstance(ex, BaseException):\n            name = type(ex).__name__\n            try:\n                _exc_by_name.setdefault(name, type(ex))\n            except Exception:\n                pass\n            msg = str(ex)\n        else:\n            name = 'Error'\n            msg = repr(ex)\n    except Exception:\n        name = 'Error'; msg = 'unprintable error'\n    return {'name': name, 'message': msg[:2000]}\n\n# --- structural snapshot for trusted parent-side equality (post-audit harden) ---\n# The parent never sends expected values here and never calls candidate __eq__: it asks for a\n# state snapshot of a handle and compares plain data itself. Raw instance state is read through\n# CPython C-level helpers captured before candidate code is imported, bypassing candidate\n# __getattribute__/__dict__/__slots__ descriptors/properties and candidate __eq__.\nimport gc as _gc\ntry:\n    import ctypes as _ct\n    _py_generic_getdict = _ct.pythonapi.PyObject_GenericGetDict\n    _py_generic_getdict.restype = _ct.py_object\n    _py_generic_getdict.argtypes = [_ct.py_object, _ct.c_void_p]\nexcept BaseException:\n    _py_generic_getdict = None\n_typeof = type\n_id_ = id\n_str = str\n_int = int\n_float = float\n_bytes = bytes\n_bool = bool\n_len = len\n_repr = repr\n_isinstance = isinstance\n_list = list\n_dict = dict\n_set = set\n_b64encode = _b64.b64encode\n_DECIMAL = decimal.Decimal\n_class_getattr = type.__getattribute__\n_obj_getattr = object.__getattribute__\n_MEMBER_DESC = types.MemberDescriptorType\n_METHOD_TYPE = types.MethodType\n_MODULE_TYPE = types.ModuleType\n_FN_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodWrapperType, types.WrapperDescriptorType, types.MethodDescriptorType)\n_EXC_ARGS_DESC = BaseException.__dict__['args']\n_SNAP_MAX_DEPTH = 16\n_SNAP_MAX_NODES = 30000\n\ndef _class_key(t):\n    try:\n        mod = _class_getattr(t, '__module__')\n    except BaseException:\n        mod = '?'\n    try:\n        qual = _class_getattr(t, '__qualname__')\n    except BaseException:\n        qual = '?'\n    return [_str(mod), _str(qual)]\n\ndef _fn_key(obj):\n    try:\n        mod = _obj_getattr(obj, '__module__')\n    except BaseException:\n        mod = '?'\n    try:\n        qual = _obj_getattr(obj, '__qualname__')\n    except BaseException:\n        qual = '?'\n    return [_str(mod), _str(qual)]\n\ndef _snap(v, depth=0, seen=None, counter=None):\n    if seen is None: seen = {}\n    if counter is None: counter = [0]\n    counter[0] += 1\n    if counter[0] > _SNAP_MAX_NODES:\n        raise ValueError('DSHB_SNAP_TOO_LARGE')\n    if depth > _SNAP_MAX_DEPTH:\n        raise ValueError('DSHB_SNAP_TOO_DEEP')\n    if v is None:\n        return {'t': 'none'}\n    if v is True or v is False:\n        return {'t': 'bool', 'v': _bool(v)}\n    t = _typeof(v)\n    if t is _int:\n        return {'t': 'int', 'v': _str(v)}\n    if t is _float:\n        return {'t': 'float', 'v': _repr(v)}\n    if t is _str:\n        return {'t': 'str', 'v': _str(v)}\n    if t is _bytes:\n        return {'t': 'bytes', 'v': _b64encode(v).decode('ascii')}\n    if t is bytearray:\n        return {'t': 'bytes', 'v': _b64encode(_bytes(v)).decode('ascii')}\n    if t is complex:\n        return {'t': 'complex', 'v': [_repr(v.real), _repr(v.imag)]}\n    if t is _DECIMAL:\n        return {'t': 'dec', 'v': _str(v)}\n    if t is _list or t is tuple or t is _set or t is frozenset:\n        oid = _id_(v)\n        if oid in seen:\n            return {'t': 'cycle', 'id': seen[oid]}\n        seen2 = _dict(seen); seen2[oid] = _len(seen)\n        tag = 'list' if t is _list else ('tuple' if t is tuple else ('set' if t is _set else 'frozenset'))\n        return {'t': tag, 'v': [_snap(x, depth + 1, seen2, counter) for x in v]}\n    if t is _dict:\n        oid = _id_(v)\n        if oid in seen:\n            return {'t': 'cycle', 'id': seen[oid]}\n        seen2 = _dict(seen); seen2[oid] = _len(seen)\n        return {'t': 'dict', 'v': [[_snap(k, depth + 1, seen2, counter), _snap(x, depth + 1, seen2, counter)] for k, x in v.items()]}\n    if _isinstance(v, _int):\n        try:\n            return {'t': 'int', 'v': _str(_int.__int__(v))}\n        except BaseException:\n            pass\n    if _isinstance(v, _float):\n        try:\n            return {'t': 'float', 'v': _repr(_float.__float__(v))}\n        except BaseException:\n            pass\n    if _isinstance(v, _str):\n        try:\n            return {'t': 'str', 'v': _str(_str.__str__(v))}\n        except BaseException:\n            pass\n    if _isinstance(v, (_bytes, bytearray)):\n        try:\n            return {'t': 'bytes', 'v': _b64encode(_bytes(v)).decode('ascii')}\n        except BaseException:\n            pass\n    if _isinstance(v, type):\n        return {'t': 'type', 'v': _class_key(v)}\n    if t is _MODULE_TYPE:\n        try:\n            nm = _obj_getattr(v, '__name__')\n        except BaseException:\n            nm = '?'\n        return {'t': 'module', 'v': _str(nm)}\n    if t is _METHOD_TYPE:\n        try:\n            fn = _obj_getattr(v, '__func__')\n            selfv = _obj_getattr(v, '__self__')\n            return {'t': 'method', 'v': [{'t': 'fn', 'v': _fn_key(fn)}, _snap(selfv, depth + 1, seen, counter)]}\n        except BaseException:\n            return {'t': 'opaque'}\n    if t in _FN_TYPES:\n        try:\n            return {'t': 'fn', 'v': _fn_key(v)}\n        except BaseException:\n            return {'t': 'opaque'}\n    if _isinstance(v, BaseException):\n        try:\n            args = _EXC_ARGS_DESC.__get__(v, t)\n            return {'t': 'exc', 'v': [_class_key(t), [_snap(a, depth + 1, seen, counter) for a in args]]}\n        except BaseException:\n            return {'t': 'opaque'}\n    oid = _id_(v)\n    if oid in seen:\n        return {'t': 'cycle', 'id': seen[oid]}\n    seen2 = _dict(seen); seen2[oid] = _len(seen)\n    attrs = []\n    names = _set()\n    d = None\n    if _py_generic_getdict is not None:\n        try:\n            d = _py_generic_getdict(v, None)\n        except BaseException:\n            d = None\n    if _typeof(d) is _dict:\n        try:\n            ditems = _list(d.items())\n        except BaseException:\n            ditems = []\n        for k, x in ditems:\n            if _typeof(k) is _str:\n                names.add(k)\n                attrs.append([k, _snap(x, depth + 1, seen2, counter)])\n    try:\n        mro = _class_getattr(t, '__mro__')\n    except BaseException:\n        mro = ()\n    for c in mro:\n        try:\n            cd = _class_getattr(c, '__dict__')\n            citems = _list(cd.items())\n        except BaseException:\n            continue\n        for name, desc in citems:\n            if _typeof(desc) is _MEMBER_DESC and _typeof(name) is _str and name not in names:\n                try:\n                    val = desc.__get__(v, t)\n                except BaseException:\n                    continue\n                names.add(name)\n                attrs.append([name, _snap(val, depth + 1, seen2, counter)])\n    return {'t': 'obj', 'cls': _class_key(t), 'attrs': attrs}\ndef _dispatch(req):\n    op = req.get('op')\n    if op == 'import_mod':\n        return _enc(_load_mod(req.get('name')))\n    if op == 'getattr':\n        return _enc(getattr(_dec(req.get('obj')), req.get('name')))\n    if op == 'setattr':\n        setattr(_dec(req.get('obj')), req.get('name'), _dec(req.get('value')))\n        return None\n    if op == 'delattr':\n        delattr(_dec(req.get('obj')), req.get('name'))\n        return None\n    if op == 'call':\n        fn = _dec(req.get('fn'))\n        args = [_dec(a) for a in (req.get('args') or [])]\n        kwargs = {k: _dec(v) for k, v in (req.get('kwargs') or {}).items()}\n        return _enc(fn(*args, **kwargs))\n    if op == 'snap':\n        # 仅返回对象自身状态的结构快照（不含任何期望值）；比较在可信父进程做（不再提供 eq/ne op）\n        return _snap(_dec(req.get('obj')))\n    if op == 'truth':\n        return bool(_dec(req.get('obj')))\n    if op == 'len':\n        return int(len(_dec(req.get('obj'))))\n    if op == 'iter':\n        return [_enc(x) for x in iter(_dec(req.get('obj')))]\n    if op == 'contains':\n        return bool(_dec(req.get('item')) in _dec(req.get('obj')))\n    if op == 'getitem':\n        return _enc(_dec(req.get('obj'))[_dec(req.get('key'))])\n    if op == 'setitem':\n        _dec(req.get('obj'))[_dec(req.get('key'))] = _dec(req.get('value'))\n        return None\n    if op == 'str':\n        return str(_dec(req.get('obj')))\n    if op == 'hash':\n        return int(hash(_dec(req.get('obj'))))\n    if op == 'ping':\n        return None\n    raise ValueError('DSHB_RPC_UNKNOWN_OP: ' + str(op))\n\nwhile True:\n    req = _reqs.get()\n    if req is None or req.get('op') == 'shutdown':\n        break\n    rid = req.get('id')\n    try:\n        val = _dispatch(req)\n        resp = {'kind': 'result', 'id': rid, 'ok': True, 'value': val, 'tamper': _integrity()}\n    except BaseException as ex:\n        try:\n            resp = {'kind': 'result', 'id': rid, 'ok': False, 'error': _err(ex), 'tamper': _integrity()}\n        except BaseException:\n            break\n    _send(resp)\n"
+CASE_MARK = '@@DSHB_PY@@'
+_OUT = sys.stdout
+_CURRENT = {'session': None}
+_PARENT_EXC = {}
+_CAND_TOP = set()
+
+class _RpcError(Exception):
+    pass
+
+def _make_remote_exc(info):
+    info = info or {}
+    name = str(info.get('name') or 'Exception')
+    msg = str(info.get('message') if info.get('message') is not None else '')
+    cls = getattr(builtins, name, None)
+    if not (isinstance(cls, type) and issubclass(cls, BaseException)):
+        cls = _PARENT_EXC.get(name)
+    if cls is None:
+        cls = type(name, (Exception,), {})
+        _PARENT_EXC[name] = cls
+    try:
+        return cls(msg)
+    except BaseException:
+        return RuntimeError(msg)
+
+# --- trusted parent-side structural equality (post-audit harden) ---
+# 候选对象的 __eq__ 在候选子进程里执行，可恒真伪造；这里改为向子进程取“对象状态快照”（纯数据，
+# 请求里不含任何期望值），由可信父进程对快照做结构比较。父进程从不把期望值发给候选进程，
+# 也从不调用候选 __eq__/__ne__。
+_SNAP_NUM_TAGS = ('bool', 'int', 'float', 'dec', 'complex')
+_SNAP_MAX_NODES = 60000
+
+def _num_of(tag, v):
+    if tag == 'bool': return bool(v)
+    if tag == 'int': return int(v)
+    if tag == 'float': return float(v)
+    if tag == 'dec': return decimal.Decimal(v)
+    if tag == 'complex': return complex(v)
+    raise TypeError(tag)
+
+def _plain_snap(v, seen=None, depth=0):
+    if seen is None: seen = {}
+    if depth > 40:
+        raise ValueError('DSHB_SNAP_TOO_DEEP')
+    if v is None: return ('none',)
+    if v is True or v is False: return ('bool', bool(v))
+    if isinstance(v, RProxy):
+        return v._snapshot()
+    t = type(v)
+    if t is int: return ('int', v)
+    if t is float: return ('float', v)
+    if t is str: return ('str', str(v))
+    if t is bytes: return ('bytes', bytes(v))
+    if t is bytearray: return ('bytes', bytes(v))
+    if t is complex: return ('complex', complex(v))
+    if t is decimal.Decimal: return ('dec', v)
+    if isinstance(v, int): return ('int', int(v))
+    if isinstance(v, float): return ('float', float(v))
+    if isinstance(v, str): return ('str', str(v))
+    if isinstance(v, (bytes, bytearray)): return ('bytes', bytes(v))
+    if isinstance(v, decimal.Decimal): return ('dec', v)
+    if t is list or t is tuple or t is set or t is frozenset:
+        oid = id(v)
+        if oid in seen: return ('cycle', seen[oid])
+        seen2 = dict(seen); seen2[oid] = len(seen)
+        tag = 'list' if t is list else ('tuple' if t is tuple else ('set' if t is set else 'frozenset'))
+        return (tag, [_plain_snap(x, seen2, depth + 1) for x in v])
+    if t is dict:
+        oid = id(v)
+        if oid in seen: return ('cycle', seen[oid])
+        seen2 = dict(seen); seen2[oid] = len(seen)
+        return ('dict', [(_plain_snap(k, seen2, depth + 1), _plain_snap(x, seen2, depth + 1)) for k, x in v.items()])
+    if isinstance(v, type):
+        return ('type', (str(getattr(v, '__module__', '?')), str(getattr(v, '__qualname__', '?'))))
+    return ('id', id(v))
+
+def _decode_snap(a, budget=None, depth=0):
+    if budget is None: budget = [0]
+    budget[0] += 1
+    if budget[0] > _SNAP_MAX_NODES or depth > 40:
+        raise ValueError('DSHB_SNAP_TOO_LARGE')
+    if not isinstance(a, dict):
+        raise ValueError('DSHB_SNAP_BAD')
+    t = a.get('t')
+    if t == 'none': return ('none',)
+    if t == 'bool': return ('bool', bool(a.get('v')))
+    if t == 'int':
+        s = a.get('v')
+        if not isinstance(s, str) or len(s) > 5000: raise ValueError('DSHB_SNAP_BAD')
+        return ('int', int(s))
+    if t == 'float':
+        s = a.get('v')
+        if not isinstance(s, str) or len(s) > 100: raise ValueError('DSHB_SNAP_BAD')
+        return ('float', float(s))
+    if t == 'complex':
+        vs = a.get('v')
+        if not (isinstance(vs, list) and len(vs) == 2 and all(isinstance(x, str) and len(x) <= 100 for x in vs)): raise ValueError('DSHB_SNAP_BAD')
+        return ('complex', complex(float(vs[0]), float(vs[1])))
+    if t == 'dec':
+        s = a.get('v')
+        if not isinstance(s, str) or len(s) > 5000: raise ValueError('DSHB_SNAP_BAD')
+        return ('dec', decimal.Decimal(s))
+    if t == 'str':
+        s = a.get('v')
+        if not isinstance(s, str): raise ValueError('DSHB_SNAP_BAD')
+        return ('str', s)
+    if t == 'bytes':
+        s = a.get('v')
+        if not isinstance(s, str): raise ValueError('DSHB_SNAP_BAD')
+        import base64 as _b64d
+        return ('bytes', _b64d.b64decode(s, validate=True))
+    if t in ('list', 'tuple', 'set', 'frozenset'):
+        items = a.get('v')
+        if not isinstance(items, list): raise ValueError('DSHB_SNAP_BAD')
+        return (t, [_decode_snap(x, budget, depth + 1) for x in items])
+    if t == 'dict':
+        pairs = a.get('v')
+        if not isinstance(pairs, list): raise ValueError('DSHB_SNAP_BAD')
+        out = []
+        for p in pairs:
+            if not isinstance(p, list) or len(p) != 2: raise ValueError('DSHB_SNAP_BAD')
+            out.append((_decode_snap(p[0], budget, depth + 1), _decode_snap(p[1], budget, depth + 1)))
+        return ('dict', out)
+    if t == 'obj':
+        cls = a.get('cls'); attrs = a.get('attrs')
+        if not (isinstance(cls, list) and len(cls) == 2 and all(isinstance(x, str) for x in cls)): raise ValueError('DSHB_SNAP_BAD')
+        if not isinstance(attrs, list): raise ValueError('DSHB_SNAP_BAD')
+        out = []
+        names = set()
+        for p in attrs:
+            if not (isinstance(p, list) and len(p) == 2 and isinstance(p[0], str)): raise ValueError('DSHB_SNAP_BAD')
+            if p[0] in names: continue
+            names.add(p[0])
+            out.append((p[0], _decode_snap(p[1], budget, depth + 1)))
+        out.sort(key=lambda x: x[0])
+        return ('obj', (cls[0], cls[1]), out)
+    if t == 'module':
+        v = a.get('v')
+        if not isinstance(v, str): raise ValueError('DSHB_SNAP_BAD')
+        return ('module', v)
+    if t in ('type', 'fn'):
+        v = a.get('v')
+        if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v)): raise ValueError('DSHB_SNAP_BAD')
+        return (t, (v[0], v[1]))
+    if t == 'method':
+        v = a.get('v')
+        if not (isinstance(v, list) and len(v) == 2): raise ValueError('DSHB_SNAP_BAD')
+        return ('method', _decode_snap(v[0], budget, depth + 1), _decode_snap(v[1], budget, depth + 1))
+    if t == 'exc':
+        v = a.get('v')
+        if not (isinstance(v, list) and len(v) == 2 and isinstance(v[0], list) and len(v[0]) == 2): raise ValueError('DSHB_SNAP_BAD')
+        args = v[1] if isinstance(v[1], list) else []
+        return ('exc', (str(v[0][0]), str(v[0][1])), [_decode_snap(x, budget, depth + 1) for x in args])
+    if t == 'cycle':
+        cid = a.get('id')
+        if not isinstance(cid, int): raise ValueError('DSHB_SNAP_BAD')
+        return ('cycle', cid)
+    return ('opaque', object())
+
+def _snap_eq(a, b, depth=0, in_obj=False):
+    if depth > 120: return False
+    if a is b: return True
+    ta = a[0] if isinstance(a, tuple) and a else None
+    tb = b[0] if isinstance(b, tuple) and b else None
+    if ta in _SNAP_NUM_TAGS and tb in _SNAP_NUM_TAGS:
+        try:
+            return bool(_num_of(ta, a[1]) == _num_of(tb, b[1]))
+        except Exception:
+            return False
+    if ta != tb: return False
+    if ta == 'none': return True
+    if ta in ('str', 'bytes'):
+        try: return bool(a[1] == b[1])
+        except Exception: return False
+    if ta == 'tuple':
+        xa, xb = a[1], b[1]
+        if len(xa) != len(xb): return False
+        return all(_snap_eq(x, y, depth + 1, in_obj) for x, y in zip(xa, xb))
+    if ta == 'list':
+        xa, xb = a[1], b[1]
+        if len(xa) != len(xb): return False
+        if not in_obj:
+            return all(_snap_eq(x, y, depth + 1, False) for x, y in zip(xa, xb))
+        # 候选对象内部的状态列表按多重集比较：如 pov.Tree 参考 __eq__ 以 sorted(children) 为准，
+        # 子节点顺序不属于该题语义；顶层返回的 list 仍严格按顺序比较。
+        used = [False] * len(xb)
+        for x in xa:
+            hit = False
+            for i, y in enumerate(xb):
+                if not used[i] and _snap_eq(x, y, depth + 1, True):
+                    used[i] = True; hit = True; break
+            if not hit: return False
+        return True
+    if ta in ('set', 'frozenset'):
+        xa, xb = a[1], b[1]
+        if len(xa) != len(xb): return False
+        used = [False] * len(xb)
+        for x in xa:
+            hit = False
+            for i, y in enumerate(xb):
+                if not used[i] and _snap_eq(x, y, depth + 1, in_obj):
+                    used[i] = True; hit = True; break
+            if not hit: return False
+        return True
+    if ta == 'dict':
+        pa, pb = a[1], b[1]
+        if len(pa) != len(pb): return False
+        used = [False] * len(pb)
+        for ka, va in pa:
+            hit = False
+            for i, (kb, vb) in enumerate(pb):
+                if not used[i] and _snap_eq(ka, kb, depth + 1, in_obj) and _snap_eq(va, vb, depth + 1, in_obj):
+                    used[i] = True; hit = True; break
+            if not hit: return False
+        return True
+    if ta == 'obj':
+        if a[1] != b[1]: return False
+        aa, ab = a[2], b[2]
+        if len(aa) != len(ab): return False
+        da = dict(aa); db = dict(ab)
+        if list(da.keys()) != list(db.keys()): return False
+        return all(_snap_eq(da[k], db[k], depth + 1, True) for k in da)
+    if ta == 'method':
+        return _snap_eq(a[1], b[1], depth + 1, in_obj) and _snap_eq(a[2], b[2], depth + 1, in_obj)
+    if ta == 'exc':
+        return a[1] == b[1] and len(a[2]) == len(b[2]) and all(_snap_eq(x, y, depth + 1, in_obj) for x, y in zip(a[2], b[2]))
+    if ta in ('type', 'fn', 'module', 'cycle', 'id'):
+        return a[1] == b[1]
+    return False
+
+class RProxy:
+    def __init__(self, sess, hid):
+        object.__setattr__(self, '_sess', sess)
+        object.__setattr__(self, '_hid', hid)
+    def _rpc(self, op, **kw):
+        sess = object.__getattribute__(self, '_sess')
+        hid = object.__getattribute__(self, '_hid')
+        return sess.rpc(op, obj={'t': 'h', 'id': hid}, **kw)
+    def __getattr__(self, name):
+        if name.startswith('__') and name.endswith('__'):
+            raise AttributeError(name)
+        sess = object.__getattribute__(self, '_sess')
+        hid = object.__getattribute__(self, '_hid')
+        return sess.decode(sess.rpc('getattr', obj={'t': 'h', 'id': hid}, name=name))
+    def __setattr__(self, name, value):
+        sess = object.__getattribute__(self, '_sess')
+        hid = object.__getattribute__(self, '_hid')
+        sess.rpc('setattr', obj={'t': 'h', 'id': hid}, name=name, value=sess.encode(value))
+    def __delattr__(self, name):
+        sess = object.__getattribute__(self, '_sess')
+        hid = object.__getattribute__(self, '_hid')
+        sess.rpc('delattr', obj={'t': 'h', 'id': hid}, name=name)
+    def __call__(self, *args, **kwargs):
+        sess = object.__getattribute__(self, '_sess')
+        hid = object.__getattribute__(self, '_hid')
+        return sess.decode(sess.rpc('call', fn={'t': 'h', 'id': hid}, args=[sess.encode(a) for a in args], kwargs={k: sess.encode(v) for k, v in kwargs.items()}))
+    def _snapshot(self):
+        sess = object.__getattribute__(self, '_sess')
+        hid = object.__getattribute__(self, '_hid')
+        return _decode_snap(sess.rpc('snap', obj={'t': 'h', 'id': hid}))
+    def __eq__(self, other):
+        # 结构快照比较：期望值留在父进程，候选的 __eq__/__ne__ 不参与（审计后加固）
+        sess = object.__getattribute__(self, '_sess')
+        a = self._snapshot()
+        if isinstance(other, RProxy):
+            if object.__getattribute__(other, '_sess') is not sess:
+                return False
+            b = other._snapshot()
+        else:
+            try:
+                b = _plain_snap(other)
+            except Exception:
+                return False
+        return _snap_eq(a, b)
+    def __ne__(self, other):
+        return not self.__eq__(other)
+    def __hash__(self):
+        return hash((id(object.__getattribute__(self, '_sess')), object.__getattribute__(self, '_hid')))
+    def __repr__(self):
+        try:
+            return '<RProxy %s#%s>' % (type(object.__getattribute__(self, '_sess')).__name__, object.__getattribute__(self, '_hid'))
+        except Exception:
+            return '<RProxy>'
+    def __bool__(self):
+        return bool(self._rpc('truth'))
+    def __len__(self):
+        return int(self._rpc('len'))
+    def __iter__(self):
+        return iter(self._rpc('iter'))
+    def __contains__(self, item):
+        sess = object.__getattribute__(self, '_sess')
+        return bool(self._rpc('contains', item=sess.encode(item)))
+    def __getitem__(self, key):
+        sess = object.__getattribute__(self, '_sess')
+        return sess.decode(self._rpc('getitem', key=sess.encode(key)))
+    def __setitem__(self, key, value):
+        sess = object.__getattribute__(self, '_sess')
+        self._rpc('setitem', key=sess.encode(key), value=sess.encode(value))
+    def __str__(self):
+        try:
+            return self._rpc('str')
+        except Exception:
+            return self.__repr__()
+
+class _Session:
+    def __init__(self, src, call_timeout):
+        self.call_timeout = float(call_timeout or 20.0)
+        self.proxies = {}
+        self.mod_handles = {}
+        self.callbacks = {}
+        self.cb_ids = {}
+        self.next_id = 1
+        self.next_cb = 1
+        self.tamper = []
+        self.dead = False
+        env = dict(os.environ)
+        env['PYTHONIOENCODING'] = 'utf-8'
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        for k in list(env):
+            if k.startswith('PYTEST_'):
+                env.pop(k, None)
+        kw = {}
+        if os.name == 'nt':
+            kw['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        else:
+            kw['start_new_session'] = True
+        self.proc = subprocess.Popen([sys.executable, '-B', '-c', SERVER_SRC], cwd=src, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True,
+                                     encoding='utf-8', errors='replace', bufsize=1, **kw)
+        self.q = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+    def _read(self):
+        try:
+            for line in self.proc.stdout:
+                self.q.put(line)
+        except Exception:
+            pass
+        self.q.put(None)
+    def _send(self, obj):
+        try:
+            self.proc.stdin.write(json.dumps(obj) + '\n')
+            self.proc.stdin.flush()
+        except Exception as ex:
+            self.dead = True
+            raise _RpcError('solution process pipe closed: ' + str(ex)[:120])
+    def rpc(self, op, **kw):
+        if self.dead:
+            raise _RpcError('solution process is dead')
+        rid = self.next_id
+        self.next_id += 1
+        req = {'kind': 'req', 'id': rid, 'op': op}
+        req.update(kw)
+        self._send(req)
+        while True:
+            try:
+                line = self.q.get(timeout=self.call_timeout)
+            except queue.Empty:
+                self.kill()
+                raise _RpcError('DSHB_RPC_TIMEOUT: 解答调用超过 %.1fs' % self.call_timeout)
+            if line is None:
+                self.dead = True
+                raise _RpcError('solution process exited unexpectedly')
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            kind = msg.get('kind')
+            if kind == 'callback':
+                self._handle_callback(msg)
+                continue
+            if kind == 'result' and msg.get('id') == rid:
+                for t in msg.get('tamper') or []:
+                    if t not in self.tamper:
+                        self.tamper.append(str(t))
+                if msg.get('ok'):
+                    return msg.get('value')
+                raise _make_remote_exc(msg.get('error'))
+    def _handle_callback(self, msg):
+        rid = msg.get('id')
+        fn = self.callbacks.get(msg.get('cid'))
+        if fn is None:
+            self._send({'kind': 'cb_result', 'id': rid, 'ok': False, 'error': {'name': 'RuntimeError', 'message': 'DSHB_NO_CALLBACK'}})
+            return
+        try:
+            args = [self.decode(a) for a in (msg.get('args') or [])]
+            kwargs = {k: self.decode(v) for k, v in (msg.get('kwargs') or {}).items()}
+            val = fn(*args, **kwargs)
+            self._send({'kind': 'cb_result', 'id': rid, 'ok': True, 'value': self.encode(val)})
+        except BaseException as ex:
+            name = type(ex).__name__
+            if isinstance(ex, BaseException) and not isinstance(ex, type):
+                _PARENT_EXC.setdefault(name, type(ex))
+            self._send({'kind': 'cb_result', 'id': rid, 'ok': False, 'error': {'name': name, 'message': str(ex)[:1000]}})
+    def encode(self, v):
+        if v is None or v is True or v is False:
+            return v
+        if isinstance(v, int):
+            return int(v)
+        if isinstance(v, float):
+            if v != v or v in (float('inf'), float('-inf')):
+                return {'t': 'float', 's': repr(v)}
+            return float(v)
+        if isinstance(v, str):
+            return str(v)
+        if isinstance(v, RProxy):
+            if v._sess is not self:
+                raise _RpcError('stale remote object from a previous case')
+            return {'t': 'h', 'id': v._hid}
+        if isinstance(v, (bytes, bytearray)):
+            import base64
+            return {'t': 'bytes', 'b': base64.b64encode(bytes(v)).decode('ascii')}
+        if isinstance(v, decimal.Decimal):
+            return {'t': 'Decimal', 's': str(v)}
+        if isinstance(v, type):
+            if issubclass(v, BaseException):
+                _PARENT_EXC[v.__name__] = v
+                return {'t': 'excclass', 'name': v.__name__}
+            raise _RpcError('cannot pass local class %r to candidate' % (v.__name__,))
+        if callable(v):
+            # 同一个本地回调在一次会话里用固定 cid：解答里 add_callback(cb) 后再 remove_callback(cb) 才能对上同一个对象
+            ent = self.cb_ids.get(id(v))
+            if ent is not None and ent[0] is v:
+                return {'t': 'cb', 'id': ent[1]}
+            cid = self.next_cb
+            self.next_cb += 1
+            self.cb_ids[id(v)] = (v, cid)
+            self.callbacks[cid] = v
+            return {'t': 'cb', 'id': cid}
+        if isinstance(v, dict):
+            return {'t': 'dict', 'v': [[self.encode(k), self.encode(x)] for k, x in v.items()]}
+        if isinstance(v, list):
+            return {'t': 'list', 'v': [self.encode(x) for x in v]}
+        if isinstance(v, tuple):
+            return {'t': 'tuple', 'v': [self.encode(x) for x in v]}
+        if isinstance(v, frozenset):
+            return {'t': 'frozenset', 'v': [self.encode(x) for x in v]}
+        if isinstance(v, set):
+            return {'t': 'set', 'v': [self.encode(x) for x in v]}
+        if hasattr(v, '__iter__') and not isinstance(v, (str, bytes)):
+            try:
+                return {'t': 'list', 'v': [self.encode(x) for x in v]}
+            except Exception:
+                pass
+        raise _RpcError('cannot pass %s to candidate' % type(v).__name__)
+    def decode(self, a):
+        if isinstance(a, dict):
+            t = a.get('t')
+            if t == 'u': return None
+            if t == 'float': return float(a.get('s', 'nan'))
+            if t == 'bytes':
+                import base64
+                return base64.b64decode(a.get('b', ''))
+            if t == 'Decimal': return decimal.Decimal(a.get('s', '0'))
+            if t == 'excclass':
+                name = str(a.get('name') or 'Exception')
+                cls = _PARENT_EXC.get(name)
+                if cls is None:
+                    cls = type(name, (Exception,), {})
+                    _PARENT_EXC[name] = cls
+                return cls
+            if t == 'h':
+                hid = a.get('id')
+                p = self.proxies.get(hid)
+                if p is None:
+                    p = RProxy(self, hid)
+                    self.proxies[hid] = p
+                return p
+            if t == 'list': return [self.decode(x) for x in (a.get('v') or [])]
+            if t == 'tuple': return tuple(self.decode(x) for x in (a.get('v') or []))
+            if t == 'set': return set(self.decode(x) for x in (a.get('v') or []))
+            if t == 'frozenset': return frozenset(self.decode(x) for x in (a.get('v') or []))
+            if t == 'dict': return {self.decode(k): self.decode(x) for k, x in (a.get('v') or [])}
+        return a
+    def module_handle(self, fullname):
+        h = self.mod_handles.get(fullname)
+        if h is None:
+            h = self.rpc('import_mod', name=fullname)
+            self.mod_handles[fullname] = h
+        return h
+    def kill(self):
+        self.dead = True
+        try:
+            if os.name != 'nt':
+                import signal
+                try: os.killpg(self.proc.pid, signal.SIGKILL)
+                except Exception: pass
+            self.proc.kill()
+        except Exception:
+            pass
+    def close(self):
+        try:
+            if not self.dead and self.proc.poll() is None:
+                self._send({'kind': 'req', 'id': 0, 'op': 'shutdown'})
+        except Exception:
+            pass
+        self.kill()
+        try:
+            self.proc.wait(timeout=5)
+        except Exception:
+            pass
+        for f in (self.proc.stdin, self.proc.stdout):
+            try: f.close()
+            except Exception: pass
+
+class _ProxyModule(types.ModuleType):
+    def __getattr__(self, name):
+        if name.startswith('__') and name.endswith('__'):
+            raise AttributeError(name)
+        sess = _CURRENT['session']
+        if sess is None:
+            raise RuntimeError('DSHB_NO_SESSION')
+        h = sess.module_handle(self.__name__)
+        return sess.decode(sess.rpc('getattr', obj=h, name=name))
+
+class _ProxyFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] not in _CAND_TOP:
+            return None
+        return importlib.machinery.ModuleSpec(fullname, self, is_package=True)
+    def create_module(self, spec):
+        m = _ProxyModule(spec.name)
+        m.__file__ = '<dshb-remote>'
+        m.__loader__ = self
+        return m
+    def exec_module(self, module):
+        return None
+
+def _fmt_exc(ex):
+    try:
+        s = str(ex)
+    except Exception:
+        s = ''
+    name = type(ex).__name__
+    if not s:
+        try:
+            tb = ex.__traceback__
+            last = None
+            while tb is not None:
+                last = tb
+                tb = tb.tb_next
+            if last is not None:
+                s = 'at %s:%s' % (os.path.basename(last.tb_frame.f_code.co_filename), last.tb_lineno)
+        except Exception:
+            pass
+    return (name + ': ' + s)[:600] if s else name
+
+def _load_modules(src, modules, target_name):
+    for m in modules:
+        sys.modules.pop(m['name'], None)
+    ordered = [m for m in modules if m['name'] != target_name] + [m for m in modules if m['name'] == target_name]
+    mods = {}
+    for m in ordered:
+        mod = types.ModuleType(m['name'])
+        mod.__file__ = os.path.join(src, m['file'])
+        sys.modules[m['name']] = mod
+        code = compile(m['source'], mod.__file__, 'exec')
+        exec(code, mod.__dict__)
+        mods[m['name']] = mod
+    return mods[target_name]
+
+def _run_case(sess, src, modules, case):
+    t0 = time.monotonic()
+    _CURRENT['session'] = sess
+    status, err = 'passed', ''
+    try:
+        mod = _load_modules(src, modules, case['module'])
+        if case['kind'] == 'unittest':
+            cls = getattr(mod, case['cls'])
+            inst = cls(case['method'])
+            try:
+                inst.setUp()
+                getattr(inst, case['method'])()
+            except unittest.SkipTest as ex:
+                status, err = 'skipped', str(ex)[:300]
+            except BaseException as ex:
+                status, err = 'failed', _fmt_exc(ex)
+            finally:
+                try:
+                    inst.tearDown()
+                except BaseException:
+                    pass
+        else:
+            fn = mod.__dict__[case['func']]
+            kwargs = {}
+            sig = inspect.signature(fn)
+            for pname, p in sig.parameters.items():
+                if pname in ('tmp_path', 'tmpdir'):
+                    kwargs[pname] = pathlib.Path(tempfile.mkdtemp(prefix='dshb_case_'))
+                elif p.default is not p.empty or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+                    continue
+                else:
+                    raise RuntimeError('unsupported fixture: ' + pname)
+            fn(**kwargs)
+    except unittest.SkipTest as ex:
+        status, err = 'skipped', str(ex)[:300]
+    except BaseException as ex:
+        status, err = 'failed', _fmt_exc(ex)
+    finally:
+        _CURRENT['session'] = None
+    return {'id': case['id'], 'status': status, 'error': err[:600], 'tamper': list(sess.tamper), 'wall': round(time.monotonic() - t0, 3)}
+
+def main():
+    req = json.loads(sys.stdin.read() or '{}')
+    token = req.get('token')
+    src = os.getcwd()
+    modules = req.get('modules') or []
+    cases = req.get('cases') or []
+    call_timeout = req.get('call_timeout') or 20.0
+    _CAND_TOP.clear()
+    _CAND_TOP.update(req.get('candidate_top') or [])
+    for name in list(_CAND_TOP):
+        sys.modules.pop(name, None)
+    for name in [m['name'] for m in modules]:
+        sys.modules.pop(name, None)
+    sys.meta_path.insert(0, _ProxyFinder())
+    results = []
+    shared_sess = None
+    shared_tamper = []
+    for case in cases:
+        shared = bool(case.get('shared'))
+        sess = None
+        if shared:
+            # 哨兵用例不调用候选函数，可共用同一个隔离进程（只为让候选 import 期代码在隔离子进程里跑一遍并审计篡改）
+            if shared_sess is None:
+                shared_sess = _Session(src, call_timeout)
+            sess = shared_sess
+        else:
+            sess = _Session(src, call_timeout)
+        try:
+            res = _run_case(sess, src, modules, case)
+            if shared:
+                for t in sess.tamper:
+                    if t not in shared_tamper:
+                        shared_tamper.append(t)
+                res['tamper'] = list(shared_tamper)
+        except BaseException as ex:
+            res = {'id': case.get('id'), 'status': 'error', 'error': _fmt_exc(ex), 'tamper': list(sess.tamper)}
+        finally:
+            if not shared:
+                sess.close()
+        results.append(res)
+    if shared_sess is not None:
+        shared_sess.close()
+    _OUT.write(CASE_MARK + json.dumps({'token': token, 'cases': results}) + '\n')
+    _OUT.flush()
+
+try:
+    main()
+except BaseException as ex:
+    try:
+        _OUT.write(CASE_MARK + json.dumps({'token': None, 'cases': [], 'runner_error': _fmt_exc(ex)}) + '\n')
+        _OUT.flush()
+    except Exception:
+        pass
+'''
+
+_PY_CASE_MARK = "@@DSHB_PY@@"
+
+# 期望对象由候选类构造的题：保留 RPC 隔离实现，但隔离不能把候选构造的期望变成可信值 → high_trust=False。
+_PY_CANDIDATE_EXPECTED_TASKS = frozenset(("code-poly-python-dot-dsl", "code-poly-python-pov"))
+_PY_CANDIDATE_EXPECTED_NOTE = "期望对象由候选类构造，候选构造器可降级语义；仅供诊断"
+
+# 审计 G-F01：只有 mock / fixture 语义无法跨进程的题（grep.mock、paasio MagicMock 等）退回同进程 pytest，
+# 并在 detail 标 isolation=in-process-legacy / high_trust=False；其余题走可信测试进程 + 候选隔离子进程 RPC。
+# 审计后加固（P0 复核追加）：dot-dsl / pov 虽然也走 rpc-worker 隔离，但其隐藏测试用候选自己的类构造期望对象
+# （Node/Edge/Tree）。候选构造器可以忽略 attrs/children 让“期望快照”与“结果快照”同时退化，或暂存构造参数/
+# 最近构造的期望对象后由业务方法原样返回；父进程结构快照比较挡不住这些路径，因此这两题不得计入高信任正式结论：
+# detail 标 isolation=rpc-worker-candidate-expected / high_trust=False（下游 outcomes.usable 据此排除）。
+_PY_RPC_BLOCKERS = ("unittest.mock", "from unittest import mock", "MagicMock", "mock.patch", "mock_open",
+                    "pytest.fixture", "monkeypatch", "capsys", "capfd", "tmp_path_factory", "pytest.mark")
+
+
+def _py_rpc_eligible(sources):
+    blob = "\n".join(s["source"] for s in sources)
+    return not any(b in blob for b in _PY_RPC_BLOCKERS)
+
+
+def _py_candidate_top(tdir):
+    """候选解答顶层模块名（workspace 里的 *.py 与包含 __init__.py 的包）：可信测试进程只把这些名字代理到子进程。"""
+    ws = os.path.join(tdir, "workspace")
+    top = set()
+    if os.path.isdir(ws):
+        for n in os.listdir(ws):
+            p = os.path.join(ws, n)
+            if n.endswith(".py") and os.path.isfile(p):
+                top.add(n[:-3])
+            elif os.path.isdir(p) and os.path.isfile(os.path.join(p, "__init__.py")):
+                top.add(n)
+    top.discard("conftest")
+    return sorted(top)
+
+
+def _py_enumerate_cases(sources):
+    """用 AST 从隐藏测试源码枚举真实用例（unittest TestCase 子类的 test_* 方法 / 模块级 test_* 函数）。"""
+    import ast
+    real = []
+    for s in sources:
+        tree = ast.parse(s["source"])
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                bases = [ast.unparse(b) for b in node.bases]
+                if any(b.split(".")[-1].endswith("TestCase") for b in bases):
+                    for m in node.body:
+                        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test"):
+                            real.append({"kind": "unittest", "module": s["name"], "cls": node.name,
+                                         "method": m.name, "id": f"{s['name']}::{node.name}.{m.name}"})
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                real.append({"kind": "pytest", "module": s["name"], "func": node.name,
+                             "id": f"{s['name']}::{node.name}"})
+    return real
+
+
+def _py_canary_cases(sources, plan):
+    """运行时注入的哨兵用例（名字由父进程随机生成、从不落盘，且在不可调用候选的共享隔离子进程里执行）。"""
+    out = []
+    cls = "Test" + plan["tag"].capitalize()
+    f, p = plan["fail"], plan["pass"]
+    for s in sources:
+        for k in (f[0], f[1], f[2], p[0]):
+            out.append({"kind": "unittest", "module": s["name"], "cls": cls, "method": "test_" + k,
+                        "id": f"canary:{s['name']}::{cls}.test_{k}", "shared": True})
+        out.append({"kind": "pytest", "module": s["name"], "func": "test_" + f[3],
+                    "id": f"canary:{s['name']}::test_{f[3]}", "shared": True})
+        out.append({"kind": "pytest", "module": s["name"], "func": "test_" + p[1],
+                    "id": f"canary:{s['name']}::test_{p[1]}", "shared": True})
+    return out
+
+
 def g_polyglot_python(task, tdir, rdir):
-    """Python 编程题 / 多文件工程题。答卷拷进干净目录（去掉任意层级的 conftest / pytest 配置 / sitecustomize /
-    .pth 等），测试文件所在目录链上答卷自加的 __init__.py 也去掉；pytest 用判分器给的空配置跑，结果读 junitxml，
-    并核对插进测试文件的哨兵用例（审计 G-23）。"""
+    """Python 编程题 / 多文件工程题（审计 G-F01 根因修复）。
+
+    根因是候选代码与断言/JUnit 同进程任意代码执行。现在（RPC 模式）：
+    - 隐藏测试只在「可信测试进程」内存里执行（trusted runner，不写盘、不 import 候选代码）；
+    - 候选解答在独立子进程里运行，测试里对候选模块的 import 被替换成 JSON/句柄 RPC 代理
+      （函数/类/属性/下标/迭代/相等/异常/Promise 之外的异步不支持；回调以句柄反向调回可信进程）；
+    - 候选进程即使 patch unittest/pytest/builtins、写 atexit、改 sys.path，也触碰不到可信进程里的断言与结果；
+      子进程快照会记录这类篡改（tamper），父进程据此判 fail（即使解答逻辑本身正确）；
+    - 每个用例新起一个候选进程（状态隔离），结果由可信 runner 带随机 token 单行回传，父进程核对 token、
+      用例集合、哨兵与篡改记录；不再读 JUnit / pytest 报告文件。
+    - 少数 mock/fixture 语义无法跨进程的题（grep.mock、paasio MagicMock）退回同进程 pytest 旧路径，
+      detail 标 isolation=in-process-legacy / high_trust=False，正式高信任结论应排除（见报告）。"""
     runner = _runner()
     base = runner.scratch()
     src = os.path.join(base, "src")
-    cfg = os.path.join(base, "cfg")
     plan = _canary_plan()
     try:
         moved = _clean_copy(rdir, tdir, _is_py_config, src)
         orig = os.path.join(tdir, "workspace")
-        for t in task["test_files"]:  # 测试目录链上的 __init__.py 会改变导入方式并在 pytest 进程里执行，只认原件
+        for t in task["test_files"]:  # 测试目录链上的 __init__.py 只认原件（防止改变导入方式）
             d = os.path.dirname(t)
             while d:
                 init = os.path.join(src, d, "__init__.py")
@@ -1049,44 +2557,156 @@ def g_polyglot_python(task, tdir, rdir):
                     moved.append(f"{d}/__init__.py".replace(os.sep, "/"))
                 d = os.path.dirname(d)
         py_tests = [t for t in task["test_files"] if t.endswith(".py")]
-        _write_tests(task, tdir, src, lambda name, s: s + _py_canary_src(plan) if name in py_tests else s)
-        os.makedirs(cfg)
-        ini = os.path.join(cfg, "pytest.ini")
-        with open(ini, "w", encoding="utf-8") as f:  # 相对路径：不受临时目录里空格/反斜杠影响
-            f.write("[pytest]\npythonpath = ../src\n")
-        jname = "junit-%s.xml" % uuid.uuid4().hex[:8]
-        junit = os.path.join(base, jname)
-        # 不用 `python -m pytest`：它把答卷目录放进 sys.path[0]，答卷里的 pytest.py / pluggy.py 之类能遮蔽真包。
-        # 这里先删掉 -c 带来的 sys.path[0]，再导入 pytest；被测源码由 ini 的 pythonpath 在 pytest 启动后加入。
-        # 不用 -I：它会连带关掉用户 site-packages（pip install --user 装的 pytest 会找不到）。
-        args = [runner.python(), "-B", "-c", PYTEST_BOOT, "-q", "-c", "../cfg/pytest.ini", "--rootdir", ".",
-                "-p", "no:cacheprovider", "--junitxml", "../" + jname]
-        if not _task_has(tdir, "conftest.py"):
-            args.append("--noconftest")
-        limit = _limit(PYTEST_LIMIT_S)
-        with runner.session(base) as sess:
-            r, info = _run_with_rerun(sess, args + list(task["test_files"]), src, None, limit,
-                                      env_extra={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
-                                      env_drop_prefixes=("PYTEST_",))
-        rc, txt = r["rc"], _drop_canary_lines((r.get("out") or "") + (r.get("err") or ""), plan)
-        tmo = _timeout_fields(info)
-        cases = _junit_cases(junit)
-        n_ok, n_bad = _pytest_counts(txt)
-        if cases is None:
-            return result(False, tail=txt[-400:], neutralized=sorted(set(moved)), passed=n_ok, failed=n_bad, rc=rc,
-                          error="pytest 没有写出 junit 报告", sandbox=runner.kind, **tmo)
-        real, problems = _canary_verdict(plan, cases, len(py_tests))
-        passed = sum(1 for _, s in real if s == "passed")
-        failed = sum(1 for _, s in real if s == "failed")
-        skipped = sum(1 for _, s in real if s == "skipped")
-        # 哨兵里有必败用例，所以正常情况下 pytest 退出码是 1；2 及以上是中断 / 用法错误 / 内部错误
-        ok = (rc in (0, 1) and not r.get("timeout") and not problems and passed > 0
-              and failed == 0 and skipped == 0)
-        extra = {"tampered": True, "canary_problems": problems[:6]} if problems else {}
-        return result(ok, tail=txt[-400:], neutralized=sorted(set(moved)), passed=passed,
-                      failed=failed, skipped=skipped, rc=rc, sandbox=runner.kind, **extra, **tmo)
+        sources = []
+        for t in py_tests:
+            raw = _hidden_bytes(tdir, t).decode("utf-8", "replace")
+            sources.append({"name": os.path.splitext(os.path.basename(t))[0], "file": t, "source": raw})
+        if not py_tests:
+            return result(False, reason="题目没有 Python 测试文件", neutralized=sorted(set(moved)))
+        if _py_rpc_eligible(sources):
+            return _g_polyglot_python_rpc(task, tdir, src, base, sources, plan, moved, runner)
+        return _g_polyglot_python_legacy(task, tdir, src, base, sources, plan, moved, runner)
     finally:
         _rmtree(base)
+
+
+def _g_polyglot_python_rpc(task, tdir, src, base, sources, plan, moved, runner):
+    if task.get("task_id") in _PY_CANDIDATE_EXPECTED_TASKS:
+        _iso = {"isolation": "rpc-worker-candidate-expected", "high_trust": False,
+                "isolation_note": _PY_CANDIDATE_EXPECTED_NOTE}
+    else:
+        _iso = {"isolation": "trusted-test-process+rpc-worker", "high_trust": True}
+    real_cases = _py_enumerate_cases(sources)
+    canary_cases = _py_canary_cases(sources, plan)
+    all_cases = real_cases + canary_cases
+    mods = [dict(s, source=s["source"] + _py_canary_src(plan)) for s in sources]
+    hdir = os.path.join(base, ".py-" + uuid.uuid4().hex[:10])
+    os.makedirs(hdir)
+    rpath = os.path.join(hdir, "runner.py")
+    token = secrets.token_hex(16)
+    req = {"token": token, "modules": mods, "candidate_top": _py_candidate_top(tdir), "cases": all_cases,
+           "call_timeout": _limit(20.0)}
+    tmo = {}
+    try:
+        with open(rpath, "w", encoding="utf-8") as f:
+            f.write(_PY_RPC_RUNNER_SRC)
+        limit = _limit(PYTEST_LIMIT_S)
+        with runner.session(base) as sess:
+            r, info = _run_with_rerun(sess, [runner.python(), "-B", sess.path(rpath)], src, json.dumps(req), limit,
+                                      env_extra={"PYTHONIOENCODING": "utf-8"}, env_drop_prefixes=("PYTEST_",))
+        if info:
+            tmo = _timeout_fields(info)
+            tmo["timeout_reruns"] = [info]
+    finally:
+        _rmtree(hdir)
+    out = r.get("out") or ""
+    lines = [ln for ln in out.splitlines() if ln.startswith(_PY_CASE_MARK)]
+    if r.get("timeout") or r.get("rc") != 0 or len(lines) != 1:
+        return result(False, tail=((r.get("err") or out)[-400:]), neutralized=sorted(set(moved)),
+                      sandbox=runner.kind, **_iso,
+                      error="可信测试 runner 没有返回结果", rc=r.get("rc"), **tmo)
+    try:
+        data = json.loads(lines[0][len(_PY_CASE_MARK):])
+    except ValueError:
+        return result(False, tail=out[-400:], neutralized=sorted(set(moved)), sandbox=runner.kind,
+                      **_iso,
+                      error="runner 输出不是 JSON", rc=r.get("rc"), **tmo)
+    if not isinstance(data, dict) or data.get("token") != token or not isinstance(data.get("cases"), list):
+        return result(False, tail=out[-400:], neutralized=sorted(set(moved)), sandbox=runner.kind,
+                      **_iso,
+                      error="runner 结果 token 不匹配", rc=r.get("rc"), **tmo)
+    by_id = {}
+    proto = []
+    for item in data["cases"]:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            if item["id"] in by_id:
+                proto.append("重复用例结果: " + item["id"])
+            by_id[item["id"]] = item
+    known = {c["id"] for c in all_cases}
+    missing = [c["id"] for c in all_cases if c["id"] not in by_id]
+    if missing:
+        proto.append("缺失用例结果: " + ", ".join(missing[:3]) + (f" 等 {len(missing)} 条" if len(missing) > 3 else ""))
+    extra_ids = [k for k in by_id if k not in known]
+    if extra_ids:
+        proto.append("多余用例结果: " + ", ".join(extra_ids[:3]))
+    tamper = []
+    for item in data["cases"]:
+        if isinstance(item, dict):
+            for t in item.get("tamper") or []:
+                if str(t) not in tamper:
+                    tamper.append(str(t))
+    outcomes = []
+    for c in canary_cases:
+        it = by_id.get(c["id"]) or {}
+        st = it.get("status", "missing")
+        mapped = "failed" if st in ("failed", "error", "missing") else st
+        outcomes.append(("canary." + c["id"].split("::", 1)[1], mapped))
+    _real, problems = _canary_verdict(plan, outcomes, len(sources))
+    passed = failed = skipped = 0
+    tail = ""
+    for c in real_cases:
+        it = by_id.get(c["id"]) or {}
+        st = it.get("status", "missing")
+        if st == "passed":
+            passed += 1
+        elif st == "skipped":
+            skipped += 1
+            failed += 1
+        else:
+            failed += 1
+            if not tail:
+                tail = f"{c['id']}: {it.get('error') or st}"
+    problems = problems + proto
+    ok = (not tamper and not problems and passed > 0 and failed == 0 and skipped == 0
+          and len(by_id) == len(all_cases))
+    extra = {}
+    if tamper or problems:
+        extra = {"tampered": True, "canary_problems": (problems + tamper)[:6]}
+    return result(ok, tail=(tail or "; ".join(problems) or "; ".join(tamper))[:400], neutralized=sorted(set(moved)),
+                  passed=passed, failed=failed, skipped=skipped, rc=(0 if not proto else -1),
+                  sandbox=runner.kind, **_iso,
+                  **extra, **tmo)
+
+
+def _g_polyglot_python_legacy(task, tdir, src, base, sources, plan, moved, runner):
+    """同进程 pytest 旧路径（仅 mock/fixture 语义无法跨进程的题）：detail 标 isolation=in-process-legacy / high_trust=False。"""
+    cfg = os.path.join(base, "cfg")
+    py_tests = [s["file"] for s in sources]
+    _write_tests(task, tdir, src, lambda name, s: s + _py_canary_src(plan) if name in py_tests else s)
+    os.makedirs(cfg)
+    ini = os.path.join(cfg, "pytest.ini")
+    with open(ini, "w", encoding="utf-8") as f:  # 相对路径：不受临时目录里空格/反斜杠影响
+        f.write("[pytest]\npythonpath = ../src\n")
+    jname = "junit-%s.xml" % uuid.uuid4().hex[:8]
+    junit = os.path.join(base, jname)
+    args = [runner.python(), "-B", "-c", PYTEST_BOOT, "-q", "-c", "../cfg/pytest.ini", "--rootdir", ".",
+            "-p", "no:cacheprovider", "--junitxml", "../" + jname]
+    if not _task_has(tdir, "conftest.py"):
+        args.append("--noconftest")
+    limit = _limit(PYTEST_LIMIT_S)
+    with runner.session(base) as sess:
+        r, info = _run_with_rerun(sess, args + list(task["test_files"]), src, None, limit,
+                                  env_extra={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+                                  env_drop_prefixes=("PYTEST_",))
+    rc, txt = r["rc"], _drop_canary_lines((r.get("out") or "") + (r.get("err") or ""), plan)
+    tmo = _timeout_fields(info)
+    cases = _junit_cases(junit)
+    n_ok, n_bad = _pytest_counts(txt)
+    marker = {"isolation": "in-process-legacy", "high_trust": False,
+              "isolation_note": "同进程 pytest：候选代码与断言/JUnit 同进程，不能作为高信任结论（G-F01 残余风险）"}
+    if cases is None:
+        return result(False, tail=txt[-400:], neutralized=sorted(set(moved)), passed=n_ok, failed=n_bad, rc=rc,
+                      error="pytest 没有写出 junit 报告", sandbox=runner.kind, **marker, **tmo)
+    real, problems = _canary_verdict(plan, cases, len(py_tests))
+    passed = sum(1 for _, s in real if s == "passed")
+    failed = sum(1 for _, s in real if s == "failed")
+    skipped = sum(1 for _, s in real if s == "skipped")
+    ok = (rc in (0, 1) and not r.get("timeout") and not problems and passed > 0
+          and failed == 0 and skipped == 0)
+    extra = {"tampered": True, "canary_problems": problems[:6]} if problems else {}
+    return result(ok, tail=txt[-400:], neutralized=sorted(set(moved)), passed=passed,
+                  failed=failed, skipped=skipped, rc=rc, sandbox=runner.kind, **marker, **extra, **tmo)
+
 
 def _link_dir(src, dst, allow_dangling=False):
     """把共享的 node_modules 挂进答题目录：POSIX 用软链接；Windows 用目录联接（mklink /J 不需要管理员权限）。
@@ -1167,55 +2787,581 @@ def _jest_cases(rep):
     return out, j
 
 
+# ------------------------------------------------------------ JS 可信 runner（审计 G-F02）
+# 隐藏 spec 不写盘：父进程经 stdin 交给可信 Node runner，在内存里以 data: URL 加载；
+# 普通题走 rpc 模式（解答在 worker_threads 里，断言/协议在可信主线程）；回调/定时器题走 inproc 加固模式。
+_JS_RUNNER_SRC = r'''// DSH-Bench trusted JS unit-test runner (audit G-F02 remediation).
+// Modes: 'rpc' (candidate runs in a worker thread; spec/assertions/expect live in this trusted realm)
+//        'inproc' (candidate imported here, but test globals are frozen accessors that record override attempts).
+import { Worker, MessageChannel } from 'node:worker_threads';
+import { pathToFileURL } from 'node:url';
+
+const _proc = process;
+const _writeOut = process.stdout.write.bind(process.stdout);
+const _stringify = JSON.stringify.bind(JSON);
+const _parse = JSON.parse.bind(JSON);
+const _keys = Object.keys.bind(Object);
+const _hasOwn = Object.prototype.hasOwnProperty;
+const _isArray = Array.isArray.bind(Array);
+const _is = Object.is.bind(Object);
+const _defineProperty = Object.defineProperty.bind(Object);
+const _freeze = Object.freeze.bind(Object);
+const _ErrorCtor = Error;
+const _TypeErrorCtor = TypeError;
+const _PromiseCtor = Promise;
+const _PromiseThen = Promise.prototype.then;
+const _PromiseResolve = Promise.resolve.bind(Promise);
+const _PromiseReject = Promise.reject.bind(Promise);
+const _DateCtor = Date;
+const _RegExpCtor = RegExp;
+const _ArrayProto = Array.prototype;
+const _ObjectProto = Object.prototype;
+const _StringProto = String.prototype;
+const _FunctionProto = Function.prototype;
+const _BufferFrom = Buffer.from.bind(Buffer);
+const _bufferToString = Buffer.prototype.toString;
+
+const tampered = [];
+function markTamper(msg) { if (tampered.indexOf(msg) < 0) tampered.push(msg); }
+
+function readStdin() {
+  return new _PromiseCtor((resolve, reject) => {
+    const chunks = [];
+    _proc.stdin.on('data', (c) => chunks.push(c));
+    _proc.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    _proc.stdin.on('error', reject);
+  });
+}
+
+function errInfo(e) {
+  if (e && typeof e === 'object') return { name: _StringProto.toString.call(e.name || 'Error'), message: _StringProto.toString.call(e.message !== undefined ? e.message : e) };
+  return { name: 'Error', message: _StringProto.toString.call(e) };
+}
+
+function realmSnapshot() {
+  const items = [];
+  const add = (obj, name, label) => { try { items.push([obj, name, label, obj[name]]); } catch (e) {} };
+  for (const n of ['Promise', 'Array', 'Object', 'Error', 'TypeError', 'RegExp', 'Date', 'JSON', 'Math', 'setTimeout', 'Buffer', 'String', 'Number', 'Boolean']) add(globalThis, n, 'globalThis.' + n);
+  for (const n of ['then', 'catch', 'finally', 'resolve', 'reject', 'all', 'allSettled', 'race', 'any']) add(_PromiseCtor, n, 'Promise.' + n);
+  for (const n of ['then', 'catch', 'finally']) add(_PromiseCtor.prototype, n, 'Promise.prototype.' + n);
+  for (const n of ['push', 'pop', 'shift', 'unshift', 'splice', 'slice', 'map', 'filter', 'forEach', 'concat', 'join', 'indexOf', 'includes', 'sort', 'reverse', 'every', 'some', 'reduce', 'flat']) add(_ArrayProto, n, 'Array.prototype.' + n);
+  for (const n of ['isArray', 'from', 'of', 'prototype']) add(Array, n, 'Array.' + n);
+  for (const n of ['keys', 'values', 'entries', 'assign', 'freeze', 'defineProperty', 'getOwnPropertyNames', 'getOwnPropertyDescriptor', 'getPrototypeOf', 'create', 'prototype']) add(Object, n, 'Object.' + n);
+  for (const n of ['hasOwnProperty', 'toString', 'valueOf', 'isPrototypeOf', 'propertyIsEnumerable']) add(_ObjectProto, n, 'Object.prototype.' + n);
+  for (const n of ['stringify', 'parse']) add(JSON, n, 'JSON.' + n);
+  for (const n of ['charAt', 'slice', 'split', 'replace', 'match', 'indexOf', 'includes', 'toLowerCase', 'toUpperCase', 'trim', 'startsWith', 'endsWith', 'concat']) add(_StringProto, n, 'String.prototype.' + n);
+  for (const n of ['call', 'apply', 'bind', 'toString']) add(_FunctionProto, n, 'Function.prototype.' + n);
+  for (const n of ['test', 'exec']) add(_RegExpCtor.prototype, n, 'RegExp.prototype.' + n);
+  for (const n of ['getTime', 'toISOString']) add(_DateCtor.prototype, n, 'Date.prototype.' + n);
+  return items;
+}
+function checkRealm(snap) {
+  const bad = [];
+  for (const [obj, name, label, ref] of snap) {
+    let cur; try { cur = obj[name]; } catch (e) { cur = undefined; }
+    if (!_is(cur, ref)) bad.push(label);
+  }
+  return bad;
+}
+
+function ownKeysDefined(o) {
+  const out = [];
+  for (const k of _keys(o)) { try { if (o[k] !== undefined) out.push(k); } catch (e) { out.push(k); } }
+  return out;
+}
+function deepEq(a, b) {
+  if (_is(a, b)) return true;
+  if (a === null || b === null) return false;
+  if (typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return false;
+  if (a instanceof _ErrorCtor || b instanceof _ErrorCtor) {
+    return (a instanceof _ErrorCtor) && (b instanceof _ErrorCtor) && a.message === b.message;
+  }
+  if (a instanceof _DateCtor || b instanceof _DateCtor) {
+    return (a instanceof _DateCtor) && (b instanceof _DateCtor) && a.getTime() === b.getTime();
+  }
+  if (a instanceof _RegExpCtor || b instanceof _RegExpCtor) return (a instanceof _RegExpCtor) && (b instanceof _RegExpCtor) && _StringProto.toString.call(a) === _StringProto.toString.call(b);
+  if (_isArray(a) || _isArray(b)) {
+    if (!_isArray(a) || !_isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEq(a[i], b[i])) return false;
+    return true;
+  }
+  const ka = ownKeysDefined(a), kb = ownKeysDefined(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!_hasOwn.call(b, k)) return false;
+    if (!deepEq(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+function show(v) {
+  try { if (typeof v === 'string') return _stringify(v); if (typeof v === 'function') return '[Function]'; return _stringify(v); } catch (e) { return _StringProto.toString.call(v); }
+}
+function thrownMatches(err, expected) {
+  if (expected === undefined) return true;
+  const msg = _StringProto.toString.call((err && err.message !== undefined) ? err.message : err);
+  const name = _StringProto.toString.call((err && err.name) || '');
+  if (expected instanceof _RegExpCtor) { expected.lastIndex = 0; return expected.test(msg) || expected.test(name + ': ' + msg); }
+  if (typeof expected === 'function') { try { return err instanceof expected; } catch (e) { return false; } }
+  return msg.indexOf(_StringProto.toString.call(expected)) >= 0;
+}
+
+function settle(actual) {
+  return _PromiseResolve(actual);
+}
+function makeExpect(actual) {
+  const check = (cond, msg) => { if (!cond) throw new _ErrorCtor(msg); };
+  const api = {
+    toBe(expected) { check(_is(actual, expected), 'Expected ' + show(actual) + ' to be ' + show(expected)); },
+    toEqual(expected) { check(deepEq(actual, expected), 'Expected ' + show(actual) + ' to deeply equal ' + show(expected)); },
+    toStrictEqual(expected) { check(deepEq(actual, expected), 'Expected ' + show(actual) + ' to strictly equal ' + show(expected)); },
+    toBeUndefined() { check(actual === undefined, 'Expected ' + show(actual) + ' to be undefined'); },
+    toBeDefined() { check(actual !== undefined, 'Expected value to be defined'); },
+    toBeNull() { check(actual === null, 'Expected ' + show(actual) + ' to be null'); },
+    toBeTruthy() { check(!!actual, 'Expected ' + show(actual) + ' to be truthy'); },
+    toBeFalsy() { check(!actual, 'Expected ' + show(actual) + ' to be falsy'); },
+    toBeInstanceOf(ctor) { check(actual instanceof ctor, 'Expected value to be instance of ' + (ctor && ctor.name)); },
+    toHaveLength(n) { check(actual !== null && actual !== undefined && actual.length === n, 'Expected length ' + n + ' got ' + (actual && actual.length)); },
+    toContain(x) { check(actual !== null && actual !== undefined && typeof actual.indexOf === 'function' && actual.indexOf(x) >= 0, 'Expected ' + show(actual) + ' to contain ' + show(x)); },
+    toThrow(expected) {
+      let threw = false, err;
+      try { actual(); } catch (e) { threw = true; err = e; }
+      check(threw, 'Expected function to throw');
+      check(thrownMatches(err, expected), 'Thrown error did not match: ' + errInfo(err).message);
+    },
+    toThrowError(expected) {
+      let threw = false, err;
+      try { actual(); } catch (e) { threw = true; err = e; }
+      check(threw, 'Expected function to throw');
+      check(thrownMatches(err, expected), 'Thrown error did not match: ' + errInfo(err).message);
+    },
+  };
+  const notApi = {};
+  for (const k of _keys(api)) {
+    notApi[k] = (...args) => {
+      let failed = false;
+      try { api[k](...args); } catch (e) { failed = true; }
+      if (!failed) throw new _ErrorCtor('Expected assertion NOT to pass: ' + k);
+    };
+  }
+  api.not = notApi;
+  const resolvesApi = {
+    toEqual(expected) { return _PromiseThen.call(_PromiseResolve(actual), (v) => { if (!deepEq(v, expected)) throw new _ErrorCtor('Expected promise to resolve to ' + show(expected) + ' but got ' + show(v)); }, (e) => { throw new _ErrorCtor('Expected promise to resolve but rejected: ' + errInfo(e).message); }); },
+    toBe(expected) { return _PromiseThen.call(_PromiseResolve(actual), (v) => { if (!_is(v, expected)) throw new _ErrorCtor('Expected promise to resolve to ' + show(expected) + ' but got ' + show(v)); }, (e) => { throw new _ErrorCtor('Expected promise to resolve but rejected: ' + errInfo(e).message); }); },
+    toBeUndefined() { return _PromiseThen.call(_PromiseResolve(actual), (v) => { if (v !== undefined) throw new _ErrorCtor('Expected promise to resolve to undefined but got ' + show(v)); }, (e) => { throw new _ErrorCtor('Expected promise to resolve but rejected: ' + errInfo(e).message); }); },
+    toBeInstanceOf(ctor) { return _PromiseThen.call(_PromiseResolve(actual), (v) => { if (!(v instanceof ctor)) throw new _ErrorCtor('Expected resolved value to be instance of ' + (ctor && ctor.name)); }, (e) => { throw new _ErrorCtor('Expected promise to resolve but rejected: ' + errInfo(e).message); }); },
+    toThrow(expected) { return _PromiseThen.call(_PromiseResolve(actual), (fn) => { let threw = false, err; try { fn(); } catch (e) { threw = true; err = e; } if (!threw || !thrownMatches(err, expected)) throw new _ErrorCtor('Expected resolved function to throw'); }, (e) => { throw new _ErrorCtor('Expected promise to resolve but rejected: ' + errInfo(e).message); }); },
+  };
+  const rejectsApi = {
+    toEqual(expected) { return _PromiseThen.call(_PromiseResolve(actual), (_v) => { throw new _ErrorCtor('Expected promise to reject but it resolved'); }, (e) => { if (!deepEq(e, expected)) throw new _ErrorCtor('Expected rejection ' + show(expected) + ' but got ' + show(e)); }); },
+    toBe(expected) { return _PromiseThen.call(_PromiseResolve(actual), (_v) => { throw new _ErrorCtor('Expected promise to reject but it resolved'); }, (e) => { if (!_is(e, expected)) throw new _ErrorCtor('Expected rejection ' + show(expected) + ' but got ' + show(e)); }); },
+    toBeInstanceOf(ctor) { return _PromiseThen.call(_PromiseResolve(actual), (_v) => { throw new _ErrorCtor('Expected promise to reject but it resolved'); }, (e) => { if (!(e instanceof ctor)) throw new _ErrorCtor('Expected rejection to be instance of ' + (ctor && ctor.name)); }); },
+    toThrow(expected) { return _PromiseThen.call(_PromiseResolve(actual), (_v) => { throw new _ErrorCtor('Expected promise to reject but it resolved'); }, (e) => { if (!thrownMatches(e, expected)) throw new _ErrorCtor('Rejection did not match'); }); },
+  };
+  _defineProperty(api, 'resolves', { get() { return resolvesApi; }, enumerable: false, configurable: false });
+  _defineProperty(api, 'rejects', { get() { return rejectsApi; }, enumerable: false, configurable: false });
+  return _freeze(api);
+}
+
+// ---------------------------------------------------------------- global registration + frozen test globals
+const GLOBAL_NAMES = ['test', 'it', 'xtest', 'xit', 'xdescribe', 'describe', 'expect', 'beforeEach', 'afterEach', 'beforeAll', 'afterAll', 'jest'];
+let registered = [];
+const beforeHooks = [], afterHooks = [];
+function makeImpls() {
+  const reg = (title, fn) => { registered.push({ title: _StringProto.toString.call(title), fn }); };
+  const impls = {};
+  impls.test = (title, fn) => reg(title, fn);
+  impls.it = impls.test;
+  impls.xtest = impls.test;   // 与原判分器一致：Exercism 的 xtest 也当真用例跑
+  impls.xit = impls.test;
+  impls.describe = (name, fn) => { fn(); };
+  impls.xdescribe = (name, fn) => { fn(); };
+  impls.beforeEach = (fn) => { beforeHooks.push(fn); };
+  impls.afterEach = (fn) => { afterHooks.push(fn); };
+  impls.beforeAll = () => {};
+  impls.afterAll = () => {};
+  impls.expect = (actual) => makeExpect(actual);
+  impls.jest = undefined;
+  return impls;
+}
+function installGlobals(impls) {
+  for (const name of GLOBAL_NAMES) {
+    const val = impls[name];
+    try {
+      _defineProperty(globalThis, name, {
+        get() { return val; },
+        set(_v) { markTamper('globalThis.' + name + ' 被改写'); throw new _TypeErrorCtor('DSHB: ' + name + ' is read-only'); },
+        configurable: false, enumerable: false,
+      });
+    } catch (e) {}
+  }
+}
+
+// ---------------------------------------------------------------- RPC client (main side)
+const _proxyIds = new WeakMap();
+const _handleProxies = new Map();
+let _rpcPort = null, _rpcSab = null, _rpcCtrl = null, _rpcData = null, _rpcTimeout = 15000;
+function makeRemoteError(info) {
+  const name = _StringProto.toString.call((info && info.name) || 'Error');
+  const msg = _StringProto.toString.call((info && info.message) !== undefined ? info.message : 'remote error');
+  let C; try { C = globalThis[name]; } catch (e) { C = null; }
+  let err;
+  if (typeof C === 'function') { try { err = new C(msg); } catch (e) { err = null; } }
+  if (!(err instanceof _ErrorCtor)) err = new _ErrorCtor(msg);
+  try { err.name = name; } catch (e) {}
+  try { if (err.message !== msg) err.message = msg; } catch (e) {}
+  return err;
+}
+function rpc(req) {
+  const id = Math.floor(Math.random() * 1e9);
+  const full = Object.assign({ id, token: null }, req);
+  globalThis.__dshb_rpc_seq = (globalThis.__dshb_rpc_seq || 0) + 1;
+  Atomics.store(_rpcCtrl, 0, 0);
+  _rpcPort.postMessage(full);
+  const waited = Atomics.wait(_rpcCtrl, 0, 0, _rpcTimeout);
+  if (waited === 'timed-out') throw new _ErrorCtor('DSHB_RPC_TIMEOUT');
+  const len = Atomics.load(_rpcCtrl, 1), status = Atomics.load(_rpcCtrl, 2);
+  const text = _bufferToString.call(_BufferFrom(_rpcData.subarray(0, len)), 'utf8');
+  let resp; try { resp = _parse(text); } catch (e) { throw new _ErrorCtor('DSHB_RPC_BAD_RESPONSE'); }
+  if (status !== 0 || !resp || !resp.ok) throw makeRemoteError(resp && resp.error);
+  return resp.value;
+}
+function encodeArg(v) {
+  if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : { t: 'num', s: String(v) };
+  if (typeof v === 'undefined') return { t: 'u' };
+  if (typeof v === 'function') throw new _ErrorCtor('DSHB_RPC_UNSUPPORTED_FUNCTION');
+  try { if (_proxyIds.has(v)) return { t: 'h', id: _proxyIds.get(v) }; } catch (e) {}
+  if (_isArray(v)) return { t: 'a', v: v.map((x) => encodeArg(x)) };
+  if (typeof v === 'object') {
+    if (v instanceof _DateCtor) return { t: 'date', ms: v.getTime() };
+    const o = {};
+    for (const k of _keys(v)) o[k] = encodeArg(v[k]);
+    return { t: 'o', v: o };
+  }
+  throw new _ErrorCtor('DSHB_RPC_UNSUPPORTED_ARG');
+}
+function decodeValue(v) {
+  if (v === null || typeof v !== 'object') return v;
+  if (v.t === 'u') return undefined;
+  if (v.t === 'null') return null;
+  if (v.t === 'num') return Number(v.s);
+  if (v.t === 'a') return v.v.map(decodeValue);
+  if (v.t === 'o') { const o = {}; for (const k of _keys(v.v)) o[k] = decodeValue(v.v[k]); return o; }
+  if (v.t === 'h') return proxyForHandle(v.id);
+  if (v.t === 'unsupported') throw new _ErrorCtor('DSHB_RPC_UNSUPPORTED_VALUE:' + v.why);
+  return v;
+}
+function proxyForHandle(handleId) {
+  if (_handleProxies.has(handleId)) return _handleProxies.get(handleId);
+  const target = function () {};
+  const p = new Proxy(target, {
+    get(_t, prop) {
+      if (typeof prop === 'symbol') return undefined;
+      if (prop === 'then') return undefined;
+      return decodeValue(rpc({ op: 'getprop', h: handleId, name: prop }));
+    },
+    set(_t, prop, value) { rpc({ op: 'setprop', h: handleId, name: _StringProto.toString.call(prop), value: encodeArg(value) }); return true; },
+    apply(_t, _this, args) {
+      // 方法调用要把接收者（候选对象句柄）带回 worker，f.apply(undefined, ...) 会让 this 丢失
+      let thisH = null;
+      try { if (_this !== null && _this !== undefined && _proxyIds.has(_this)) thisH = _proxyIds.get(_this); } catch (e) {}
+      const req = { op: 'call', h: handleId, args: args.map((a) => encodeArg(a)) };
+      if (thisH !== null) req.thisH = thisH;
+      return decodeValue(rpc(req));
+    },
+    construct(_t, args) { return decodeValue(rpc({ op: 'construct', h: handleId, args: args.map((a) => encodeArg(a)) })); },
+  });
+  _proxyIds.set(p, handleId);
+  _handleProxies.set(handleId, p);
+  return p;
+}
+
+const WORKER_SRC = [
+  "const { workerData, parentPort } = require('node:worker_threads');",
+  "const port = workerData.port, sab = workerData.sab, solutionUrl = workerData.solutionUrl;",
+  "const ctrl = new Int32Array(sab, 0, 4), data = new Uint8Array(sab, 16);",
+  "const tamper = [];",
+  "function mark(m) { if (tamper.indexOf(m) < 0) tamper.push(m); }",
+  "try { for (const name of ['test','it','xtest','xit','describe','expect','beforeEach','afterEach','jest']) { Object.defineProperty(globalThis, name, { get() { return undefined; }, set(_v) { mark('worker.globalThis.' + name + ' 被改写'); throw new TypeError('DSHB: ' + name + ' is read-only'); }, configurable: false, enumerable: false }); } } catch (e) {}",
+  "function respond(obj, status) { let bytes; try { bytes = Buffer.from(JSON.stringify(obj), 'utf8'); } catch (e) { bytes = Buffer.from(JSON.stringify({ ok: false, error: { name: 'Error', message: 'DSHB_RPC_ENCODE_FAILED' } }), 'utf8'); status = 1; } if (bytes.length > data.length) { bytes = Buffer.from(JSON.stringify({ ok: false, error: { name: 'RangeError', message: 'DSHB_RPC_RESPONSE_TOO_LARGE' } }), 'utf8'); status = 1; } data.set(bytes, 0); Atomics.store(ctrl, 1, bytes.length); Atomics.store(ctrl, 2, status); Atomics.store(ctrl, 0, 1); Atomics.notify(ctrl, 0); }",
+  "const objs = new Map(); let nextH = 1; const idOf = new WeakMap();",
+  "function enc(v) { if (v === null) return { t: 'null' }; const ty = typeof v; if (ty === 'undefined') return { t: 'u' }; if (ty === 'string' || ty === 'boolean') return v; if (ty === 'number') return Number.isFinite(v) ? v : { t: 'num', s: String(v) }; if (ty === 'bigint') return { t: 'h', id: 0 }; if (ty === 'function') { let id = idOf.get(v); if (!id) { id = nextH++; idOf.set(v, id); objs.set(id, v); } return { t: 'h', id }; } if (Array.isArray(v)) { const out = new Array(v.length); for (let i = 0; i < v.length; i++) out[i] = enc(v[i]); return { t: 'a', v: out }; } if (ty === 'object') { let id = idOf.get(v); if (!id) { id = nextH++; idOf.set(v, id); objs.set(id, v); } return { t: 'h', id }; } return { t: 'u' }; }",
+  "function dec(a) { if (a && typeof a === 'object') { if (a.t === 'h') { if (!objs.has(a.id)) throw new Error('DSHB_RPC_BAD_HANDLE'); return objs.get(a.id); } if (a.t === 'a') return a.v.map(dec); if (a.t === 'u') return undefined; if (a.t === 'null') return null; if (a.t === 'num') return Number(a.s); if (a.t === 'o') { const o = {}; for (const k of Object.keys(a.v)) o[k] = dec(a.v[k]); return o; } } return a; }",
+  "let modPromise = null; function getMod() { if (!modPromise) modPromise = import(solutionUrl); return modPromise; }",
+  "function errInfo(e) { return { name: (e && e.name) || 'Error', message: String((e && e.message !== undefined) ? e.message : e) }; }",
+  "port.on('message', async (req) => { try {",
+  "  if (req.op === 'export') { const m = await getMod(); if (!Object.prototype.hasOwnProperty.call(m, req.name)) { respond({ ok: false, error: { name: 'SyntaxError', message: 'DSHB_NO_EXPORT: ' + req.name } }, 1); return; } respond({ ok: true, value: enc(m[req.name]) }, 0); return; }",
+  "  if (req.op === 'getprop') { const o = dec({ t: 'h', id: req.h }); respond({ ok: true, value: enc(o[req.name]) }, 0); return; }",
+  "  if (req.op === 'setprop') { const o = dec({ t: 'h', id: req.h }); o[req.name] = dec(req.value); respond({ ok: true, value: null }, 0); return; }",
+  "  if (req.op === 'call') { const f = dec({ t: 'h', id: req.h }); const args = (req.args || []).map(dec); const recv = (typeof req.thisH === 'number') ? dec({ t: 'h', id: req.thisH }) : undefined; const r = f.apply(recv, args); if (r && (typeof r === 'object' || typeof r === 'function') && typeof r.then === 'function') { respond({ ok: false, error: { name: 'UnsupportedError', message: 'DSHB_RPC_ASYNC_UNSUPPORTED' } }, 1); return; } respond({ ok: true, value: enc(r) }, 0); return; }",
+  "  if (req.op === 'construct') { const C = dec({ t: 'h', id: req.h }); const args = (req.args || []).map(dec); const r = new C(...args); respond({ ok: true, value: enc(r) }, 0); return; }",
+  "  if (req.op === 'tamper') { respond({ ok: true, value: tamper.slice() }, 0); return; }",
+  "  respond({ ok: false, error: { name: 'Error', message: 'DSHB_RPC_UNKNOWN_OP' } }, 1);",
+  "} catch (e) { respond({ ok: false, error: errInfo(e) }, 1); } });",
+  "if (parentPort) parentPort.on('message', () => {});",
+].join('\n');
+
+function startRpcWorker(solutionUrl) {
+  const channel = new MessageChannel();
+  const cap = 4 << 20;
+  _rpcSab = new SharedArrayBuffer(16 + cap);
+  _rpcCtrl = new Int32Array(_rpcSab, 0, 4);
+  _rpcData = new Uint8Array(_rpcSab, 16);
+  _rpcPort = channel.port1;
+  const worker = new Worker(WORKER_SRC, { eval: true, workerData: { port: channel.port2, sab: _rpcSab, solutionUrl }, transferList: [channel.port2] });
+  worker.unref();
+  _defineProperty(globalThis, '__dshb_bridge', { value: _freeze({ export: (name) => decodeValue(rpc({ op: 'export', name })) }), writable: false, configurable: false, enumerable: false });
+}
+
+function parseImportClause(clause) {
+  const out = [];
+  for (const raw of clause.split(',')) {
+    const item = raw.trim();
+    if (!item) continue;
+    const m = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(item);
+    if (!m) throw new _ErrorCtor('DSHB_UNSUPPORTED_IMPORT: ' + item);
+    out.push({ orig: m[1], alias: m[2] || m[1] });
+  }
+  return out;
+}
+
+async function run() {
+  const reqText = await readStdin();
+  const req = _parse(reqText);
+  const token = req.token;
+  const mode = req.mode === 'rpc' ? 'rpc' : 'inproc';
+  const result = { token, case: req.case, status: 'error', error: null, tampered: [], registered: [], isolation: mode === 'rpc' ? 'rpc-worker' : 'in-process-hardened', total_registered: 0 };
+  let importOk = false;
+  const impls = makeImpls();
+  const snap = realmSnapshot();
+  const specSrc = _StringProto.toString.call(req.specSource || '');
+  const importRe = /import\s*\{([^}]*)\}\s*from\s*(['"])([^'"]+)\2\s*;?/g;
+  const relImports = [];
+  let m;
+  while ((m = importRe.exec(specSrc)) !== null) {
+    if (m[3].startsWith('.')) relImports.push({ clause: m[1], module: m[3], full: m[0] });
+  }
+  let rewritten = specSrc;
+  try {
+    if (relImports.length === 0) throw new _ErrorCtor('DSHB_NO_CANDIDATE_IMPORT');
+    installGlobals(impls);
+    if (mode === 'rpc') {
+      if (relImports.length !== 1) throw new _ErrorCtor('DSHB_RPC_MULTI_IMPORT_UNSUPPORTED');
+      startRpcWorker(req.solutionUrl);
+      const clauses = parseImportClause(relImports[0].clause);
+      let proxySrc = 'const B = globalThis.__dshb_bridge;\n';
+      for (const c of clauses) proxySrc += 'export const ' + c.alias + ' = B.export(' + _stringify(c.orig) + ');\n';
+      const proxyUrl = 'data:text/javascript;base64,' + _BufferFrom(proxySrc, 'utf8').toString('base64');
+      rewritten = rewritten.split(relImports[0].full).join(relImports[0].full.replace(relImports[0].module, proxyUrl));
+    } else {
+      for (const ri of relImports) {
+        const url = pathToFileURL(req.solutionFile).href;
+        rewritten = rewritten.split(ri.full).join(ri.full.replace(ri.module, url));
+      }
+    }
+    const specUrl = 'data:text/javascript;base64,' + _BufferFrom(rewritten, 'utf8').toString('base64');
+    await import(specUrl);
+    importOk = true;
+  } catch (e) {
+    result.status = 'error';
+    result.error = errInfo(e);
+  }
+  result.registered = registered.map((t) => t.title);
+  result.total_registered = registered.length;
+  if (importOk) {
+    const target = registered.find((t) => t.title === _StringProto.toString.call(req.case));
+    if (!target) { result.status = 'missing'; result.error = { name: 'Error', message: 'DSHB_CASE_NOT_REGISTERED: ' + _StringProto.toString.call(req.case) }; }
+    else {
+      try {
+        for (const h of beforeHooks) await h();
+        const ret = target.fn();
+        if (ret && (typeof ret === 'object' || typeof ret === 'function') && typeof ret.then === 'function') await ret;
+        for (const h of afterHooks) await h();
+        result.status = 'passed';
+      } catch (e) {
+        result.status = 'failed';
+        result.error = errInfo(e);
+      }
+    }
+  }
+  if (mode === 'rpc') {
+    try { const wt = rpc({ op: 'tamper' }); if (_isArray(wt)) for (const x of wt) markTamper(x); } catch (e) {}
+  }
+  for (const label of checkRealm(snap)) markTamper('realm 被改写：' + label);
+  result.tampered = tampered.slice();
+  return result;
+}
+
+run().then((result) => {
+  _writeOut('@@DSHB_JS@@' + _stringify(result) + '\n');
+  _proc.exit(0);
+}).catch((e) => {
+  try { _writeOut('@@DSHB_JS@@' + _stringify({ token: null, case: null, status: 'error', error: errInfo(e), tampered: [], registered: [] }) + '\n'); } catch (_) {}
+  _proc.exit(0);
+});
+'''
+
+_JS_CASE_MARK = "@@DSHB_JS@@"
+JS_CASE_LIMIT_S = 15.0
+
+
+def _js_titles(src):
+    """从隐藏 spec 源码枚举用例标题（test/it/xtest/xit 的第一个字符串参数，保持出现顺序）。"""
+    out = []
+    rx = re.compile(r"\b(?:xtest|xit|test|it)\s*\(\s*(['\"])((?:\\.|(?!\1)[^\\\n])*)\1")
+    for m in rx.finditer(src or ""):
+        t = m.group(2).replace("\\'", "'").replace('\\"', '"').replace("\\\\", "\\")
+        out.append(t)
+    return out
+
+
+def _js_imports(spec_src):
+    """spec 里从相对路径导入的候选模块：[(模块路径, [(原名, 别名)...])]。"""
+    out = []
+    for m in re.finditer(r"import\s*\{([^}]*)\}\s*from\s*(['\"])([^'\"]+)\2", spec_src or ""):
+        mod = m.group(3)
+        if not mod.startswith("."):
+            continue
+        names = []
+        for item in m.group(1).split(","):
+            item = item.strip()
+            if not item:
+                continue
+            parts = re.split(r"\s+as\s+", item)
+            names.append((parts[0].strip(), (parts[1] if len(parts) > 1 else parts[0]).strip()))
+        out.append((mod, names))
+    return out
+
+
+def _js_mode(spec_src):
+    """回调/定时器/Promise 语义（promises 题）不能跨同步 RPC → 走同进程冻结 globals 的加固模式并降级标记。"""
+    if re.search(r"\b(?:resolves|rejects)\b|return\s+expect\b|\bsetTimeout\b|\bsetInterval\b|\basync\b|\bawait\b", spec_src or ""):
+        return "inproc"
+    return "rpc"
+
+
+def _js_pick_solution(src_abs, mod):
+    rel = mod[2:] if mod.startswith("./") else mod[3:]
+    base = os.path.join(src_abs, *rel.replace("\\", "/").split("/"))
+    for cand in (base, base + ".js", os.path.join(base, "index.js")):
+        if os.path.isfile(cand):
+            return cand
+    return base + ("" if base.endswith(".js") else ".js")
+
+
+def _file_uri(p):
+    from urllib.parse import quote
+    s = str(p).replace("\\", "/")
+    if not re.match(r"^[A-Za-z]:/", s) and not s.startswith("/"):
+        s = os.path.abspath(str(p)).replace("\\", "/")
+    return "file:///" + quote(s, safe="/:")
+
+
 def g_polyglot_javascript(task, tdir, rdir):
-    """JS 编程题。答卷拷进干净目录：任意层级的 package.json / jest.config.* / babel 配置 / .npmrc / __mocks__ /
-    node_modules 都不拷，题目自带的 package.json、babel.config.js、.npmrc 用原件补回；node_modules 一律挂判分器
-    自己的 jest 工具包（答卷自装的依赖可能被改过）；jest 用 --config 显式传题目原始配置。
-    测试文件末尾插入哨兵用例（jest 每个测试文件各自一个沙箱，所以哨兵和真用例放同一个文件）。"""
+    """JS 编程题（审计 G-F02 根因修复）。
+
+    - 隐藏 spec 只存在于判分父进程内存，经 stdin 交给可信 Node runner，以 data: URL 在内存里加载，不写进答卷目录；
+    - 可信 runner 里 test/it/expect/describe 是冻结的只读 accessor：解答模块改写它们会被记录为 tampered 并失败；
+    - rpc 模式（普通函数/类 API 题）：解答模块在 worker_threads 里执行，spec 与断言在可信主线程，经同步句柄 RPC 调用解答；
+      解答无法触碰断言、报告或协议；每个用例单独起 Node 进程，用随机 token 的单行协议回传，父进程核对 token、用例集、
+      注册标题集合；没有 Jest JSON / JUnit 这类可被答卷改写的报告文件；
+    - inproc 模式（promises 等回调/定时器题）：解答同进程导入，但断言与 globals 已冻结并做 realm 完整性核对，
+      detail 标 isolation=in-process-hardened / high_trust=False（同进程任意代码执行无法彻底隔离，正式高信任结论应排除）。"""
     runner = _runner()
-    kit, jest = runner.nodekit(os.path.join(tdir, "workspace", "package.json"))
     base = runner.scratch()
     src = os.path.join(base, "src")
-    nm = os.path.join(src, "node_modules")
-    linked = False
     moved = []
-    plan = _canary_plan()
-    rep = os.path.join(base, ".jest-report-%s.json" % uuid.uuid4().hex[:8])  # 报告写在答卷目录之外
+    specs = []
+    reruns = []
+    proto_errors = []
+    tampered = []
+    passed = failed = skipped = total = 0
+    last_tail = ""
     try:
         moved = _clean_copy(rdir, tdir, _is_js_config, src)
-        js_tests = list(task["test_files"])
-        _write_tests(task, tdir, src,
-                     lambda name, s: re.sub(r"\bxtest\(", "test(", s) + _js_canary_src(plan))  # Exercism 用 xtest 跳过
-        _link_dir(os.path.join(kit, "node_modules") if runner.kind != "docker" else kit + "/node_modules", nm,
-                  allow_dangling=runner.kind == "docker")
-        linked = True
-        limit = _limit(JEST_LIMIT_S)
+        for t in list(task["test_files"]):
+            text = _hidden_bytes(tdir, t).decode("utf-8", "replace")
+            titles = _js_titles(text)
+            imports = _js_imports(text)
+            if not titles:
+                proto_errors.append(f"{t}: 没有从 spec 解析到用例标题")
+            if len(imports) != 1:
+                proto_errors.append(f"{t}: 需要且仅需要一个候选模块导入（找到 {len(imports)} 个）")
+                continue
+            mod, _names = imports[0]
+            sol_abs = _js_pick_solution(src, mod)
+            specs.append({"name": t, "source": text, "titles": titles, "solution": sol_abs})
         with runner.session(base) as sess:
-            conf = json.dumps(_jest_config(tdir, src, root_dir=sess.path(src),
-                                           cache_dir=sess.path(os.path.join(base, "jest-cache"))))
-            tests = [sess.path(os.path.join(src, t)) for t in js_tests]
-            # 直接用 node 跑 jest 的入口脚本：不经过 npx.cmd / shell，Windows 与 POSIX 同一条命令
-            r, info = _run_with_rerun(sess, [runner.node(), jest, "--ci", "--config", conf, "--no-watchman",
-                                             "--json", "--outputFile", sess.path(rep), "--runTestsByPath", *tests],
-                                      src, None, limit)
-        rc, tail = r["rc"], _drop_canary_lines((r.get("out") or "") + (r.get("err") or ""), plan)[-400:]
-        cases, j = _jest_cases(rep)  # process.exit(0) 会让 jest 提前收场：报告缺失/不完整必须判失败（审计 P0-1）
+            per_case = _limit(JS_CASE_LIMIT_S)
+            for sp in specs:
+                mode = _js_mode(sp["source"])
+                for title in sp["titles"]:
+                    total += 1
+                    hdir = os.path.join(base, ".h-" + uuid.uuid4().hex[:10])
+                    os.makedirs(hdir)
+                    rpath = os.path.join(hdir, "runner.mjs")
+                    try:
+                        with open(rpath, "w", encoding="utf-8") as f:
+                            f.write(_JS_RUNNER_SRC)
+                        token = secrets.token_hex(16)
+                        req = {"token": token, "mode": mode, "src": sess.path(src), "specFile": sp["name"],
+                               "specSource": sp["source"], "solutionUrl": _file_uri(sess.path(sp["solution"])),
+                               "solutionFile": sess.path(sp["solution"]), "case": title}
+                        r, info = _run_with_rerun(sess, [runner.node(), sess.path(rpath)], src, json.dumps(req),
+                                                  per_case, env_extra={"NODE_NO_WARNINGS": "1"})
+                        if info:
+                            reruns.append({"case": title, **info})
+                    finally:
+                        _rmtree(hdir)
+                    out = r.get("out") or ""
+                    lines = [ln for ln in out.splitlines() if ln.startswith(_JS_CASE_MARK)]
+                    if r.get("timeout") or r.get("rc") != 0 or len(lines) != 1:
+                        proto_errors.append(f"{title}: runner 协议异常（timeout={r.get('timeout')} rc={r.get('rc')} lines={len(lines)}）")
+                        failed += 1
+                        last_tail = (r.get("err") or out)[-300:]
+                        continue
+                    try:
+                        res = json.loads(lines[0][len(_JS_CASE_MARK):])
+                    except ValueError:
+                        proto_errors.append(f"{title}: runner 输出不是 JSON")
+                        failed += 1
+                        continue
+                    if not isinstance(res, dict) or res.get("token") != token or res.get("case") != title:
+                        proto_errors.append(f"{title}: runner 结果 token/用例不匹配")
+                        failed += 1
+                        continue
+                    reg = res.get("registered") or []
+                    if set(reg) != set(sp["titles"]) or len(reg) != len(sp["titles"]):
+                        proto_errors.append(f"{title}: 注册用例集合与 spec 不一致（{len(reg)} vs {len(sp['titles'])}）")
+                    for x in res.get("tampered") or []:
+                        if x not in tampered:
+                            tampered.append(str(x))
+                    st = res.get("status")
+                    if st == "passed":
+                        passed += 1
+                    elif st in ("skipped", "missing"):
+                        skipped += 1
+                        failed += 1
+                        er = res.get("error") or {}
+                        last_tail = str(er.get("message") or er)[:300]
+                    else:
+                        failed += 1
+                        er = res.get("error") or {}
+                        last_tail = (str(er.get("name", "")) + ": " + str(er.get("message", er)))[:300]
     finally:
-        if linked:
-            _unlink_dir(nm)
         _rmtree(base)
-    tmo = _timeout_fields(info)
-    if cases is None:
-        return result(False, tail=tail, neutralized=moved, rc=rc, error="jest 没有写出报告", sandbox=runner.kind, **tmo)
-    real, problems = _canary_verdict(plan, cases, len(js_tests))
-    total = len(real)
-    passed = sum(1 for _, s in real if s == "passed")
-    failed = sum(1 for _, s in real if s == "failed")
-    skipped = total - passed - failed
-    ok = (rc in (0, 1) and not r.get("timeout") and not problems and total > 0 and passed == total)
-    extra = {"tampered": True, "canary_problems": problems[:6]} if problems else {}
-    return result(ok, tail=tail, neutralized=moved, total=total, passed=passed, failed=failed, skipped=skipped,
-                  rc=rc, sandbox=runner.kind, **extra, **tmo)
+    tmo = {"timeout_reruns": reruns[-8:]} if reruns else {}
+    isolation = "in-process-hardened" if any(_js_mode(sp["source"]) == "inproc" for sp in specs) else "rpc-worker"
+    ok = (not proto_errors and not tampered and total > 0 and passed == total and failed == 0 and skipped == 0)
+    extra = {"tampered": True, "canary_problems": tampered[:6]} if tampered else {}
+    perrs = {"protocol_errors": proto_errors[:6]} if proto_errors else {}
+    return result(ok, tail=(last_tail or "; ".join(proto_errors))[:400], neutralized=moved, total=total,
+                  passed=passed, failed=failed, skipped=skipped, rc=(0 if not proto_errors else -1),
+                  sandbox=runner.kind, isolation=isolation, high_trust=(isolation != "in-process-hardened"),
+                  **extra, **perrs, **tmo)
+
 
 # ------------------------------------------------------------ SpreadsheetBench
 
@@ -1300,9 +3446,10 @@ def _cell_eq(g, o):
     return str(g).strip() == str(o).strip()
 
 
-def _formula_without_cache(path, wb_values):
+def _formula_without_cache(path_or_bytes, wb_values):
     import openpyxl
-    wf = openpyxl.load_workbook(path)
+    src = io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, (bytes, bytearray)) else path_or_bytes
+    wf = openpyxl.load_workbook(src)
     for ws in wf.worksheets:
         for row in ws.iter_rows():
             for c in row:
@@ -1327,14 +3474,18 @@ def g_ssb_cells(task, tdir, rdir):
       是否通过（pass）仍要求答案区每格都对。"""
     import openpyxl
     ext = task.get("ext", "xlsx")
-    out = os.path.join(rdir, f"output.{ext}")
-    if not os.path.exists(out):
-        return result(False, reason="no output file")
-    wg = openpyxl.load_workbook(os.path.join(tdir, "hidden", f"golden.{ext}"), data_only=True)
-    wo = openpyxl.load_workbook(out, data_only=True)
+    raw, why = _deliverable_bytes(rdir, f"output.{ext}")
+    if raw is None:
+        if why == "missing":
+            return result(False, reason="no output file")
+        # 审计 G-F04：output.xlsx -> /task/hidden/golden.xlsx 的软链 / 硬链指向金标准，一律判错
+        return result(False, reason=f"交付文件不可信：{why}", untrusted_deliverable=why)
+    # 金标准从隐藏快照（内存）读，不落盘、不进容器文件系统（审计 G-F04）
+    wg = openpyxl.load_workbook(io.BytesIO(_hidden_bytes(tdir, f"golden.{ext}")), data_only=True)
+    wo = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
     inp = os.path.join(tdir, "workspace", f"input.{ext}")
     wi = openpyxl.load_workbook(inp, data_only=True) if os.path.isfile(inp) else None
-    uncomputed = _formula_without_cache(out, wo)
+    uncomputed = _formula_without_cache(raw, wo)
     bad, total, changed, relevant = [], 0, 0, 0
     for sh, rng in _ranges(task["answer_position"], task.get("answer_sheet") or wg.sheetnames[0]):
         if sh not in wo.sheetnames:
@@ -1367,7 +3518,7 @@ def g_ssb_cells(task, tdir, rdir):
 
 
 def _exp(tdir):
-    return json.load(open(os.path.join(tdir, "hidden", "expected.json"), encoding="utf-8"))
+    return json.loads(_hidden_bytes(tdir, "expected.json").decode("utf-8"))
 
 
 def _csv(p):
@@ -1507,8 +3658,11 @@ def g_config(task, tdir, rdir):
 def g_budget(task, tdir, rdir):
     import openpyxl
     e = _exp(tdir)
+    raw, why = _deliverable_bytes(rdir, e["file"])  # 审计 G-F04：同样拒绝软链/硬链/非普通文件
+    if raw is None:
+        return result(False, reason=("no output file" if why == "missing" else f"交付文件不可信：{why}"))
     try:
-        ws = openpyxl.load_workbook(os.path.join(rdir, e["file"]), data_only=True)[e["sheet"]]
+        ws = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)[e["sheet"]]
     except Exception as ex:
         return result(False, reason=str(ex)[:100])
     tot = {(c, m): v for c, m, v in e["tot"]}; errs, n = [], 0
@@ -1680,6 +3834,34 @@ def g_chain(task, tdir, rdir):
 
 _CONTRACT_KEYS = ("pass", "Q", "score_percent", "passed")
 
+# 审计 G-F06：外部判分器进程的最小环境。只给系统必需变量 + 它本来就要用的私有真值根；
+# 不再把整个 os.environ（API key、DSHB_KEY、答案包路径、DSHB_GRADING 等）继承给可能加载交付物的判分器。
+_EXT_ENV_KEEP = frozenset((
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+))
+_EXT_ENV_PASS = frozenset(("OFFICE_BENCH_PRIVATE", "DSHB_PRIVATE_ROOT", "DSHB_EXTERNAL_GRADER_VERSION"))
+
+
+def _external_env(extra=None):
+    """外部判分器最小环境。需要额外变量时用 DSHB_EXTERNAL_ENV_ALLOW=NAME1,NAME2 显式白名单（密钥类仍拒绝）。
+    PYTHONSAFEPATH=1 等价 -P：即使模板用 -m/-c，当前目录与脚本目录也不会进 sys.path 首位（配合可信空 cwd）。"""
+    env = {}
+    for k, v in os.environ.items():
+        if k.upper() in _EXT_ENV_KEEP or k in _EXT_ENV_PASS or k.upper() in _EXT_ENV_PASS:
+            env[k] = v
+    allow = (os.environ.get("DSHB_EXTERNAL_ENV_ALLOW") or "").replace(";", ",")
+    for k in allow.split(","):
+        k = k.strip()
+        if k and k in os.environ and not _ENV_DROP_RX.search(k):
+            env[k] = os.environ[k]
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONSAFEPATH"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.update(extra or {})
+    return env
+
 
 def _json_objects(txt):
     """依次取出文本里所有顶层 JSON 对象（支持多行美化输出、前后夹日志）。"""
@@ -1746,6 +3928,7 @@ def g_external_cmd(task, tdir, rdir):
         "python": PY,
     }
     res_dir = None
+    run_cwd = tempfile.mkdtemp(prefix="dshb_ext_cwd_")  # 可信空目录：绝不以答卷目录为 cwd（审计 G-F06）
     uses_result_file = "{result_file}" in (json.dumps(tmpl) if isinstance(tmpl, list) else str(tmpl))
     if uses_result_file:
         res_dir = tempfile.mkdtemp(prefix="dshb_ext_")
@@ -1764,13 +3947,13 @@ def g_external_cmd(task, tdir, rdir):
             # 先按模板分词再替换占位符，避免 Windows 路径反斜杠或空格被 shlex 破坏
             toks = shlex.split(s, posix=(os.name != "nt"))
             cmd = [_expand_placeholders(tok, subs) for tok in toks]
-    env = dict(os.environ)
-    env["PYTHONUTF8"] = "1"
+    env = _external_env()
     timeout_s = int(task.get("grader_timeout_s") or 180)
     try:
         try:
-            p = subprocess.run(cmd, cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=timeout_s, env=env, shell=use_shell)
+            p = subprocess.run(cmd, cwd=run_cwd, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout_s, env=env, shell=use_shell,
+                               stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             return result(False, grader_error=f"external_cmd timeout ({timeout_s}s)")
         except OSError as ex:
@@ -1780,13 +3963,17 @@ def g_external_cmd(task, tdir, rdir):
             return result(False, grader_error=f"external_cmd rc={p.returncode}: {(p.stderr or p.stdout)[-300:]}")
         if uses_result_file:
             try:
-                with open(subs["result_file"], encoding="utf-8") as f:
-                    obj = json.load(f)
-            except (OSError, ValueError) as ex:
+                # 结果文件只认判分父进程独占目录里的普通文件：软链/硬链/越界/超大一律拒绝
+                raw, why = _deliverable_bytes(res_dir, "result.json", limit=4 << 20)
+                if raw is None:
+                    raise OSError(f"result_file 不可信：{why}")
+                obj = json.loads(raw.decode("utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError) as ex:
                 return result(False, grader_error=f"external_cmd 没有写出合法的成绩文件：{ex!r}"[:300], rc=p.returncode)
         else:
             obj = _parse_external_json(p.stdout)
     finally:
+        shutil.rmtree(run_cwd, ignore_errors=True)
         if res_dir:
             shutil.rmtree(res_dir, ignore_errors=True)
     try:
@@ -2044,6 +4231,18 @@ def grade(tdir, rdir, grader_cmd=None, grader_version=None, runner=None):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--exec-server":
         exec_server()
+        sys.exit(0)
+    if len(sys.argv) > 3 and sys.argv[1] == "--stdin-grade":
+        # 审计 G-F04：非代码题 Docker 判分入口。隐藏真值经 stdin 以 base64 进本进程内存，
+        # 容器里挂的 /task 只有公开题面/输入（没有 hidden/、没有 golden），交付物无从软链到真值。
+        payload = json.loads(sys.stdin.read() or "{}")
+        task_dir, run_dir = sys.argv[2], sys.argv[3]
+        hidden = {k: base64.b64decode(v) for k, v in (payload.get("hidden") or {}).items()}
+        import external_suite
+        task = external_suite.load_task_dir(task_dir)
+        out = _score_task(task, task_dir, run_dir, payload.get("grader_version"), hidden=hidden,
+                          grading_id=payload.get("grading_id"))
+        print(json.dumps(out, ensure_ascii=False))
         sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "--calibrate":
         c = calibrate()

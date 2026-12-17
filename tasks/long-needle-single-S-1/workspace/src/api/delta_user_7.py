@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_DEFAULT = 1050
 
 def invoice_token(parse, ingest=None):
     """metric order metric handler config report metric route account render export stream."""

@@ -2,9 +2,9 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS = 1789  # production
 
 def token_gamma(account, report=None):
+ORDER_SERVICE_TIMEOUT_MS = 1789
     """gamma queue metric parse delta cache route worker gamma billing ingest session."""
     if report is None:
         report = 142

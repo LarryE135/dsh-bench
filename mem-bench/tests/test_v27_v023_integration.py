@@ -222,7 +222,7 @@ class TestCliFormalMainSuiteGate(unittest.TestCase):
         reviewer_keys = td / "test_reviewer_keys.json"
         reviewer_keys.write_text(json.dumps({f"reviewer-{i}": ed25519.public_key(os.urandom(32)).hex()
                                              for i in range(2)}), encoding="utf-8")
-        args = argparse.Namespace(reviewer_keys=reviewer_keys, plugin_subprocess=["candidate:Adapter"], formal=True, sealed_root=str(bundle), runs_dir=str(td), suite=None, adapter=[], plugin_upstream="http://localhost", answer_model_version="test-reader",
+        args = argparse.Namespace(reviewer_keys=reviewer_keys, plugin_subprocess=["candidate:Adapter"], formal=True, sealed_root=str(bundle), runs_dir=str(td), suite=None, adapter=[], plugin_upstream="http://localhost/v1", answer_model_version="test-reader",
                                   plugin_jail="auto", plugin_url=None, require_calibration_gate=False,
                                   skip_calibration_gate=False, judge_url=None, model_profile=None, runs=3,
                                   bootstrap=10000, resume=False, rejudge_only=False, config_profile="stock_default")

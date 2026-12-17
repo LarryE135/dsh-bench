@@ -383,7 +383,8 @@ def test_smoke_checks_each_served_model(tmp_path, monkeypatch):
     write(task_dir / "task.json", {"task_id": "T", "grader": "exact_int"})
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(task_dir)))
     experiment = {"id": "current"}
-    records = [row(a, "T", task_sha=sha, experiment=experiment) for a in ("std", "ptc")]
+    # 审计 RT-01：真实运行记录都带宿主捕获的 events 汇总（source=events）；smoke 工具面只认它，不认 session。
+    records = [row(a, "T", task_sha=sha, experiment=experiment, events={"source": "events"}) for a in ("std", "ptc")]
     rows(out / "results_runs.jsonl", records)
     cfg = {"model_version_expected": "expected", "smoke_tasks": ["T"], "seed": 1,
            "arms": {"std": {"proxy_port": 8701}, "ptc": {"proxy_port": 8702}},

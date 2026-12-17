@@ -365,10 +365,12 @@ def test_smoke_only_counts_structured_tool_events(trial):
             {'type': 'tool_result', 'toolName': 'read', 'callId': 'c'}, {'type': 'final', 'tool': 'write'}]
     (log / 'events.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in rows), encoding='utf-8')
     assert bench.tool_surface(str(trial.out), {'rid'}) == {'std': {'read': 1}}
-    (log / 'events.jsonl').unlink()
     (log / 'session').mkdir()
     (log / 'session' / 'x.jsonl').write_text('{"type":"tool/call","data":{"name":"ops_read"}}\n', encoding='utf-8')
-    assert bench.tool_surface(str(trial.out), {'rid'}) == {'std': {'ops_read': 1}}
+    # 审计 RT-01：session/ 在 agent 可写目录——不能覆盖宿主捕获的 events.jsonl 工具面，也不能在 events 缺失时充当 smoke 依据
+    assert bench.tool_surface(str(trial.out), {'rid'}) == {'std': {'read': 1}}
+    (log / 'events.jsonl').unlink()
+    assert bench.tool_surface(str(trial.out), {'rid'}) == {'std': {}}
 
 
 def test_setup_failure_before_profile_creation_revokes_previous_pass(trial, monkeypatch):

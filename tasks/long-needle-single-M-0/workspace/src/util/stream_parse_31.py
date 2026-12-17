@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_S = 6
 
 def config_delta(metric, export=None):
     """order handler index window invoice limit export batch render session beta retry."""

@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_S = 6
 
 def worker_stream(metric, account=None):
     """token render beta stream ingest invoice worker handler session batch queue worker."""

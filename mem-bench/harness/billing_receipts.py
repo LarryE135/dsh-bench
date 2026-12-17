@@ -43,8 +43,10 @@ def summarize_receipt(record, ledger, *, run_id, ledger_commitment):
     rows = payload.get("calls")
     if not isinstance(rows, list) or not rows:
         raise ValueError("A billing receipt needs at least one paid call")
+    # Decoy-stage plugin API calls are real paid upstream calls and are now
+    # included in run cost/D (MH-F1); receipts must be able to reconcile them.
     calls = {call.call_id: call for call in ledger.calls
-             if call.run_id == run_id and call.stage != "decoy" and call.provider_request_id and call.call_id}
+             if call.run_id == run_id and call.provider_request_id and call.call_id}
     paid = {}
     reconciled = set()
     for row in rows:

@@ -227,11 +227,16 @@ class Statistics(unittest.TestCase):
 class Delivery(unittest.TestCase):
     def test_diagnostic_exit_and_output_directory(self):
         with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
-            for command, output in [('full-audit', 'diagnostic_scorecard.json'), ('lifecycle-audit', 'lifecycle_audit.json')]:
-                args = [command, '--runs-dir', td, '--adapter', 'adapters.baselines:NoMemoryWindowAdapter']
+            for index, (command, output) in enumerate([('full-audit', 'diagnostic_scorecard.json'), ('lifecycle-audit', 'lifecycle_audit.json')]):
+                strict_dir = Path(td) / f'{index}-strict'
+                args = [command, '--runs-dir', str(strict_dir), '--adapter', 'adapters.baselines:NoMemoryWindowAdapter']
                 self.assertEqual(cli.main(args + ['--strict']), 1)
-                self.assertTrue((Path(td) / output).is_file())
-                self.assertEqual(cli.main(args), 0)
+                self.assertTrue((strict_dir / output).is_file())
+                # Explicit diagnostic output dirs are new/empty by contract; a
+                # second run into the same directory must not overwrite results.
+                self.assertEqual(cli.main(args), 2)
+                self.assertEqual(cli.main([command, '--runs-dir', str(Path(td) / f'{index}-plain'),
+                                           '--adapter', 'adapters.baselines:NoMemoryWindowAdapter']), 0)
 
     def test_broken_adapter_does_not_discard_other_lifecycle_results(self):
         with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):

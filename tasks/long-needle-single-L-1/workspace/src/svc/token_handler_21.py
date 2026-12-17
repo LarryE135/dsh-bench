@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDERS_SERVICE_TIMEOUT_MS = 6035
 
 def invoice_batch(session, invoice=None):
     """alpha billing cache render queue token beta window config route render session."""

@@ -175,6 +175,7 @@ def _resolve_adapters(args: argparse.Namespace, cleanup: Optional[ExitStack] = N
             penv[key] = value
         ad = SubprocessPluginAdapter(spec, plugin_paths=paths, jail=getattr(args, "plugin_jail", "auto") or "auto",
                                      extra_env=penv, prelaunch_checks=getattr(args, '_prelaunch_checks', None),
+                                     prelaunch_attestation=getattr(args, '_prelaunch_attestation', None),
                                      storage_dir=str(storage_parent / str(len(resolved))) if storage_parent else None)
         if cleanup is not None:
             cleanup.callback(ad.close)
@@ -634,6 +635,13 @@ def _run_evaluation(args: argparse.Namespace, cleanup: ExitStack) -> int:
     if formal and not upstream:
         print("[FAIL] Configure the plugin model upstream with --plugin-upstream")
         return 2
+    if upstream:
+        from harness.metering_proxy import validate_upstream_base_url
+        try:
+            validate_upstream_base_url(upstream)
+        except (OSError, ValueError) as exc:
+            print(f"[FAIL] Plugin upstream configuration: {exc}")
+            return 2
     monitor_path = getattr(args, "resource_monitor", None)
     resource_monitor = None
     if monitor_path is not None:
@@ -693,6 +701,20 @@ def _run_evaluation(args: argparse.Namespace, cleanup: ExitStack) -> int:
         gold = [suite_path, audit_path, *migration_paths]
         forbidden = [ROOT, ROOT / "datasets", runs_dir, Path(sealed_root), *gold, *secret_locations()]
         args._prelaunch_checks = ([p.resolve() for p in forbidden], [p.resolve() for p in gold])
+        args._prelaunch_attestation = None
+    else:
+        # Match the exact default suite files pipeline.py uses so a pre-start
+        # isolation attestation hits the same cache key as the later check.
+        from harness.integrity import secret_locations
+        main_suite_file = suite_path if suite_path is not None else (ROOT / "datasets" / "dev" / "main_suite.json")
+        audit_file = audit_path if audit_path is not None else (ROOT / "datasets" / "audit" / "cross_subject_audit.json")
+        mig_files = ([Path(p) for p in migration_paths] if migration_paths
+                     else sorted((ROOT / "datasets" / "migrations").glob("unit_*.json")))
+        gold = [main_suite_file, audit_file, *mig_files]
+        forbidden = [ROOT, ROOT / "datasets", runs_dir] + gold + secret_locations()
+        if sealed_att and sealed_att.get("sealed_root"):
+            forbidden.append(Path(sealed_att["sealed_root"]))
+        args._prelaunch_attestation = ([p.resolve() for p in forbidden], [p.resolve() for p in gold])
     custom_specs = _resolve_adapters(args, cleanup)
     if formal:  # R-01: refuse before scoring when a plugin's isolation is not attested by the canary
         gold = [Path(p) for p in ([suite_path] + list(migration_paths or []) + ([audit_path] if audit_path else [])) if p]
@@ -714,6 +736,7 @@ def _run_evaluation(args: argparse.Namespace, cleanup: ExitStack) -> int:
             ref_adapter = SubprocessPluginAdapter(
                 "adapters.baselines:StandardRAGAdapter",
                 jail=getattr(args, "plugin_jail", "auto"), prelaunch_checks=getattr(args, "_prelaunch_checks", None),
+                prelaunch_attestation=getattr(args, "_prelaunch_attestation", None),
             )
             cleanup.callback(ref_adapter.close)
         adapter_specs = custom_specs + [(ref_adapter, "adapters.baselines:StandardRAGAdapter")]
@@ -965,14 +988,20 @@ def cmd_audit_dataset(args: argparse.Namespace) -> int:
     else:
         verify_public_datasets(ROOT / "datasets")
         rep = audit_main_dataset(ROOT)
+    qualification = getattr(rep, "qualification_status", None)
+    if qualification not in {"formal_ready", "structure_only", "failed"}:
+        qualification = "formal_ready" if (rep.passed and rep.formal_independence_ready) else (
+            "structure_only" if rep.passed else "failed")
+    label = {"formal_ready": "PASS", "structure_only": "STRUCTURE-ONLY", "failed": "FAIL"}[qualification]
     print(
-        f"[Dataset Audit] {'PASS' if rep.passed else 'FAIL'} | path={rep.dataset_path} | turns={rep.total_turns} | "
+        f"[Dataset Audit] {label} | path={rep.dataset_path} | turns={rep.total_turns} | "
         f"questions={rep.total_questions} | per_stratum_groups={rep.fact_groups_by_stratum} "
         f"(all>=20: {rep.meets_v021_min_20_groups}) | multihop={rep.multihop_questions} | "
         f"paraphrase_pairs={rep.paraphrase_pairs} | zero_ctx_leaks={len(rep.zero_context_leak_qids)} | "
         f"window_escapes_failed={len(rep.inside_recent_window_qids)}"
     )
     print(f"  formal_independence_ready={rep.formal_independence_ready}")
+    print(f"  qualification_status={qualification}")
     for warning in rep.independence_warnings:
         print(f"  [NOTE] {warning}")
     if rep.strata_below_20_groups:
@@ -981,7 +1010,16 @@ def cmd_audit_dataset(args: argparse.Namespace) -> int:
         print(f"  Missing question types: {rep.missing_question_types}")
     if rep.cross_split_leaks:
         print(f"  Cross-split leaks: {rep.cross_split_leaks}")
-    return 0 if rep.passed else 1
+    if qualification == "formal_ready":
+        return 0
+    if qualification == "structure_only" and getattr(args, "structure_only", False):
+        print("  [STRUCTURE-ONLY] Public/small dataset is structurally valid but not formal-independence-ready; "
+              "continuing only because --structure-only was requested.")
+        return 0
+    if qualification == "structure_only":
+        print("  [FAIL] Dataset is structurally valid but not formal-independence-ready; "
+              "use --structure-only only for explicit non-formal compatibility.")
+    return 1
 
 
 def cmd_stress_audit(args: argparse.Namespace) -> int:
@@ -1047,7 +1085,44 @@ def _diagnostic_adapters(args, defaults):
     return targets
 
 
+_DIAGNOSTIC_PROTECTED = ("datasets", "spec", "examples", "adapters", "harness", "docs", "judges", "scoring", "tests", ".git")
+
+
+def _reserve_diagnostic_dir(raw):
+    """Explicit diagnostic output dirs must be new/empty and outside protected trees."""
+    if raw is None:
+        path = (ROOT / "runs").resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path, None
+    path = Path(raw).expanduser().resolve()
+    for name in _DIAGNOSTIC_PROTECTED:
+        protected = (ROOT / name).resolve()
+        if path == protected or path.is_relative_to(protected):
+            raise ValueError(f"Do not write diagnostic outputs into protected directory: {name}")
+    if path.exists():
+        if not path.is_dir():
+            raise ValueError("Diagnostic runs-dir is not a directory")
+        if any(path.iterdir()):
+            raise ValueError("Diagnostic output directory is not empty; choose a new one")
+    path.mkdir(parents=True, exist_ok=True)
+    marker = path / ".diagnostic-reserved"
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError("Diagnostic output directory is already reserved") from exc
+    return path, marker
+
+
 def cmd_lifecycle(args):
+    output_dir, marker = _reserve_diagnostic_dir(args.runs_dir)
+    try:
+        return _cmd_lifecycle(args, output_dir)
+    finally:
+        if marker is not None:
+            marker.unlink(missing_ok=True)
+
+
+def _cmd_lifecycle(args, output_dir):
     targets = _diagnostic_adapters(args, [FullStateMemoryAdapter(), StandardRAGAdapter(), NoMemoryWindowAdapter()])
     if not 1 <= args.cases <= 1000 or args.budget <= 0:
         raise ValueError("Lifecycle requires 1..1000 cases and a positive token budget")
@@ -1063,7 +1138,7 @@ def cmd_lifecycle(args):
             continue
         counts = [f"{k}={v['pass']}/{args.cases}" for k, v in r["by_stage"].items()]
         print(f"{r['plugin_id']} | {'PASS' if r['passed'] else 'FAIL'} | " + " ".join(counts))
-    output = args.runs_dir / "lifecycle_audit.json"
+    output = output_dir / "lifecycle_audit.json"
     atomic_write_json(output, {"harness_version": HARNESS_VERSION, "formal": False, "results": rows})
     print(f"[OK] {output}")
     if any(r.get("interrupted") for r in rows):
@@ -1072,10 +1147,19 @@ def cmd_lifecycle(args):
 
 
 def cmd_full_audit(args: argparse.Namespace) -> int:
+    output_dir, marker = _reserve_diagnostic_dir(args.runs_dir)
+    try:
+        return _cmd_full_audit(args, output_dir)
+    finally:
+        if marker is not None:
+            marker.unlink(missing_ok=True)
+
+
+def _cmd_full_audit(args: argparse.Namespace, output_dir) -> int:
     """Diagnostic findings are not headline score deductions. --strict makes them CI gates."""
     targets = _diagnostic_adapters(args, [FullStateMemoryAdapter(), StandardRAGAdapter()])
     pre = run_preflight(ROOT)
-    output = args.runs_dir / "diagnostic_scorecard.json"
+    output = output_dir / "diagnostic_scorecard.json"
     rows = []
     scorecard = {"harness_version": HARNESS_VERSION, "rubric_version": "v0.2.1", "formal": False,
                  "preflight": asdict(pre), "plugin_audits": rows, "passed": False}
@@ -1099,7 +1183,12 @@ def cmd_full_audit(args: argparse.Namespace) -> int:
           "专项不计入 A–E；跨度要求各档全部命中且没有超预算。未完成的专项不能视为通过。", ""]
     for ad in targets:
         pid = ad.metadata().plugin_id
-        contract = check_adapter_contract(ad)
+        try:
+            contract = check_adapter_contract(ad)
+        except (Exception, SystemExit) as exc:
+            # A broken in-process adapter must become an ERROR row rather than
+            # aborting the whole diagnostic batch with no scorecard on disk.
+            contract = [f"contract execution error: {type(exc).__name__}"]
         row = {"plugin_id": pid, "adapter_contract_passed": not contract, "contract_errors": contract,
                "failed_checks": ["contract"] if contract else [], "execution_errors": {}}
         rows.append(row)
@@ -1121,7 +1210,7 @@ def cmd_full_audit(args: argparse.Namespace) -> int:
                         ok = False
                         row["execution_errors"][key] = f"{values['runtime_errors']} operation errors"
                 status = "ERROR" if key in row["execution_errors"] else "PASS" if ok else "FAIL"
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:
                 # One broken plugin method must not discard observations for the other plugins.
                 ok, status, detail = False, "ERROR", type(exc).__name__
                 row["execution_errors"][key] = detail
@@ -1298,12 +1387,16 @@ def cmd_metering_proxy(args: argparse.Namespace) -> int:
 
     price_table = Path(args.price_table) if args.price_table else (ROOT / "spec" / "price_table_v1.json")
     ledger = MeteringLedger(price_table)
-    proxy = LocalMeteringHTTPProxy(
-        ledger=ledger,
-        port=args.port,
-        upstream_base_url=args.upstream,
-        upstream_api_key=args.api_key,
-    )
+    try:
+        proxy = LocalMeteringHTTPProxy(
+            ledger=ledger,
+            port=args.port,
+            upstream_base_url=args.upstream,
+            upstream_api_key=args.api_key,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[FAIL] Metering proxy configuration: {exc}")
+        return 2
     base_url = proxy.start()
     print(f"[MeteringProxy] Listening on {base_url} | price_table={price_table.name} | upstream={args.upstream or 'mock'}")
     if args.self_test:
@@ -1354,6 +1447,8 @@ def main(argv=None) -> int:
 
     p_aud = sub.add_parser("audit-dataset", help="Run per-stratum >=20 fact-group, zero-context leak, and window-escape audit")
     p_aud.add_argument("--dataset", default=None, help="Optional path to a custom/sealed dataset JSON to audit")
+    p_aud.add_argument("--structure-only", action="store_true",
+                       help="Explicit non-formal compatibility: exit 0 for a structurally valid dataset even when formal_independence_ready=false")
     p_aud.set_defaults(func=cmd_audit_dataset)
 
     p_smoke = sub.add_parser("smoke-test", aliases=["eval"],
@@ -1398,7 +1493,7 @@ def main(argv=None) -> int:
     p_smoke.add_argument("--plugin-sha256", action="append", default=[],
                          help="PLUGIN_ID=SHA256 for the evaluated artifact (bare SHA256 for a single candidate)")
     p_smoke.add_argument("--plugin-upstream-models", help="JSON mapping endpoint kinds to upstream deployment IDs")
-    p_smoke.add_argument("--plugin-upstream", help="Plugin model service base URL, with or without /v1")
+    p_smoke.add_argument("--plugin-upstream", help="Plugin model service base URL including a path prefix, e.g. https://host/v1")
     p_smoke.add_argument("--answer-model-version", help="Pinned answer deployment revision for checkpoint reuse")
     p_smoke.add_argument("--model-profile", default=None,
                          help="JSON {chat|embeddings|rerank: price-table model}: the models plugin calls are PRICED at "
@@ -1438,13 +1533,15 @@ def main(argv=None) -> int:
     p_adv.set_defaults(func=cmd_advanced_audit)
 
     p_full = sub.add_parser("full-audit", help="Run all specialized audits and generate unified diagnostic_scorecard.{json,md}")
-    p_full.add_argument("--runs-dir", type=Path, default=ROOT / "runs")
+    p_full.add_argument("--runs-dir", type=Path, default=None,
+                        help="New or empty output directory; default: runs (legacy default may overwrite)")
     p_full.add_argument("--strict", action="store_true", help="Exit 1 if any diagnostic threshold is missed")
     _add_adapter_args(p_full)
     p_full.set_defaults(func=cmd_full_audit)
 
     p_life = sub.add_parser("lifecycle-audit", help="Seeded selective forget, peer isolation, relearning and reset probes")
-    p_life.add_argument("--runs-dir", type=Path, default=ROOT / "runs")
+    p_life.add_argument("--runs-dir", type=Path, default=None,
+                        help="New or empty output directory; default: runs (legacy default may overwrite)")
     p_life.add_argument("--strict", action="store_true", help="Exit 1 for failure, over-budget or inconclusive probes")
     p_life.add_argument("--seed", type=int, default=20261206)
     p_life.add_argument("--cases", type=int, default=8)
@@ -1460,7 +1557,7 @@ def main(argv=None) -> int:
 
     p_mp = sub.add_parser("metering-proxy", help="Start local OpenAI-compatible HTTP metering proxy gateway (MB-018)")
     p_mp.add_argument("--port", type=int, default=8787, help="Local port to bind (0 for ephemeral port)")
-    p_mp.add_argument("--upstream", default=None, help="Optional upstream OpenAI-compatible base URL (default: mock mode)")
+    p_mp.add_argument("--upstream", default=None, help="Optional upstream OpenAI-compatible base URL including a path prefix, e.g. https://host/v1 (default: mock mode)")
     p_mp.add_argument("--api-key", default=None, help="Optional upstream Bearer API key")
     p_mp.add_argument("--price-table", default=None, help="Path to frozen price table JSON (default: spec/price_table_v1.json)")
     p_mp.add_argument("--self-test", action="store_true", help="Run a loopback metering probe and exit")
@@ -1487,6 +1584,9 @@ def main(argv=None) -> int:
     except ManifestIntegrityError as exc:  # R-05: tampered / foreign / mode-changed artefacts
         print(f"[FAIL] {exc}")
         return 3
+    except SystemExit as exc:
+        print(f"[FAIL] Unexpected SystemExit from {getattr(args, 'cmd', 'command')} (code={exc.code!r})")
+        return 2
     except (OSError, ValueError, KeyError, TypeError, ImportError, DatasetIntegrityError) as exc:
         print(f"[FAIL] {exc}")
         return 2

@@ -2,8 +2,8 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS = 4394  # production
 
+ORDER_SERVICE_TIMEOUT_MS = 4394
 def handler_alpha(handler, worker=None):
     """invoice handler ingest route delta alpha alpha index metric session window worker."""
     if worker is None:

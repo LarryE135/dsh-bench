@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
+import functools
 import io
 import json
 import os
@@ -21,6 +23,18 @@ import prepare_formal_readiness as helper
 import cli
 
 
+def browser_required(fn):
+    """Headless Chrome tests are required unless explicitly waived with an auditable env var."""
+    @functools.wraps(fn)
+    def wrapper(self):
+        if not os.environ.get('LAB_TEST_CHROME'):
+            if os.environ.get('LAB_ALLOW_NO_CHROME') == '1':
+                self.skipTest('headless browser tests explicitly skipped by LAB_ALLOW_NO_CHROME=1; set LAB_TEST_CHROME to run')
+            self.fail('LAB_TEST_CHROME is not set: browser UI tests are required unless LAB_ALLOW_NO_CHROME=1 explicitly records the skip')
+        return fn(self)
+    return wrapper
+
+
 def fixture_specs(seed):
     for n in range(50):
         qid = f'blind_{n+1:03d}'
@@ -30,7 +44,7 @@ def fixture_specs(seed):
                {'qid': qid, 'reader_context': 'test input'})
 
 
-def fake_answer(url, payload):
+def fake_answer(url, payload, **kwargs):
     n = int(payload['messages'][-1]['content'].split(' ')[-1])
     answer = ('unknown ' if n % 2 else 'test ') + str(n)
     return {'model_answer': answer, 'model': 'toy-answer', 'answer_sha256': sampling.digest(answer),
@@ -198,6 +212,87 @@ class ReadinessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'original review files'):
             self.assemble()
 
+    def fabricated_merged(self):
+        pack = reviews.read_json(self.pack)
+        for i, row in enumerate(pack['items']):
+            row['gold_strict_pass'] = (i % 2 == 0)
+            row['note'] = 'fabricated note'
+        labels = [r['gold_strict_pass'] for r in pack['items']]
+        stats = reviews.compute_cohens_kappa(labels, labels)
+        pack['review'] = {
+            'schema': 'blind-adjudication-2', 'pack_id': pack['pack_id'],
+            'pack_sha256': reviews.sha256_file(self.pack),
+            'reviewers': [{'reviewer_id': 'GhostA', 'sha256': 'a' * 64},
+                          {'reviewer_id': 'GhostB', 'sha256': 'b' * 64}],
+            'n': len(labels), 'agreed': len(labels), 'agreement': stats.observed_agreement,
+            'cohens_kappa': stats.cohens_kappa, 'kappa_status': stats.status,
+            'disputed_a': {}, 'adjudicated_qids': [],
+            'items_sha256': reviews.digest(json.dumps(pack['items'], sort_keys=True)),
+        }
+        return pack
+
+    def test_assemble_requires_original_exports_and_rejects_fabricated_merged(self):
+        # A hand-written self-consistent merged pack without embedded originals
+        # is rejected by require_review and by assemble even without reviewer args.
+        fabricated = self.fabricated_merged()
+        fabricated_path = self.path / 'fabricated_merged.json'
+        reviews.write_new(fabricated_path, fabricated)
+        with self.assertRaisesRegex(ValueError, 'original exports|recorded original'):
+            reviews.require_review(reviews.read_json(fabricated_path))
+        with self.assertRaises(ValueError):
+            helper.cmd_assemble(Namespace(pack=self.pack, reviewer_a=None, reviewer_b=None, decisions=None,
+                                          labeled=fabricated_path, out=self.final,
+                                          label_origin='blind_human_two_reviewers_20261216'))
+        self.assertFalse(self.final.exists())
+        # Even when real reviewer files are supplied, the fabricated merged labels
+        # do not match the rebuild from the original exports.
+        with self.assertRaisesRegex(ValueError, 'original exports|recorded original|do not match'):
+            helper.cmd_assemble(Namespace(pack=self.pack, reviewer_a=self.left, reviewer_b=self.right,
+                                          decisions=None, labeled=fabricated_path, out=self.final,
+                                          label_origin='blind_human_two_reviewers_20261216'))
+        self.assertFalse(self.final.exists())
+        # The genuine merge still assembles.
+        self.merge()
+        self.assemble()
+        self.assertTrue(self.final.exists())
+
+    def test_require_review_checks_embedded_and_external_provenance(self):
+        self.merge()
+        self.assemble()
+        original = self.final.read_bytes()
+        # Tampered embedded export content no longer matches its recorded hash.
+        self.change(self.final, lambda d: d['review']['reviewers'][0]['export']['items'][0].update(note='late edit'))
+        with self.assertRaisesRegex(ValueError, 'content hash mismatch'):
+            reviews.require_review(reviews.read_json(self.final))
+        # Tampered final label no longer matches the original exports.
+        self.final.write_bytes(original)
+        def flip_label(d):
+            d['items'][0]['gold_strict_pass'] = not d['items'][0]['gold_strict_pass']
+            d['review']['items_sha256'] = reviews.digest(json.dumps(d['items'], sort_keys=True))
+        self.change(self.final, flip_label)
+        with self.assertRaisesRegex(ValueError, 'final label does not match'):
+            reviews.require_review(reviews.read_json(self.final))
+        # Tampered merged note is caught as well.
+        self.final.write_bytes(original)
+        def forge_note(d):
+            d['items'][0]['note'] = 'forged note'
+            d['review']['items_sha256'] = reviews.digest(json.dumps(d['items'], sort_keys=True))
+        self.change(self.final, forge_note)
+        with self.assertRaisesRegex(ValueError, 'merged notes do not match'):
+            reviews.require_review(reviews.read_json(self.final))
+        # External original file whose bytes differ from the recorded hash is refused.
+        self.final.write_bytes(original)
+        bad_left = self.path / 'bad_left.json'
+        data = reviews.read_json(self.left)
+        data['items'][0]['note'] = 'tampered original'
+        reviews.write_new(bad_left, data)
+        with self.assertRaisesRegex(ValueError, 'original review files'):
+            reviews.require_review(reviews.read_json(self.final), reviewer_a=bad_left, reviewer_b=self.right)
+        # The untampered originals still verify and the report chain works with them.
+        rows = reviews.require_review(reviews.read_json(self.final), reviewer_a=self.left, reviewer_b=self.right)
+        self.assertEqual(len(rows), 50)
+        self.assertTrue(reviews.read_json(self.final)['review']['originals_sha256'])
+
     def test_invalid_json_and_stale_adjudication_page(self):
         for record in ('{"q":true,"q":false}', '{"q":NaN}', '{"q":Infinity}'):
             self.merged.write_text(record, encoding='utf-8')
@@ -314,7 +409,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertNotIn('error', result)
         return result
 
-    @unittest.skipUnless(os.environ.get('LAB_TEST_CHROME'), 'Set LAB_TEST_CHROME for isolated headless UI tests')
+    @browser_required
     def test_offline_html(self):
         for reviewer, path in [('Test1', self.left), ('Test2', self.right)]:
             export = self.browser("const id=" + json.dumps(reviewer) + ";" + """
@@ -346,7 +441,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn('测试依据', final['items'][0]['note'])
         self.assertAlmostEqual(final['review']['cohens_kappa'], .96)
 
-    @unittest.skipUnless(os.environ.get('LAB_TEST_CHROME'), 'Set LAB_TEST_CHROME for isolated headless UI tests')
+    @browser_required
     def test_resume_backup_and_search(self):
         start = "$('reviewer').value='Same';$('start').click();"
         draft = self.browser(start + r"""

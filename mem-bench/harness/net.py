@@ -27,10 +27,17 @@ def _host_is_local(host: str) -> bool:
     h = host.strip("[]").lower().rstrip(".")
     if not h:
         return False
-    if h in _LOOPBACK_NAMES or h.endswith(".localhost"):
+    # MH-F6: only an explicit, exact loopback name qualifies.  A suffix such as ``evil.localhost`` or
+    # ``localhost.attacker`` is an ordinary DNS name (it may resolve to a public address), so it must NOT
+    # bypass the operator's proxy.  Everything else goes through the strict IP parser below.
+    if h in _LOOPBACK_NAMES:
         return True
-    if "%" in h:  # IPv6 zone id
+    if "%" in h:  # IPv6 zone id only; a percent sign in a DNS name is not a loopback spelling
+        if ":" not in h:
+            return False
         h = h.split("%", 1)[0]
+        if not h:
+            return False
     try:
         ip = ipaddress.ip_address(h)
     except ValueError:
@@ -46,7 +53,10 @@ def _host_is_local(host: str) -> bool:
 
 def is_loopback_url(url: str) -> bool:
     """True for every spelling of a local host: localhost(.), 127.0.0.0/8 incl. 127.1 / 2130706433, ::1,
-    ::ffff:127.0.0.1, 0 / 0.0.0.0 / :: (connect() to the unspecified address reaches the local host)."""
+    ::ffff:127.0.0.1, 0 / 0.0.0.0 / :: (connect() to the unspecified address reaches the local host).
+
+    MH-F6: the decision is made on the parsed hostname only; arbitrary ``*.localhost`` names and
+    look-alikes such as ``127.0.0.1.attacker`` are NOT loopback."""
     try:
         host = urllib.parse.urlsplit(url).hostname or ""
     except ValueError:

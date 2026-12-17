@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_OLD = 4097
 
 def session_cache(window, token=None):
     """gamma queue limit metric route beta window beta delta order metric alpha."""

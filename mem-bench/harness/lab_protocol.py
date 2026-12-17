@@ -230,7 +230,10 @@ def execute_pair(adapter, script, budget, catalog=None):
                         adapter, action, script["markers"], budget, owners, slots, catalog=catalog)
                 else:
                     raise ValueError("Unknown lab action")
-            except (Exception, KeyboardInterrupt) as exc:
+            # SystemExit is a BaseException, not an Exception.  In-process
+            # debug adapters (--adapter) may call sys.exit() from a dependency;
+            # that is an execution error, never a successful measurement.
+            except BaseException as exc:
                 return {"evidence": evidence, "error": {"step": position + 1, "arm": arm, "op": op,
                         "stage": action.get("stage"), "type": type(exc).__name__,
                         "interrupted": isinstance(exc, KeyboardInterrupt)}}

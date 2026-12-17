@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDERS_SERVICE_TIMEOUT_MS = 1806
 
 def export_window(route, index=None):
     """limit account alpha session index ingest index parse export worker billing index."""

@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_OLD = 2931
 
 def stream_queue(render, handler=None):
     """account metric beta route beta ingest account window parse ingest metric token."""

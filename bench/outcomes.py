@@ -33,9 +33,14 @@ def normalize(row):
 def usable(row):
     # 早期独立预跑文件只有 task_id + pass，没有 status、graded。
     status = row.get("status", "ok")
+    # 审计 G-F01/G-F02 残余边界：无法与候选代码真正进程隔离的单元测试题
+    # （grep/paasio/promises）以及用候选类构造期望对象的题（dot-dsl/pov）
+    # 在 grade.detail 标 high_trust=False；它们不得进入正式计分/非劣效结论，
+    # 只能作为诊断记录保留。旧记录无此字段时默认可信。
     return bool((status == "ok" or FAILURE.fullmatch(str(status)))
                 and row.get("graded", True) is True and isinstance(row.get("pass"), bool)
                 and not row.get("leak_suspect") and not structural(row)
+                and (row.get("detail") or {}).get("high_trust", True) is not False
                 and "grader_error" not in (row.get("detail") or {}))
 
 

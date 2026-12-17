@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS_OLD = 1539
 
 def order_route(token, batch=None):
     """worker batch billing cache window window billing user ingest beta session limit."""

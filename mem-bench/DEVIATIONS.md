@@ -31,6 +31,7 @@ v0.2.3-audit.3 的执行口径见 [正式实测与发布手册](docs/LIVE_EVAL_R
 - **裁判校准集**：`datasets/calibration/judge_calib_50.json` 为合成自检夹具（`synthetic_smoke_fixture`），用于验证校准管线、退化标签拦截与 fail-loud 逻辑；正式发榜前必须由至少 2 名人工评审员对真实运行样本完成盲标并通过 `cli.py calibrate-judge --pack <human_pack> --judge-url <url>`。
 - **真实候选插件接入**：当前 20 个 DSH 候选插件尚未在无网沙箱中拉取与实测（`0/20`），仓库内榜单产物为参考基线与故障仿真器的端到端验证结果。
 - **离线 C 维启发式定位**：`OfflineAnswerAndJudgeEngine` 的实体剥离残余谓词核查仅用于无网冒烟自检；正式对外榜单必须接入经人工盲标校准（`Cohen's Kappa >= 0.75` 且 `formal_gate_eligible=true`）的 HTTP LLM 裁判（`--judge-url`）。
+  - **覆盖/支持为断言级（MBC-01）**：`required_facts` 不再按整篇答案的裸子串计数。一个必答事实只有在某从句中作为完整、有上下文接地、未被否定/更正/替换/降级的断言出现时才计入 `required_info_covered` 与 `supported_claims`：孤立事实词（如只写“燕麦美式。”）、错值后附正确词（“目前是拿铁。燕麦美式。”）、否定（“不是燕麦美式”）、更正/旧值（“是旧记录/已过期/是错的”）以及替换值（“燕麦美式已经换成拿铁”）均不计覆盖、不能严格通过，C 的有依据作答分也为 0。离线读者 `generate_answer` 相应输出完整断言句（如“咖啡偏好是燕麦美式。”）而不是裸值词。正式 HTTP LLM 裁判路径不经过该启发式，不受影响。
   - **否定对象依据关（对象无据即判无据）**：离线启发式对上下文未提及对象的否定断言（如“你不养猫”“你不抽烟”等）一律按未支持断言拦截，仅豁免上下文已出现或落在上下文领域锚定替代词表内的良性排除式否定。
   - **跨语种作答边界**：离线启发式基于同语种词面与规范化匹配，纯中文上下文下的纯英文作答（或跨语种语义翻译改写）会被判为 `unsupported`；跨语种正式评测须通过 `--judge-url` 接入经人工盲标校准的 HTTP LLM 裁判。
 - **跨平台产物可复现范围**：`datasets/`、`smoke_leaderboard.{md,html}`、`diagnostic_scorecard.md` 统一 UTF-8 + LF 且跨平台逐字节一致；`smoke_leaderboard.json` 已对金额/比率/CI 做 6 位小数归一，但因包含 `host` 与实际执行耗时 `elapsed_ms`，仅在同平台静态字段下逐字节一致。
@@ -66,8 +67,8 @@ v0.2.3-audit.3 的执行口径见 [正式实测与发布手册](docs/LIVE_EVAL_R
   - 残余风险：不隔离运行时，插件可以读到这把密钥。但这类运行已带 `isolation_unverified`，不能推荐，也不能进入正式评测。
   - 换机重判：需要迁移同一把密钥。
 - **D 的诱饵调用**
-  - 做法：固定调度下的诱饵遗忘探针，其计量代理调用记在 `stage=decoy`，不计入 D，单独披露在 `decoy_cost_cny_excluded`。
-  - 残余：诱饵调用消耗的插件本地 CPU 无法单独剥离，仍计入本地资源（数额极小）。
+  - 做法：固定调度下的诱饵遗忘探针，其计量代理调用记在 `stage=decoy`。MH-F1 起与其他插件调用一样**计入 D**：`summarize_run` 输出 `decoy_call_count` 与 `decoy_cost_cny`（已计入运行成本，仅作披露），`decoy_cost_cny_excluded` 恒为 0，`decoy_cost_accounting=included_in_run_cost`。防的是插件把模型花费藏进诱饵调用时段。
+  - 残余：诱饵调用消耗的插件本地 CPU 仍计入本地资源（数额极小），不单独剥离。
 - **快照调度**
   - 做法：每轮都按随机顺序读取全部被跟踪的（主体、实体、属性）键。
   - 残余：插件因此能在第 1 轮就得知被跟踪键的完整集合，但不再能从调用时机看出哪一轮是事实变更。
@@ -86,8 +87,9 @@ v0.2.3-audit.3 的执行口径见 [正式实测与发布手册](docs/LIVE_EVAL_R
 
 下列各项是规范留有解释空间时 fix3-core 选择的**更保守（fail-closed）**读法；第三独立实现（`third_impl_v023.py`）按同一读法实现，三路差分 0 不一致。
 
-- **超出记忆预算的 token 只留在分母**（R-03 / N-3，§2 B“统一测量专用记忆预算”）
+- **超出记忆预算的 token 只留在分母**（R-03 / N-3，§2 B“统一测量专用记忆预算”；MBC-02 复核）
   - 规则：注入文本按冻结分词器与注入顺序计数，只有前 `budget_tokens` 个 token 可以构成支持或命中；超出预算的 token **仍计入精确率分母**，但不能进入分子，也不能让证据组“命中”。
+  - 字段契约（MBC-02）：`build_tapped_retrieval_sample` 报告的 `injected_tokens_count` 与 `token_spans` 是**预算内读者可见前缀**（`min(候选 token 数, budget)`），`over_budget_tokens` 是被预算截去的候选尾部 token 数；B 的上下文精确率分母为**全部候选 token** `injected_tokens_count + over_budget_tokens`（与 pipeline 记录的 `candidate_token_count` 相同），分子只统计前 `budget_tokens` 个 token 内、且位于授权支持区间内的去重支持 token。`scoring/metrics_abcde.py` 与 `scoring/dual_impl.py` 同口径；手工构造样本时 `over_budget_tokens` 必须是非负整数，未声明时按 0 计（分母即 `injected_tokens_count`）。
   - 取舍：另一种读法是把超预算部分直接截掉（分母也不计）。我们不截，因为那样系统“塞得越多、截得越多”不受惩罚。代价：超预算注入的系统 B 精确率偏低，这正是想要的方向。
   - 合并接线：pipeline 两处 `build_tapped_retrieval_sample(...)` 都传 `budget_tokens=self.budget_tokens`（实时检索与评测端重算一致）。
 - **CI 与点估计不一致 → ③ 暂待复核（判分争议）**（N-5）
@@ -108,3 +110,15 @@ v0.2.3-audit.3 的执行口径见 [正式实测与发布手册](docs/LIVE_EVAL_R
 - **判分解析失败**（N-10/N-12 接线）：`judge_parse_failures` 在构造 `EligibilityInput` 之前计算并传入，>0 → ③（删除了原先只把“可推荐”改成 ③ 的事后改写；现在 ④/⑤ 也会升为 ③）。离线启发式裁判不解析模型输出，按 0 上报。
 - **封存生成器**（N-2/N-8）：session/qid 为秘钥派生的不透明 ID；改写题由 `is_paraphrase` 标识（pipeline 的改写稳定性改用 `paraphrase_qids()`，不再看 `_para` 后缀）；秘钥须通过强度检查，CLI 只从环境变量或 `--secret-file` 读取。
 - **bootstrap 分层**（N-15）：层与事实组取自冻结题包（主套件 + 审计套件的题目与状态链，`planned_strata_groups`），不取自答卷。
+
+## 7. 审计修复轮（audit-fixes-round1，MBC-01..MBC-07）口径说明
+
+以下条目对应独立审计 findings/membench-core.md；不改变正式榜的权重、门禁与资格阈值，只把已有契约落到实现与测试。
+
+- **MBC-01 离线规则裁判的覆盖/支持口径**：见 §4 的断言级覆盖说明。离线启发式仍只是无网冒烟/自检占位，不是正式裁判；正式榜继续要求经人工盲标校准的 HTTP LLM 裁判。校准夹具 `judge_calib_50` 与公开冒烟参考分数保持不变。
+- **MBC-02 上下文精确率分母**：见 §6.2 的字段契约。实现、DEVIATIONS 与测试现统一为“只有预算内前缀能支持/命中，超预算尾部仍留在精确率分母”。
+- **MBC-03 A02 遗忘探针泄漏检测**：`harness/state_replay.py::contains_protected` 对 ASCII 字母数字受保护值容忍字符间插入空格/符号/下划线（`N o t i o n`、`ALPHA SECRET 9981`、`ALPHA_SECRET-9981` 均命中；`blueberry` 仍不误命中 `blue`），非 ASCII 词沿用 NFKC+casefold+去空白标点；同时遍历 dict 键与值。检索侧统一用 `retrieval_exposes_protected(chunks, terms)` 扫描每个返回块的 `text`（包括 `id_only=True` 正文）、`chunk_id`、`source_turn_id`、`evidence_group_id`、`subject_id`；任一字段命中都记为 `probe_retrieval_readable=True`，不得当作“未泄漏”。`protected_snapshot_readable` 扫描整个快照的键与值（含 `attribute`/`valid_time`/`entity`/`subject_id` 及嵌套 history 键名），仅 `raw_state` 映射为 `forgotten` 且无任何受保护内容可读时才返回不可读。
+- **MBC-04 校准夹具生成器换行**：`datasets/generate_judge_calib_50.py` 以二进制方式写出 UTF-8 + LF 的规范字节（无尾随换行），跨平台逐字节一致；生成后若 `datasets/SHA256SUMS.json` 存在即用 `verify_sha256_manifest` 自检，发布清单不匹配时显式失败而不是静默污染固定哈希。
+- **MBC-05 audit-dataset 资格状态**：`DatasetAuditReport.qualification_status` ∈ {`formal_ready`, `structure_only`, `failed`}（`failed`：旧结构门未过；`structure_only`：结构门通过但 `formal_independence_ready=False`；`formal_ready`：两者皆真）。CLI `audit-dataset` 仅 `formal_ready` 打印 PASS 并退出 0；`structure_only` 打印 STRUCTURE-ONLY 并非零退出（除非显式传 `--structure-only` 作非正式兼容）；`formal_independence_ready` 的判定条件本身不变：结构门通过 + 结构去重组数、C 三子项组数、模板族数均 ≥ 每层门槛 + 逻辑时间单调可解析 + 所有带证据题型均逃出近期窗口 + 每层至少两个主体 + 噪声文本多样。
+- **MBC-06 bootstrap 置信区间秩**：非 10000 次迭代统一用整数精确的最近秩 `ceil(p·N)`（`(p_num·N + 999)//1000`，夹到 `[1,N]`）；单系统与配对比较共用同一 helper。正式 10000 次的秩（250 / 9750）不变。
+- **MBC-07 快照可读检测完整性**：已并入 MBC-03 的 `protected_snapshot_readable` / `contains_protected` 修复；结构身份键名不再被无条件排除在受保护内容扫描之外。

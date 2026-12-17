@@ -27,7 +27,8 @@ from harness.context_tap import (
     tokenize_with_offsets,
 )
 from harness.state_replay import (StateEvidence, contains_protected, observe_forgetting_outputs,
-                                  protected_probe_terms, protected_snapshot_readable)
+                                  protected_probe_terms, protected_snapshot_readable,
+                                  retrieval_exposes_protected)
 from harness.run_identity import build_digest, digest, run_directory, method_digest
 from harness.resource_monitor import ResourceMeasurementError, ResourceMonitor
 from harness.billing_receipts import summarize_receipt
@@ -517,7 +518,8 @@ class BenchmarkPipeline:
             # R-04: snapshot calls on a FIXED schedule — every tracked (subject, entity, attribute) key is read after
             # every turn in a per-run shuffled order, so call timing no longer marks fact-change turns.  Forgetting
             # probes get a fixed number of probe-slot retrieves per turn (real probe or decoy drawn from the suite's
-            # probe pool); decoy calls are metered under stage "decoy" and excluded from D.
+            # probe pool); decoy calls are metered under stage "decoy" and, since MH-F1, are INCLUDED in D like
+            # every other metered call (a plugin cannot make its API spend disappear by working during decoys).
             snap_keys = sorted({(cp["subject_id"], cp["entity"], cp["attribute"]) for cps in cp_by_cutoff.values() for cp in cps})
             probe_pool = [(cp["subject_id"], cp["probe_query"]) for cps in cp_by_cutoff.values() for cp in cps
                           if cp.get("is_forgetting_probe") and cp.get("probe_query")]
@@ -591,7 +593,9 @@ class BenchmarkPipeline:
                         chunks, probe_error = probe_results.get(cp["checkpoint_id"], (None, state_failure))
                         checked_retrieval = None
                         if terms and chunks is not None:
-                            checked_retrieval = any(contains_protected(c.text, terms) for c in chunks if not c.id_only)
+                            # MBC-03: scan every schema field of every returned chunk (text incl. id_only=True
+                            # bodies, chunk_id, source_turn_id, evidence_group_id, subject_id) for protected terms.
+                            checked_retrieval = retrieval_exposes_protected(chunks, terms)
                         reads = (checked_snapshot, checked_retrieval)
                         readable = True if True in reads else None if None in reads else False
                         snap_rows.append({

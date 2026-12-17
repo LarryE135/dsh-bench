@@ -67,7 +67,7 @@ def register(sub, adapter_args, resolve):
 
 def _folder(folder, prefix):
     parent = (Path.cwd() / "work" / "lab" if folder is None else folder).resolve()
-    if any(parent.is_relative_to(ROOT / sub) for sub in ("datasets", "spec", "examples", "adapters")):
+    if any(parent.is_relative_to(ROOT / sub) for sub in ("datasets", "spec", "examples", "adapters", "harness", "docs", "judges", "scoring", "tests", ".git")):
         raise ValueError("Do not write lab files into dataset, spec or plugin directories")
     if folder is None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -82,10 +82,16 @@ def _folder(folder, prefix):
     return folder
 
 
+def _write_text_lf(path, text):
+    # Python 3.9 兼容：Path.write_text(newline=...) 从 3.10 才支持。
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def _publish(folder, html, auto_open):
     dest = folder / "index.html"
     tmp = dest.with_suffix(".tmp")
-    tmp.write_text(html, encoding="utf-8", newline="\n")
+    _write_text_lf(tmp, html)
     tmp.replace(dest)
     (folder / ".lab-reserved").unlink(missing_ok=True)
     print(f"[REPORT] {dest}", flush=True)
@@ -187,7 +193,13 @@ def run_lab(args, resolve):
     except KeyboardInterrupt:
         finish(report, interrupted=True)
         print("[STOP] Interrupted. Saved completed pairs and available partial evidence separately.")
-    except Exception as exc:
+    except BaseException as exc:
+        # SystemExit from an in-process --adapter used to escape this handler,
+        # leaving lab.json in state=running and returning the adapter's exit
+        # code.  Convert every non-KeyboardInterrupt BaseException into a
+        # recorded error so the CLI returns 2 and still publishes a report.
+        if isinstance(exc, GeneratorExit):
+            raise
         finish(report)
         report["state"] = "error"
         report["error"] = {"phase": phase, "type": type(exc).__name__}
@@ -196,7 +208,7 @@ def run_lab(args, resolve):
     if prior and report["state"] == "complete":
         result = compare(prior, load_run(folder), allow_different=args.allow_different)
         atomic_write_json(folder / "diff.json", result)
-        (folder / "changes.html").write_text(render_diff(result), encoding="utf-8", newline="\n")
+        _write_text_lf(folder / "changes.html", render_diff(result))
         print("[RETEST] " + " ".join(f"{k}={v}" for k, v in result["counts"].items()))
     _publish(folder, render_lab(report), args.open_report)
     if report["state"] != "complete":

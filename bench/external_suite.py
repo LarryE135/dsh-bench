@@ -26,6 +26,62 @@ for _s in (sys.stdout, sys.stderr):
 
 PROMPT_CANDIDATES = ("任务说明.md", "prompt.md", "PROMPT.md", "instructions.md", "README.md")
 
+# 这些字段只描述题目的角色/来源/展示，不影响判分；其余 task 字段（test_files、func_name、pass_q_min、
+# answer_position、answer_sheet、ext、outputs、grader_version、timeout_s……）都进指纹（审计 G-F08）。
+_FP_EXCLUDE = frozenset((
+    "task_id", "role", "layer", "role_note", "source", "prompt", "prompt_raw", "title", "dimension",
+    "cluster", "stratum", "batch", "license", "source_id", "version", "grader_cmd",
+))
+_HIDDEN_CACHE = {}
+
+
+def _hidden_digest(tdir, tid):
+    """隐藏测试/真值内容摘要（审计 G-F08）：磁盘 hidden/ 优先，否则只读查 _answers.bin（不落盘）。"""
+    h = hashlib.sha256()
+    hid = os.path.join(tdir, "hidden")
+    items = None
+    if os.path.isdir(hid):
+        items = {}
+        for root, dirs, files in os.walk(hid):
+            dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+            for f in sorted(files):
+                fp = os.path.join(root, f)
+                if os.path.islink(fp) or not os.path.isfile(fp):
+                    continue
+                rel = os.path.relpath(fp, hid).replace(os.sep, "/")
+                try:
+                    with open(fp, "rb") as fh:
+                        items[rel] = fh.read()
+                except OSError:
+                    items[rel] = None
+    else:
+        try:
+            import answers
+            tasks_dir = os.path.dirname(os.path.abspath(tdir))
+            pack = os.environ.get("DSHB_ANSWERS") or os.path.join(tasks_dir, answers.PACK)
+            if os.path.isfile(pack):
+                st = os.stat(pack)
+                key = (os.path.abspath(pack), st.st_mtime_ns, st.st_size, tid)
+                items = _HIDDEN_CACHE.get(key)
+                if items is None:
+                    items = answers.hidden_from_pack(tasks_dir, tid)
+                    if items is not None:
+                        _HIDDEN_CACHE.clear()
+                        _HIDDEN_CACHE[key] = items
+        except Exception:
+            items = None
+    if items is None:
+        h.update(b"hidden:absent\x00")
+    else:
+        h.update(b"hidden:present\x00")
+        for rel in sorted(items):
+            h.update(rel.encode("utf-8"))
+            h.update(b"\x00")
+            data = items[rel]
+            h.update(hashlib.sha256(data).hexdigest().encode("ascii") if data is not None else b"UNREADABLE")
+            h.update(b"\n")
+    return h.hexdigest()
+
 
 def is_standard_task_dir(tdir):
     return os.path.isfile(os.path.join(tdir, "task.json"))
@@ -145,6 +201,21 @@ def task_fingerprint(task, tdir=None, *, legacy_grader=None):
         prompt_text = str(task.get("prompt") or "")
     h.update(prompt_text.encode("utf-8", "replace"))
     h.update(b"\0")
+    # 审计 G-F08：判分相关字段 + hidden/ 真值内容都进指纹；改隐藏测试/金标准/判分规则后 task_sha 一定变化。
+    fields = {}
+    if isinstance(task, dict):
+        for k, v in task.items():
+            if k.startswith("_") or k in _FP_EXCLUDE:
+                continue
+            if is_office and k == "grader":
+                continue  # 办公清单题在结构兜底与外部判分器间切换不改变题面指纹
+            fields[k] = v
+    h.update(b"grading-fields\x00")
+    h.update(json.dumps(fields, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+    h.update(b"\x00")
+    h.update(b"hidden\x00")
+    h.update(_hidden_digest(tdir, tid).encode("ascii"))
+    h.update(b"\x00")
     if is_office:
         in_dir = os.path.join(tdir, "inputs")
         h.update(b"office_manifest\0")

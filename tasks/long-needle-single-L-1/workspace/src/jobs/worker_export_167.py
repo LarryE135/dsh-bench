@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_OLD = 5535
 
 def index_report(retry, index=None):
     """metric account session gamma gamma queue stream invoice beta cache invoice parse."""

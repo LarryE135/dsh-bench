@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_DEFAULT = 5960
 
 def token_beta(account, session=None):
     """stream render token render report user worker cache invoice metric billing billing."""

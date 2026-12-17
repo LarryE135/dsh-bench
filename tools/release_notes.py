@@ -120,32 +120,46 @@ def readme_upgrade(readme_text, version):
     return None
 
 
+def _open_fence(lines):
+    """扫过整行，返回截断点处仍未闭合的围栏（开围栏的原样字符串）或 None。
+
+    闭合围栏必须与开围栏同字符、长度不短于开围栏，且后面只能有空白——与 _headings 的判定一致。
+    开围栏可以是任意长度（4 个、12 个反引号都合法），补齐时必须用同样长度的围栏。"""
+    fence = None
+    for line in lines:
+        m = FENCE_RX.match(line)
+        if not m:
+            continue
+        mark = m.group(1)
+        if fence is None:
+            fence = mark
+        elif mark[0] == fence[0] and len(mark) >= len(fence) and not line.strip()[len(mark):].strip():
+            fence = None
+    return fence
+
+
 def truncate(body, limit, link):
     """超长时在行边界截断，补齐未闭合代码块，并附完整 CHANGELOG 链接；保证结果不超过 limit。"""
     if len(body) <= limit:
         return body
     note = f"\n\n---\n\n正文超过 GitHub Release 的 {limit} 字符上限，以下已截断。完整变更记录见 [CHANGELOG.md]({link})。\n"
-    budget = limit - len(note) - 8  # 8：可能补上的 "\n```\n" 之类
-    if budget <= 0:
+    if len(note) > limit:
         raise NotesError(f"上限 {limit} 太小，放不下截断说明")
-    cut = body[:budget]
-    nl = cut.rfind("\n")
-    if nl > 0:
-        cut = cut[:nl]
-    fence = None
-    for line in cut.split("\n"):
-        m = FENCE_RX.match(line)
-        if m:
-            mark = m.group(1)
-            if fence is None:
-                fence = mark[0] * len(mark)
-            elif mark[0] == fence[0] and len(mark) >= len(fence):
-                fence = None
-    if fence:
-        cut += "\n" + fence
-    out = cut.rstrip() + note
-    assert len(out) <= limit
-    return out
+    cut = body[:limit - len(note)]
+    while True:
+        # 只在完整行上截断：丢掉最后那行可能被切了一半的内容（可能是开围栏行本身）
+        nl = cut.rfind("\n")
+        kept = cut[:nl] if nl >= 0 else ""
+        fence = _open_fence(kept.split("\n")) if kept else None
+        closing = "\n" + fence if fence else ""
+        out = kept.rstrip() + closing + note
+        if len(out) <= limit:
+            return out
+        # 补齐的围栏（可能是 12 个反引号）把结果顶出上限：按超出量收缩截断点再算一次
+        if not kept:
+            return note  # 只有截断说明本身，已被上面的 len(note) <= limit 保证放得下
+        over = len(out) - limit
+        cut = kept[:max(0, len(kept) - over - 1)]
 
 
 def build_notes(version, changelog_text, readme_text=None, repo=DEFAULT_REPO, limit=GITHUB_BODY_LIMIT):

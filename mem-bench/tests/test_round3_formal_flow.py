@@ -208,7 +208,7 @@ class RoundThreeFormalFlow(unittest.TestCase):
             self.assertEqual(cal["calibration"]["cohens_kappa"], 1.0)
             eval_options = [
                 "eval", "--formal", "--sealed-root", self.suite, "--plugin-subprocess", "candidate:Candidate",
-                "--plugin-path", plugins, "--plugin-upstream", upstream, "--answer-model-version", READER_REVISION,
+                "--plugin-path", plugins, "--plugin-upstream", upstream + "/v1", "--answer-model-version", READER_REVISION,
                 "--reviewer-keys", reviewer_file, "--resource-monitor", collector, "--install-trust-sha256", authority,
                 "--runs", "1", "--bootstrap", "2", "--no-real-install-smoke", *matrices, *shared,
             ]

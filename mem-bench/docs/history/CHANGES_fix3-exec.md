@@ -119,7 +119,7 @@
 - `run_secret` 每次评测随机生成，不落盘。
 - **固定调度的快照**：每轮都按随机顺序读取本套件全部被跟踪的 (subject, entity, attribute) 键，不再只在事实变更轮调用。
 - **遗忘探针**：每轮设固定数量的探针槽位，填入真实探针或从探针池里抽的诱饵，再打乱顺序。
-- 诱饵调用在计量代理里记为 `stage=decoy`，不计入 D（单独披露为 `decoy_cost_cny_excluded`）。
+- 诱饵调用在计量代理里记为 `stage=decoy`。MH-F1 起诱饵调用与其他插件调用一样**计入 D**（插件不能靠诱饵时段隐藏模型花费），同时单独披露 `decoy_call_count` / `decoy_cost_cny`（已计入运行成本）；`decoy_cost_cny_excluded` 恒为 0，`decoy_cost_accounting=included_in_run_cost`。
 
 **测试**
 
@@ -130,7 +130,7 @@
 
 - 插件从第一轮起就能得知全部被跟踪的属性键集合（但看不出时序）。
 - 问题检索仍然只出现在截止轮，这是协议本身决定的。
-- 诱饵调用消耗的本地 CPU 无法剥离出来。
+- 诱饵调用消耗的本地 CPU 仍计入本地资源（数额极小），不单独剥离；其模型调用成本已计入 D，仅作披露。
 - 噪声 session 的分组结构仍然存在：ID 已不透明，但同一 session 内的轮次仍是同一个 ID；数据集侧由 fix3-core 处理。
 
 ### R-05 [P1] resume/rejudge 无清单绑定

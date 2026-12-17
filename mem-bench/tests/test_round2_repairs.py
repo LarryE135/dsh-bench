@@ -76,7 +76,10 @@ class ScoreEvidence(unittest.TestCase):
         overflow = measure([other, own], 2, other["text"], 11)
         self.assertEqual(overflow, measure([other, own], 2, "本周花圃照常浇水。", 11))
         self.assertEqual(overflow[:2], (own["text"], ["flowers"]))
-        self.assertAlmostEqual(overflow[2], 98 + 2 / 11)
+        # MBC-02 / DEVIATIONS §6.2: the 9 over-budget tokens of the overflowing suffix stay in the
+        # precision denominator (10 supported / (11 injected + 9 over-budget) = 1/2), so an
+        # overflowing tail scores like the same 20-token candidate with a larger budget.
+        self.assertAlmostEqual(overflow[2], 90.0)
         today = measure([own], 1, other["text"], 128)
         self.assertEqual(today, measure([own, other], 1, other["text"], 128))
         self.assertEqual(today[2], 90.0)

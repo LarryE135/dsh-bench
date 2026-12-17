@@ -30,6 +30,7 @@
 python -X utf8 -B cli.py check-modules --list
 python -X utf8 -B cli.py check-modules evidence paired stability --require-all
 python -X utf8 -B cli.py check-modules
+python -X utf8 -B tests/mutation_v26.py fast N20   # 评分权重变异回归：必须 KILLED（只在临时副本里改源码）
 ```
 
 新增测试须在[模块清单](mem-bench/tests/modules.txt)登记唯一 ID；按[模块指南](mem-bench/docs/MODULES.md)选择相关模块。完整覆盖需要按同一版源码合并 Windows 与 Linux 的实跑报告，不能拿随包样例代替。只提交公开合成素材和审核过的样例；私有题、真实插件存储、密钥与运行目录不要入库。
@@ -49,10 +50,19 @@ python tools/audit_office_exec.py
 python tools/audit_plugin_exec.py
 pytest -q tests/
 SKIP_JS=1 python bench/selftest.py tasks   # PowerShell：$env:SKIP_JS=1; python bench/selftest.py tasks
-python bench/mock/rehearse.py --tasks 10
-python bench/mock/rehearse.py --tasks 10 --three-arm  # 等费用空答卷负对照，和上一条串行运行
+python bench/mock/rehearse.py --tasks 10 --three-arm   # 小样本快速回归：断言「样本不足，不下结论」
+python bench/mock/rehearse.py --tasks 44 --three-arm   # 默认跨门槛端到端（36 题/32 簇）：正式「是」与空答卷「未能证明」，含 scorecard --adjust；和上一条串行运行
 ```
 
 以上命令在 Linux / macOS / Windows（PowerShell、cmd）下写法相同：语法检查用 `compileall` 递归目录，不依赖 shell 展开 `*.py`（PowerShell 不展开通配符）。
 
-所有检查均在 GitHub Actions CI（`.github/workflows/ci.yml`）中自动运行；`release.yml` 只给 CI 已全绿的提交发版，并核对 README 版本与 `VERSION` 一致。Release 正文由 `tools/release_notes.py` 从 CHANGELOG.md 的「## X.Y.Z」段生成（前面加下载与校验命令和 README 的「从 … 升级到 X.Y.Z」小节），所以发版前要把顶部的 `## Unreleased` 改成 `## X.Y.Z — 日期 · 说明`；可先本地预览：`python tools/release_notes.py --version X.Y.Z`。
+**CI 实际跑什么（`.github/workflows/ci.yml`）**：
+
+- `package`（Ubuntu，Python 3.9/3.12 矩阵）：`compileall`、`check_package.py --versions-only`、`check_tasks.py`、`check_package.py`、`leakcheck.py`、`encoding_check.py` 与 `audit_*_exec.py`、`pytest -q tests/`；Python 3.12 额外实际执行两次 `tools/pack_package.py --sha256` 并用 `cmp`/`sha256sum -c`/`check_package.py --zip` 校验确定性与包结构（详见 `tests/test_audit_remediation_meta.py`）。
+- `windows-compat`：默认编码下的 `compileall`、`check_tasks.py`、`encoding_check.py`、`pytest -q tests/`，以及 mem-lab 的非浏览器 Python/Node 协议与安全回归（显式设 `LAB_ALLOW_NO_CHROME=1`，跳过项会在日志显示，不是静默）。
+- `rehearse`：`--tasks 10 --three-arm` 小样本回归（断言样本不足）与 `--tasks 44 --three-arm` 跨门槛端到端（36 题/32 簇，覆盖正式「是」路径、snapshot/`--baseline`、scorecard `--adjust holm/bonferroni`）。
+- `selftest`：`SKIP_JS=1 python bench/selftest.py tasks` 并断言无参考解题数不超过 `SELFTEST_MAX_NO_ORACLE_SKIP_JS`；`selftest-js`：mem-lab 含 headless Chrome 的完整回归（缺 Chrome 直接失败，不静默跳过）与含 7 道 JS 题的全量 `selftest.py tasks`、JS 防作弊回归。
+- `mem-bench`（Ubuntu + Windows 矩阵）：`cd mem-bench && python -X utf8 -B cli.py check-modules` 全量十模块回归并核对 `state=complete`、`passed=true`、无 fail/error、各平台跳过不超过已知平台上限；`mem-bench-merge` 按测试 ID 严格合并两端报告（`--require-all`，fail/error/skip 必须为 0）。根 `pytest -q tests/` 里的 `tests/test_mem_bench.py::test_scoring_weight_mutation_n20_is_killed` 还会运行 mem-bench 自带 `mutation_v26.py fast N20`，确保评分权重被改错时回归失败。
+- `docker-check`：用 `--build-arg DSH_VERSION=0.2.2-rc.5` 构建 `docker/Dockerfile`，在断网容器内核对 `dsh`、pytest/openpyxl、jest 实际版本。
+
+**CI 不替代的本地/发布检查**：全量 `tests/mutation_v26.py full` 的所有变异、不同 zlib/基础镜像下的逐字节复现、真实 DSH/模型/在线服务联调不在 PR CI 中执行；`selftest` 的 `SKIP_JS=1` 与 Windows 上的平台跳过也不等于全平台全量。`release.yml` 只给 CI 已全绿的提交发版：它在 tag 源码上重新跑 mem-bench Ubuntu+Windows 全量矩阵并严格合并校验报告，重跑 `--versions-only --release`、版本/离线门禁，再实际打包两次比对确定性并解压复验。Release 正文由 `tools/release_notes.py` 从 CHANGELOG.md 的「## X.Y.Z」段生成（前面加下载与校验命令和 README 的「从 … 升级到 X.Y.Z」小节），所以发版前要把顶部的 `## Unreleased` 改成 `## X.Y.Z — 日期 · 说明`；可先本地预览：`python tools/release_notes.py --version X.Y.Z`。

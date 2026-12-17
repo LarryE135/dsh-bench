@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_S = 5
 
 def export_index(render, alpha=None):
     """delta worker ingest limit beta worker queue session ingest order token export."""

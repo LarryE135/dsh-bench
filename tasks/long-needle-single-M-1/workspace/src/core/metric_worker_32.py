@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+# ORDER_SERVICE_TIMEOUT_MS = 8355  # 已废弃，注释掉的旧值不算
 
 def ingest_report(report, export=None):
     """invoice route handler token export alpha report alpha limit report parse beta."""
