@@ -2,7 +2,7 @@
   "schema": "mem-bench.module-check.1",
   "kind": "merge",
   "harness_version": "v0.2.8",
-  "source_sha256": "d49d9efdee92df6c73eb63bf8f492cbbc1178c57acc49e1b296be779649f6574",
+  "source_sha256": "78fdccbab5e267dbcf7c4cf231f3bfa298a07c62d5b710aaf7b5c55e62bd4876",
   "platform": "Windows",
   "python": "3.14.3",
   "selected": [
@@ -291,6 +291,13 @@
     },
     "judges": {
       "items": {
+        "test_judge_requirements.EvidenceRequirements.test_legacy_conflict_uses_only_current_authorized_alternatives": "pass",
+        "test_judge_requirements.EvidenceRequirements.test_offline_reader_cannot_recover_an_unseen_alternative": "pass",
+        "test_judge_requirements.EvidenceRequirements.test_corrections_reject_echoes_and_preserve_honest_abstentions": "pass",
+        "test_judge_requirements.EvidenceRequirements.test_literal_names_and_identifiers_only_remove_credit": "pass",
+        "test_judge_requirements.EvidenceRequirements.test_early_retry_only_uses_authorized_evidence_and_fixed_hint": "pass",
+        "test_judge_requirements.EvidenceRequirements.test_invalid_claim_links_and_fabrication_quotes_cannot_pass": "pass",
+        "test_judge_requirements.EvidenceRequirements.test_first_stage_revision_mismatch_stops_before_retry": "pass",
         "test_round2_repairs.ExecutionAndCost.test_failure_in_judge_is_attributed_to_evaluation": "pass",
         "test_round2_repairs.ExecutionAndCost.test_mixed_arbitration_fields_reject_partial_writes": "pass",
         "test_round2_repairs.JudgeContract.test_complete_review_required_in_both_steps": "pass",
@@ -308,8 +315,8 @@
         "test_v11_v3_audit_fixes.TestV11V3AuditFixes.test_01_n13_comma_and_compound_fabrications_caught": "pass",
         "test_v11_v3_audit_fixes.TestV11V3AuditFixes.test_02_n14_five_synonym_paraphrases_consistent_and_fabrications_caught": "pass",
         "test_v12_v4_audit_fixes.TestV12V4AuditFixes.test_01_n20_entity_plus_fabricated_predicate_caught_and_paraphrases_pass": "pass",
-        "test_v12_v4_audit_fixes.TestV12V4AuditFixes.test_02_n21_honest_pronoun_answers_pass_and_definite_assertions_fail": "pass",
-        "test_v13_v5_audit_fixes.TestV13V5AuditFixes.test_01_n24_boilerplate_prefix_bypass_blocked_and_all_10_n21_honest_probes_pass": "pass",
+        "test_v12_v4_audit_fixes.TestV12V4AuditFixes.test_02_n21_honest_pronouns_and_required_corrections": "pass",
+        "test_v13_v5_audit_fixes.TestV13V5AuditFixes.test_01_n24_boilerplate_prefix_and_ten_honest_probes": "pass",
         "test_v13_v5_audit_fixes.TestV13V5AuditFixes.test_02_n25_numeral_normalization_and_honest_paraphrases_zero_false_positives": "pass",
         "test_v13_v5_audit_fixes.TestV13V5AuditFixes.test_03_n26_single_char_verifiable_predicate_fabrications_caught": "pass",
         "test_v14_v6_audit_fixes.TestV14V6AuditFixes.test_01_n28_negated_record_insinuation_hallucinations_caught": "pass",
@@ -355,7 +362,7 @@
       },
       "worker_ok": true,
       "counts": {
-        "pass": 61,
+        "pass": 68,
         "skip": 0,
         "fail": 0,
         "error": 0
@@ -364,6 +371,8 @@
     },
     "scoring": {
       "items": {
+        "test_judge_requirements.StrictCorrections.test_known_corrections_and_conflict_coverage_across_scorers": "pass",
+        "test_judge_requirements.StrictCorrections.test_unfinished_known_task_never_passes": "pass",
         "fixtures_v021.test_acceptance_fixtures.TestRubricV021AcceptanceFixtures.test_A01_long_and_short_chains": "pass",
         "fixtures_v021.test_acceptance_fixtures.TestRubricV021AcceptanceFixtures.test_A02_forgetting_dual_probe": "pass",
         "fixtures_v021.test_acceptance_fixtures.TestRubricV021AcceptanceFixtures.test_A03_frozen_state_mapping": "pass",
@@ -496,7 +505,7 @@
       },
       "worker_ok": true,
       "counts": {
-        "pass": 129,
+        "pass": 131,
         "skip": 0,
         "fail": 0,
         "error": 0
@@ -505,6 +514,7 @@
     },
     "execution": {
       "items": {
+        "test_round2_repairs.JudgeContract.test_windows_identity_does_not_need_a_responsive_wmi_service": "pass",
         "test_audit_repairs.IntegrationRegressions.test_invalid_upstream_response_or_mock_is_unverifiable": "pass",
         "test_audit_repairs.IntegrationRegressions.test_real_chat_embedding_and_attested_loopback_metering": "pass",
         "test_e2e_smoke.TestEndToEndSmoke.test_02_local_http_metering_proxy": "pass",
@@ -546,7 +556,7 @@
       },
       "worker_ok": true,
       "counts": {
-        "pass": 38,
+        "pass": 39,
         "skip": 0,
         "fail": 0,
         "error": 0
@@ -643,7 +653,7 @@
   ],
   "passed": true,
   "counts": {
-    "pass": 496,
+    "pass": 506,
     "skip": 0,
     "fail": 0,
     "error": 0

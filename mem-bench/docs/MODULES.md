@@ -56,7 +56,13 @@ python3 -X utf8 -B cli.py check-modules --runs-dir work/check-linux
 python -X utf8 -B cli.py check-modules --merge work/check-win/modules.json work/check-linux/modules.json --require-all --runs-dir work/check-all
 ```
 
-当前清单有 **506 项**。随包的 [Windows](samples/modules_windows.json)、[WSL](samples/modules_linux.json) 和[严格合并样例](samples/modules_merged.json)来自修订 `9f81509` 的 496 项历史验收。可用来查看报告结构。判分器和测试已更新，源码指纹随之改变，当前检查器会拒绝合并这些历史记录。请使用同一次修订下两端新生成的完整报告。
+当前清单有 **506 项**。修订 `c56fb35` 的 [Windows 报告](samples/modules_windows.json)记录 495 项通过、11 项跳过，[WSL 报告](samples/modules_linux.json)记录 505 项通过、1 项跳过。[严格合并结果](samples/modules_merged.json)显示 506 项都有通过记录。可在同一源码下复算随包报告。
+
+```console
+python -X utf8 -B cli.py check-modules --merge docs/samples/modules_windows.json docs/samples/modules_linux.json --require-all
+```
+
+仓库的 GitHub Actions 工作流在 Windows 和 Ubuntu 分别运行完整清单。两个任务只上传各自的 `modules.json`，合并任务核对平台与 Python 3.14 版本后执行严格合并。可在该次工作流的产物中下载 `mem-bench-modules-Windows`、`mem-bench-modules-Linux` 和 `mem-bench-merged`，保留期为 7 天。CI 不使用随包报告作为本次运行结果。
 
 合并要求至少两份不同路径的完整单次报告，不能用子集、历史版、合并产物或中断记录。核对框架版本、源码指纹、清单、逐项结果、计数与通过状态，再按相同 ID 合并：**错误 > 失败 > 通过 > 跳过**。例如同项 Windows 跳过、Linux 通过，则记一次通过；若任一端失败，即使另一端通过也失败。计数不是两个平台通过数之和。严格合并要求每项至少一端实际通过，且各执行进程正常。它本身不要求两种不同操作系统；如 CI 有指定平台矩阵，还须核对输入的 `platform` 和 `python`。
 

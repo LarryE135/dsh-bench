@@ -64,6 +64,92 @@ jobs:
           python tools/encoding_check.py
           pytest -q tests/
 
+  mem-bench-check:
+    name: 记忆基准全量回归
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: 为托管 Linux 测试解释器允许用户命名空间
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          # 只匹配本次解释器，保留系统全局 AppArmor 限制。
+          flag=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$flag" && $(<"$flag") == 1 ]]; then
+            interpreter=$(readlink -f "$(command -v python)")
+            sudo -n apparmor_parser -r <<PROFILE
+          abi <abi/4.0>,
+          profile mem-bench-ci "$interpreter" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+      - name: 运行全部模块，保留各平台的跳过记录
+        working-directory: mem-bench
+        run: python -B -X utf8 cli.py check-modules --runs-dir work/ci
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: mem-bench-modules-${{ runner.os }}
+          path: mem-bench/work/ci/modules.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  mem-bench-merge:
+    name: 记忆基准跨平台严格验收
+    needs: mem-bench-check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mem-bench-modules-*
+          path: mem-bench/work/inputs
+      - name: 核对平台、源码指纹及每项测试的实际覆盖
+        working-directory: mem-bench
+        shell: bash
+        run: |
+          python -B -X utf8 - <<'PY'
+          import json
+          from pathlib import Path
+          for platform in ("Windows", "Linux"):
+              path = Path(f"work/inputs/mem-bench-modules-{platform}/modules.json")
+              report = json.loads(path.read_bytes())
+              if report["platform"] != platform or not report["python"].startswith("3.14."):
+                  raise SystemExit(f"Unexpected platform or interpreter in {path}")
+          PY
+          python -B -X utf8 cli.py check-modules --merge \
+            work/inputs/mem-bench-modules-Windows/modules.json \
+            work/inputs/mem-bench-modules-Linux/modules.json \
+            --require-all --runs-dir work/merged
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mem-bench-merged
+          path: mem-bench/work/merged/modules.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   rehearse:
     name: 离线全流程演练
     runs-on: ubuntu-24.04
