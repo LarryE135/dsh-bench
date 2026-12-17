@@ -123,7 +123,9 @@ def split_upstream(upstream, auth=None):
 def _init_server(srv, log, error_marker=None):
     srv.log = log; srv.tag = None; srv.upstream_auth = None
     srv.dropped = 0; srv.tag_rejected = 0
-    srv.log_errors = 0; srv.fatal = False; srv.unwritten_records = []
+    # _fatal_pending 立即阻断新请求；fatal 在错误标记落盘后才对外可见，
+    # 避免观察者（测试/外层 runner）看到 fatal=True 却读到空标记的竞态。
+    srv.log_errors = 0; srv.fatal = False; srv._fatal_pending = False; srv.unwritten_records = []
     srv.log_error = 0
     srv.last_log_error = None; srv.error_marker = error_marker; srv._log_error_printed = False
 
@@ -212,7 +214,7 @@ class H(BaseHTTPRequestHandler):
         srv = self.server
         srv.log_errors = getattr(srv, "log_errors", 0) + 1
         srv.log_error = srv.log_errors
-        srv.fatal = True
+        srv._fatal_pending = True
         srv.last_log_error = repr(ex)[:300]
         if isinstance(rec, dict):
             pend = getattr(srv, "unwritten_records", None)
@@ -230,6 +232,8 @@ class H(BaseHTTPRequestHandler):
                                        ensure_ascii=True) + "\n")
             except Exception:
                 pass
+        # 发布 fatal 前先关闭错误标记文件；此后读到 fatal 的线程一定能看到完整标记。
+        srv.fatal = True
         if not getattr(srv, "_log_error_printed", False):
             srv._log_error_printed = True
             try:
@@ -273,7 +277,7 @@ class H(BaseHTTPRequestHandler):
         self._forward("GET")
 
     def _forward(self, method):
-        if getattr(self.server, "fatal", False):
+        if getattr(self.server, "fatal", False) or getattr(self.server, "_fatal_pending", False):
             # 记账不可用时不再向上游转发（避免继续产生无法记账的付费请求）
             b = json.dumps({"error": {"type": "proxy_accounting_unavailable",
                                      "message": "usage log write failed; refusing new upstream requests"}}).encode()

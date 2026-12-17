@@ -244,10 +244,13 @@ jobs:
           print(f"mem-bench {system} / Python {report.get('python')}: {counts}（skip 上限 {limit}）")
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: mem-bench-${{ matrix.os }}
-          path: mem-bench/work/ci-report/modules.json
-          if-no-files-found: error
+          path: |
+            mem-bench/work/ci-report/modules.json
+            mem-bench/work/ci-report/*.log
+          if-no-files-found: warn
 
   mem-bench-merge:
     name: mem-bench 双平台严格合并
