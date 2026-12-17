@@ -50,7 +50,9 @@ def init_git(src):
 
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    # Path.write_text(newline=...) 是 Python 3.10+；CI 仍覆盖 3.9。
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
 
 
 def make_meta_pkg(tmp_path):

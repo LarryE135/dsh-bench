@@ -82,10 +82,16 @@ def _folder(folder, prefix):
     return folder
 
 
+def _write_text_lf(path, text):
+    # Python 3.9 兼容：Path.write_text(newline=...) 从 3.10 才支持。
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def _publish(folder, html, auto_open):
     dest = folder / "index.html"
     tmp = dest.with_suffix(".tmp")
-    tmp.write_text(html, encoding="utf-8", newline="\n")
+    _write_text_lf(tmp, html)
     tmp.replace(dest)
     (folder / ".lab-reserved").unlink(missing_ok=True)
     print(f"[REPORT] {dest}", flush=True)
@@ -202,7 +208,7 @@ def run_lab(args, resolve):
     if prior and report["state"] == "complete":
         result = compare(prior, load_run(folder), allow_different=args.allow_different)
         atomic_write_json(folder / "diff.json", result)
-        (folder / "changes.html").write_text(render_diff(result), encoding="utf-8", newline="\n")
+        _write_text_lf(folder / "changes.html", render_diff(result))
         print("[RETEST] " + " ".join(f"{k}={v}" for k, v in result["counts"].items()))
     _publish(folder, render_lab(report), args.open_report)
     if report["state"] != "complete":

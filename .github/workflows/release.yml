@@ -33,6 +33,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: 启用非特权 user namespace（Ubuntu 24.04 AppArmor 默认限制；jail 测试需要）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            echo "apparmor_restrict_unprivileged_userns knob not present; nothing to enable"
+          fi
       - name: 十模块全量回归（对 tag 源码重跑 unittest/check-modules，不只看 CI job 存在）
         shell: bash
         run: |
@@ -59,10 +68,13 @@ jobs:
           print(f"mem-bench {system} / Python {report.get('python')}: {counts}（skip 上限 {limit}）")
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: mem-bench-release-${{ matrix.os }}
-          path: mem-bench/work/release-report/modules.json
-          if-no-files-found: error
+          path: |
+            mem-bench/work/release-report/modules.json
+            mem-bench/work/release-report/*.log
+          if-no-files-found: warn
 
   mem-bench-merge:
     name: 合并并严格校验 mem-bench 双平台报告
