@@ -154,7 +154,10 @@
 | 根 pytest（全量） | `PYTHONUTF8=1 python -m pytest -q tests/` | **697 passed, 7 skipped in 361.69s（6:01）**；含新增 grading 25 passed/1 skipped；所有旧测试在 `PYTHONUTF8=1` 下全过 |
 | 根 pytest（不含判分两文件，过程检查） | `PYTHONUTF8=1 python -m pytest -q tests/ --ignore=tests/test_audit_grade.py --ignore=tests/test_audit_p0.py` | **572 passed, 4 skipped**（3m30s） |
 | 判分修复新回归 | `python -m pytest -q tests/test_audit_remediation_grading.py` | **25 passed, 1 skipped**（约 79–99 秒；skip 为本机无 symlink 权限的 G-F07 用例；`-k gf01` 6 passed）；旧 `test_audit_p0.py + test_audit_grade.py` 在 `PYTHONUTF8=1` 下全过（2 个失败仅为本机 cp936 未设变量的旧编码断言） |
-| mem-bench 全量模块回归 | `python -X utf8 -B cli.py check-modules --runs-dir ...` | **[TOTAL] pass 547, skip 13, fail 0, error 0；560 tests；inventory OK** |
+| mem-bench 全量模块回归（本机） | `python -X utf8 -B cli.py check-modules --runs-dir ...` | **[TOTAL] pass 547, skip 13, fail 0, error 0；560 tests；inventory OK** |
+| **GitHub Actions PR #7（Linux + Windows）** | `gh pr checks 7`；run `49961098411`（CI 修复提交 `759e38b`） | **10/10 checks SUCCESS；`MERGEABLE` / `CLEAN`** |
+| 根 pytest（CI：3.12 / 3.9） | `.github/workflows/ci.yml` 核心回归单元测试 | **3.12：695 passed, 9 skipped；3.9：693 passed, 11 skipped** |
+| mem-bench 十模块 + 严格合并（CI） | Ubuntu 24.04 / Windows 矩阵；`--merge --require-all` | **Ubuntu：559 pass, 1 skip（仅 Windows `.cmd` 测试）, 0 fail/error，passed=True；Windows：548 pass, 12 skip, 0 fail/error；严格合并通过** |
 | mem-lab Python 回归 | `LAB_ALLOW_NO_CHROME=1 python -B -X utf8 -m unittest test_formal_readiness test_lab test_security` | **37 tests OK（skipped=2，显式豁免浏览器 UI 两项）** |
 | mem-lab Node 行为回归 | `node --test test_services.mjs`；全部 mjs `node --check` | **8/8 pass；语法全通过** |
 | 题包与代码题全量 selftest | `python -X utf8 -B bench/selftest.py tasks` | **170 checked, 0 problems；empty=170, positive=170, cheat=77, SKIP_JS=0**（含 59 道 code 题参考解全过、空解/77 个作弊全拒；early 非 JS 阶段 `SKIP_JS=7` 为 163 checked/0 problems） |
@@ -189,6 +192,7 @@
 - mem-bench 新回归：core 31 passed、harness 19（Windows 17 pass/2 POSIX skip）、lab_cli 10 passed、bridge_auth 4 passed；全部已入 `modules.txt`。
 - 打包：`pack_package` 工作树快照双次构建字节一致；4129 entries、170 题、无 hidden/runs/密钥模式命中、非 ASCII 名称均置 UTF-8 标志、`run.sh` 可执行位。
 - mem-lab：Python 37 OK（2 显式浏览器豁免）；Node 8/8；真实 Chrome 本地/私网跨站 PoC 由新鉴权回归替代，未调用真实公网/模型。
+- **GitHub Actions 实跑（PR #7，run `49961098411`，head `759e38b`）**：10/10 checks SUCCESS（Docker 镜像构建校验、判分器回归×2、离线全流程演练、Windows 兼容性、mem-bench Ubuntu/Windows 与双平台严格合并、根 pytest 3.12/3.9）。CI 额外暴露并已修复 3 个跨平台问题：① **RT-07 发布竞态**：`_record_log_error` 先设 `fatal=True` 再写错误标记，Linux 上观察线程可读到 `fatal=True` 但标记尚为空；改为 `_fatal_pending` 立即阻断新上游请求、错误标记关闭落盘后再发布 `fatal`（提交 `481e3d4`）。② **Python 3.9 兼容**：新 meta 回归辅助函数与 `lab_cli` 使用 3.10+ 的 `Path.write_text(newline=...)`，3.9 job 4 failed；改为 `open(..., newline=...)`（提交 `759e38b`）。③ **Ubuntu 24.04 AppArmor 限制非特权 userns**：GitHub runner 上 R-01/R-02 namespace jail 用例报 `JAIL_UNAVAILABLE: Permission denied: '/proc/self/setgroups'` 且 9 skip 超过上限；CI/release 的 Linux mem-bench job 按需执行 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`，测试在能力缺失时显式 skip（真实 `JAIL_SETUP_FAILED` 仍报错），mem-bench 失败时也上传 `modules.json` 与模块 `.log` 便于定位。修复后 Ubuntu 559 pass/1 skip（全部 jail 用例真实执行通过），双平台严格合并通过。此外早先本地 selftest 还发现并修复了 JS RPC 方法调用丢 `this` 的问题（connect/food-chain）。
 
 ---
 
@@ -196,8 +200,8 @@
 
 1. **P0 剩余边界：5 题标 `high_trust=false` 并排除正式计分**：`code-poly-python-grep`、`code-poly-python-paasio` 保留同进程 legacy（mock/MagicMock 文件 IO 语义），`code-poly-javascript-promises` 保留同进程加固（回调/定时器/ESM 语义），`code-poly-python-dot-dsl`、`code-poly-python-pov` 虽仍走 RPC 但期望对象由候选自己的类构造（见下条）。它们只能作为诊断记录，`bench/outcomes.usable` 与 `bench/analyze.py` 均排除；若未来要让其重新进入正式计分，前 3 题需为 mock/回调/异步语义补齐隔离协议，后 2 题需把隐藏测试改为用可信字面量/结构验证而不是用候选类构造期望。
 2. **自定义对象语义比较（已加固，但有两题构造器残余）**：Python RPC 已删去向候选发送期望值的 `eq/ne`，改为候选子进程只回传经 C 级读取（`PyObject_GenericGetDict`/slot 描述符，不触发候选 `__eq__`/property/`__getattribute__`）的结构快照，由可信父进程按白名单解码并比较；`dot-dsl` 的 `__eq__` 抛错仍 12/12、`pov` 参考解 15/15，而 `__eq__` 恒真 + 丢 attrs/占位单节点的攻击分别降至 10/12、2/15。**但** `dot-dsl`/`pov` 的隐藏测试本身用候选 `Node/Edge/Tree` 构造期望对象：候选构造器可忽略 attrs/children 使期望快照与结果快照同时退化，或暂存构造参数/期望对象后原样返回。父进程快照挡不住这种“候选自己定义期望”的路径，故这两题已按上文降为 `high_trust=false`，不计入正式计分。高信任 15 道 Python 题的隐藏测试断言只依赖原始值/普通容器，且候选返回对象若序列化失败/超限会令测试 error（fail closed）；JS RPC 的 `toEqual/toStrictEqual/toBe` 在可信父进程用 `deepEq/Object.is` 比较，不调用候选相等钩子，返回对象/函数句柄在 `deepEq` 中直接不等。
-3. **Linux/Docker 专属路径未在本机端到端实跑**：无 Docker daemon/WSL/root，namespace jail、`/proc` 后代清理、`setsid` 守护、cgroup/Job Object 之外的 Linux CPU 统计、Docker 挂载与 secret 文件、正式 Unix socket 等只做了函数级/合成测试或静态确认，需 Linux CI 与真实部署验证；Windows 侧 Job Object、junction 链接、输出流式限额等已本机实测。G-F04 的 Docker 非代码路径在本机通过 monkeypatch 捕获命令 + 真实 `grade.py --stdin-grade` 子进程验证脱敏 stage/内存真值，未启动真实 Docker daemon；G-F09 的 `/work` bind mount 无原生磁盘配额，依赖 `fsize=256MB`、`/tmp` tmpfs 512MB 与宿主存储驱动；Windows 无 symlink 权限时 G-F07/G-F04 的符号链接拒绝用例 skip（硬链/越界/非普通文件用例已执行），由 POSIX CI 覆盖。
-4. **真实 GitHub Actions/Release/Docker 构建**：CI/release YAML 已用 PyYAML 解析并在本地执行了内联校验脚本/打包/N20 变异；未在 GitHub 上真正运行；Docker 固定版本 `DSH_VERSION=0.2.2-rc.5` 等取自审计验收记录，registry 拉取、基础镜像 digest、apt/npm 传递依赖漂移仍未锁定（`docker/README.md` 已记录）。新增 mem-bench 两矩阵 job 进入 `ci_verdict`（6→8），首次发版前需全绿。
+3. **Linux/Docker 路径：CI 已验证，但真实部署仍有边界**：本机为 Windows（无 Docker daemon/WSL/root），故未在本机直接运行 Linux 专属路径；但 PR #7 的 GitHub Actions 已在 Ubuntu 24.04 实际执行并通过：mem-bench 全量 **559 pass/1 skip**（启用非特权 userns 后 R-01/R-02 namespace jail 用例真实运行通过；唯一 skip 是 Windows `.cmd` 测试），根 pytest 3.12/3.9、POSIX 符号链接/CPU 用例、Docker 镜像构建校验与双平台严格合并全部通过。仍需在真实部署验收的边界：真实 `docker run` 判分链路（G-F04 非代码脱敏 stage/stdin 真值）本机与 CI 由单测 monkeypatch + 真实 `grade.py --stdin-grade` 子进程覆盖，未启动真实 Docker daemon 执行完整判分；G-F09 的 `/work` 为 bind mount，无 Docker 原生磁盘配额，依赖 `fsize=256MB`、`/tmp` tmpfs 512MB 与宿主存储驱动；正式 Unix socket/secret 挂载、发布环境中的 POSIX CPU 统计/cgroup、Windows Job Object/junction/流式限额已本机实测或需部署复核。
+4. **GitHub Actions / Release**：PR #7 的 CI 已在 GitHub 真实运行并通过全部 **10/10** 项检查（run `49961098411`，提交 `759e38b`；见 4.2）；`release.yml` 的 tag 触发/实际发布链路尚未发版验证（其 mem-bench job 已同步启用 userns 与失败日志上传，需在正式 tag 上完成首次全绿）。Docker 固定版本 `DSH_VERSION=0.2.2-rc.5` 等取自审计验收记录，registry 拉取、基础镜像 digest、apt/npm 传递依赖漂移仍未锁定（`docker/README.md` 已记录）。新增 mem-bench 两矩阵 job 进入 `ci_verdict`（6→8），首次发版前需 CI 全绿。
 5. **真实模型/真实 DSH/候选插件/公网来源浏览器未测**：所有测试为离线 mock/本地回环/合成数据；mem-lab 的 Chrome 浏览器 UI 测试默认必需（`LAB_ALLOW_NO_CHROME=1` 仅显式豁免）；真实 DSH 插件 `mnemon` 的 delete 工具实际名称/数据目录位置、真实插件桥兼容性仍需部署确认；归属策略改为未知返回 `null` 可能提高历史 boundary 计数（是诚实的下界启发式）。
 6. **数据一致性剩余说明**：`office-ssb-37462` 未判分差异 F2 与 I4:I6/J4:J6 是上游参考解辅助格；`33722` 的边框/对齐/格式要求超出 `ssb_cells` 值判分语义；`57113` A1 尾部空格、`59902` I6、`382-29` Employee 表公式缓存丢失是 golden 非判分格残留，不影响 pass/fail；`build_public.py` 仅同步 `answer_position`，未来从 raw 重建仍需按注释复核题面措辞。
 7. **S-F1 兼容取舍**：普通 `.jsonl` 中不以 `{` 开头的非空行仍按旧行为忽略；仅 `{` 开头但解析失败的行记 `bad_jsonl_line`。严格拒绝所有非 JSON 非空行可后续收紧。
@@ -212,7 +216,7 @@
 
 - **代码与数据**：`dsh-bench-audit/repo` 工作树（分支 `audit-fixes-round1`）包含本报告所述全部代码、题包、答案桶、清单、CI、文档与测试修改；测试与审计证据日志在 `dsh-bench-audit/work/{lead,grading-fixes,runtime-fixes,stats-fixes,membench-core,membench-harness,memlab,meta,corpus,verifier}`。
 - **审计成果文件**：原审计报告 `AUDIT_REPORT.zh-CN.md` 与 `findings/` 保持完整；本报告 `AUDIT_REMEDIATION_REPORT.zh-CN.md`；逐条追踪表 `REMEDIATION_TRACKER.md`。
-- **提交状态**：全部代码、题包、测试与文档变更已提交到本地分支 `audit-fixes-round1`（基线 `9f81509`），未推送远端；提交后 `git status` 干净。具体提交哈希见最终答复（`git log -1`）。
+- **提交状态**：变更已推送到远端分支 `origin/audit-fixes-round1` 并发起 PR #7（https://github.com/LarryE135/dsh-bench/pull/7 ，base `main`，基线 `9f81509`）。修复提交包括 `1e1ceb3`（主体）、`481e3d4`（RT-07 竞态 + CI 失败日志）、`759e38b`（跨平台 CI 修复）；本报告与 CHANGELOG 的 CI 复验更新随后提交到同一 PR 分支。PR 的全部 10 项检查通过、`MERGEABLE/CLEAN`，未合并到 `main`；最终 head 与工作树状态见最终答复及 PR 页面。
 - **报告入库**：本报告同步收录于 `docs/audit-remediation-v1.3.1.md`；逐条追踪表 `REMEDIATION_TRACKER.md` 保留在 `dsh-bench-audit/` 供核对。
 - **复现建议**：Linux 环境按 `.github/workflows/ci.yml` 跑全量（含 mem-bench 矩阵与严格合并、JS selftest、mem-lab Chrome 行为、Docker check）；Windows 按本报告命令设置 `PYTHONUTF8=1` 运行根 pytest 与 mem-bench `check-modules`。
 
