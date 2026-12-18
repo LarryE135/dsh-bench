@@ -484,7 +484,14 @@ def analyze_events(events):
             if not sseqs:
                 sr = d.get("shadowedRange") or e.get("shadowedRange")
                 if isinstance(sr, dict) and sr.get("start") is not None:
-                    sseqs = [sr["start"]] if sr.get("end") in (None, sr["start"]) else [sr["start"], sr["end"]]
+                    rstart, rend = sr.get("start"), sr.get("end", sr.get("start"))
+                    # shadowedRange 是闭区间 [start, end]；只取端点会把中间被裁切的工具结果漏算，
+                    # 并使中间重读识别与等价的 shadowedSeqs 列表不一致。
+                    if (type(rstart) is int and type(rend) is int and rstart <= rend
+                            and rend - rstart <= 100000):
+                        sseqs = list(range(rstart, rend + 1))
+                    else:
+                        sseqs = [rstart] if rend in (None, rstart) else [rstart, rend]
             if not isinstance(sseqs, list):
                 sseqs = [sseqs]
             already = bool(sseqs) and all(sq in pruned_seqs for sq in sseqs)

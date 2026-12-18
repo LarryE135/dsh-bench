@@ -28,8 +28,10 @@ def _read(name):
 
 
 def _cut(s, marker):
-    i = s.find(marker)
-    return s[:i] if i >= 0 else s
+    # 只把行首的固定交付说明当作要替换的模板指令。题面正文里引用/举例的同一句话
+    # （例如“审核这份作业要求：‘……’”）不是交付指令，不能从那里截断题干与指纹。
+    m = re.search(r"(?m)^[ \t]*" + re.escape(marker), s)
+    return s[:m.start()] if m else s
 
 
 def ssb_range_text(task):
@@ -46,6 +48,9 @@ def ssb_range_text(task):
 def body_and_vars(task):
     """返回（清理后的正文, 模板变量）。每条规则都对应原题面里的一种固定写法。"""
     s, g, v = task["prompt"], task["grader"], {}
+    if task.get("prompt_raw"):
+        # 已是最终题面：原样保留，不再做任何模板裁剪。
+        return s, v
     if g.startswith("lcb_"):
         s = re.sub(r"^编程题：[^\n]*\n+", "", s)  # 原标题行（有的是数字编号，没有信息量）
         s = _cut(_cut(s, "请补全当前目录 solution.py"), "请在当前目录写 solution.py")

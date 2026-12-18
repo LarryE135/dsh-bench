@@ -332,7 +332,7 @@ def test_s09_sign_test_aggregates_repeats_by_item(tmp_path):
     paired_runs(tmp_path, 3, reps=5, flip={0})
     p = report(tmp_path)[0]["paired"][0]
     assert (p["mcnemar_b"], p["mcnemar_c"]) == (0, 1)
-    assert p["mcnemar_unit"] == "item" and p["mcnemar_p"] == 1.0
+    assert p["mcnemar_unit"] == "cluster" and p["mcnemar_p"] == 1.0
     assert analyze.sign_test_by_item([(1.0, 0.0)] * 6 + [(0.4, 0.4)]) == (6, 0, analyze.mcnemar_exact(6, 0))
 
 
@@ -606,4 +606,4 @@ def test_html_reads_wrapped_scorecard_and_new_headers():
                                                                  "adjust_label": scorecard.ADJUST_LABEL["none"]})
     payload = json.loads(re.search(r'id="report-data" type="application/json">(.*?)</script>', page, re.S).group(1))
     assert set(payload["scorecard"]["axes"]) == {"std", "ptc"}
-    assert "按题符号检验 b/c, p" in page and "样本不足" in page and "评分卡多重比较" in page
+    assert "按独立簇符号检验 b/c, p" in page and "样本不足" in page and "评分卡多重比较" in page

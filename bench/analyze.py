@@ -90,6 +90,7 @@ def load_price(path):
 EXCLUDED = []
 BLOCKED = {}
 SUPERSEDED = {}  # arm -> 被较新的「排除类」记录覆盖掉的旧有效成绩条数（审计 S-11）
+SCORE_CONFLICTS = []  # 同格、同时间戳但评分/版本矛盾；不能按文件行序决定采信哪条
 _SEEN = {}  # 去重用 (arm, task, task_sha, rep) -> 最新记录
 VERSIONED = {}  # arm -> {(task_id, task_sha, rep): rec}，完整保留不同题目版本
 INPUT_TOKEN_FIELDS = ("hit", "miss", "write_5m", "write_1h")
@@ -128,24 +129,54 @@ def pre_pass_rates(paths, arm=None, experiment=None):
     rows = [r for r in rows if provenance.experiment_id(r) == selected]
     if len({r.get("arm") for r in rows if r.get("arm")}) > 1:
         raise SystemExit("预跑输入包含多个臂，请用 --arm 指定基准臂")
-    latest, newest = {}, {}
-    for i, r in enumerate(rows):
+    latest, ties = {}, defaultdict(list)
+    for r in rows:
         tid, sha = r["task_id"], task_version(r)
         key = (tid, sha, outcomes.checked_rep(r) if "rep" in r else None)
         stamp = outcomes.stamp(r)
-        if key not in latest or stamp >= outcomes.stamp(latest[key]):
+        prev = latest.get(key)
+        if prev is None or stamp > outcomes.stamp(prev):
             latest[key] = r
-        if tid not in newest or (stamp, i) > newest[tid][:2]:
-            newest[tid] = (stamp, i, sha)
+            ties.pop(key, None)
+        elif stamp == outcomes.stamp(prev):
+            ties.setdefault(key, [prev]).append(r)
+    ambiguous_tids = set()
+    # 同一格同一时间的重复记录：相同评分可去重；矛盾评分不能由 JSONL 行序决定，整题退出预跑口径。
+    for (tid, sha, rep), rs in ties.items():
+        sigs = set()
+        for r in rs:
+            nr = outcomes.normalize(r)
+            sigs.add((is_usable(r), nr.get("pass"), nr.get("frac"), nr.get("graded"), nr.get("status"),
+                      nr.get("grade_status"), provenance.grading_key(nr)))
+        if len(sigs) > 1:
+            ambiguous_tids.add(tid)
+            print(f"⚠ 预跑记录 {tid}（第 {rep} 遍）时间戳相同但评分矛盾，无法确定最新成绩；该题不参与预跑口径，请先重评或修正时间戳",
+                  file=sys.stderr)
+    # 同一题号的最新时间戳对应多个题目版本（即使分数相同）也不能按行序任选一个。
+    newest_stamp, newest_versions = {}, defaultdict(set)
+    for (tid, sha, _), r in latest.items():
+        stamp = outcomes.stamp(r)
+        if tid not in newest_stamp or stamp > newest_stamp[tid]:
+            newest_stamp[tid] = stamp
+            newest_versions[tid] = {sha}
+        elif stamp == newest_stamp[tid]:
+            newest_versions[tid].add(sha)
+    newest = {}
+    for tid, shas in newest_versions.items():
+        if len(shas) > 1:
+            ambiguous_tids.add(tid)
+            print(f"⚠ 预跑记录 {tid} 的最新时间戳相同但题目版本不同，无法确定最新版本；该题不参与预跑口径，请先重评或修正时间戳",
+                  file=sys.stderr)
+        newest[tid] = (newest_stamp[tid], next(iter(shas)))
     by_task = defaultdict(list)
     criteria = defaultdict(set)
     for (tid, sha, _), r in latest.items():
-        if newest[tid][2] == sha and is_usable(r):
+        if tid not in ambiguous_tids and newest[tid][1] == sha and is_usable(r):
             by_task[tid].append(outcomes.normalize(r)["pass"])
             criteria[tid].add(provenance.grading_key(r))
     if any(len(v) > 1 for v in criteria.values()):
         raise SystemExit("同题预跑记录含多套评分标准，请先重评")
-    return {tid: (newest[tid][2], values) for tid, values in by_task.items()}
+    return {tid: (newest[tid][1], values) for tid, values in by_task.items()}
 
 
 def task_version(r):
@@ -260,6 +291,9 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
     recorded_total = 0.0
     repriced_total = 0.0
     has_recorded = False
+    n_recorded = 0
+    n_repriced = 0
+    n_missing_tokens = 0
     for k, r in snap_recs.items():
         nr = dict(r)
         if not nr.get("usage_missing") and isinstance(nr.get("usage"), dict) and nr["usage"]:
@@ -267,9 +301,15 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
             if _nonnegative_number(orig_u.get("cost")):
                 recorded_total += float(orig_u["cost"])
                 has_recorded = True
-            nr["usage"] = reprice_usage(orig_u, price)
-            if _nonnegative_number(nr["usage"].get("cost")):
+                n_recorded += 1
+            # 只有同时具备 hit/miss/out（及合法写入分类）的记录才真正能按当前价表重算。
+            # 旧快照只有 cost 小计时，原值仍是快照币种，绝不能把它加进当前币种的重算总额。
+            complete_tokens = (all(_nonnegative_number(orig_u.get(t)) for t in ("hit", "miss", "out"))
+                               and all(_nonnegative_number(orig_u.get(t, 0)) for t in ("write_5m", "write_1h")))
+            nr["usage"] = reprice_usage(orig_u, price) if complete_tokens else orig_u
+            if complete_tokens and _nonnegative_number(nr["usage"].get("cost")):
                 repriced_total += float(nr["usage"]["cost"])
+                n_repriced += 1
         # 旧快照只有费用小计、缺分类 token 时，不能沿用旧价或当作零费用。
         u = nr.get("usage") or {}
         if not isinstance(u, dict) or not all(_nonnegative_number(u.get(key)) for key in ("hit", "miss", "out", "cost")) or not all(
@@ -283,8 +323,18 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
         sp_str = "/".join(f"{k}={snap_price.get(k)}" for k in price_keys)
         cp_str = "/".join(f"{k}={price_with_writes.get(k)}" for k in price_keys)
         sc_lbl = snap_cur or "未记录"
-        rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f} → 按当前价表重算为 {cur_cur}{repriced_total:.4f}）"
-                    if has_recorded else "")
+        if has_recorded and n_repriced == n_recorded:
+            rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f}（{n_recorded} 条）"
+                        f" → 按当前价表重算为 {cur_cur}{repriced_total:.4f}）")
+        elif has_recorded and n_repriced:
+            rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f}（{n_recorded} 条）；"
+                        f"其中仅 {n_repriced}/{len(snap_recs)} 条有完整 Token 分类，按当前价表重算为 {cur_cur}{repriced_total:.4f}；"
+                        "缺分类的旧账不参与重算、不混加币种，费用比仅按可计价子集核对）")
+        elif has_recorded:
+            rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f}（{n_recorded} 条），"
+                        "但均缺完整 Token 分类，无法按当前价表重算；不混加币种，费用比不纳入这些旧账）")
+        else:
+            rec_part = ""
         note = (f"⚠ 基线快照价表/币种与当前配置不一致（快照：{sc_lbl} [{sp_str}]；当前：{cur_cur} [{cp_str}]），"
                 f"已按当前统一价表重算基线费用以保证费用比可比{rec_part}")
     return repriced, note, (round(recorded_total, 4) if (has_recorded and (price_changed or cur_changed)) else None)
@@ -303,10 +353,14 @@ def versioned_map_from_records(recs):
     return out
 
 
-def item_clusters(*maps):
+def item_clusters(*maps, only=None):
     clusters = {}
     for records in maps:
         for (tid, sha, _), row in records.items():
+            # only=有效配对题：未配对/单臂/评分标准不一致的题不参与报告判定，
+            # 它们的题簇声明冲突不应阻断整份报告。
+            if only is not None and (tid, sha) not in only:
+                continue
             declared = row.get("cluster")
             if declared:
                 key = (tid, sha)
@@ -329,7 +383,7 @@ def compatible_items(*maps):
 
 
 def paired_clusters(common, *maps):
-    declared = item_clusters(*maps)
+    declared = item_clusters(*maps, only=set(common))
     return {key: declared.get(key, suites.cluster_of(key[0])) for key in common}
 
 
@@ -569,6 +623,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     BLOCKED.clear()
     _SEEN.clear()
     VERSIONED.clear()
+    SCORE_CONFLICTS.clear()
     res = defaultdict(dict)  # arm -> (task, rep) -> rec（兼容旧接口）
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
@@ -591,6 +646,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     # 反过来做的话，较新的 leak_blocked / grader_error / dry 记录被排除后，较旧的有效成绩会顶上来继续计分。
     SUPERSEDED.clear()
     previously_usable = defaultdict(set)
+    tied = defaultdict(list)
     for r in live:
         if provenance.experiment_id(r) != selected:
             continue
@@ -600,7 +656,24 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         prev = _SEEN.get(vkey)
         if prev is not None and outcomes.stamp(r) < outcomes.stamp(prev):
             continue
+        if prev is not None and outcomes.stamp(r) == outcomes.stamp(prev):
+            tied.setdefault(vkey, [prev]).append(r)
+        elif prev is None or outcomes.stamp(r) > outcomes.stamp(prev):
+            tied.pop(vkey, None)
         _SEEN[vkey] = r
+    conflict_keys = set()
+    for vkey, rs in tied.items():
+        sigs = set()
+        for row in rs:
+            nr = outcomes.normalize(row)
+            sigs.add((is_usable(row), nr.get("pass"), nr.get("frac"), nr.get("graded"), nr.get("status"),
+                      nr.get("grade_status"), provenance.grading_key(nr)))
+        if len(sigs) > 1:
+            conflict_keys.add(vkey)
+            # 稳定选择：与输入行序无关；仅作展示，不用于正式结论。
+            _SEEN[vkey] = min(rs, key=lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str))
+            SCORE_CONFLICTS.append({"arm": vkey[0], "task_id": vkey[1], "task_sha": vkey[2], "rep": vkey[3],
+                                    "n_records": len(rs), "scores": sorted({str((row.get("pass"), row.get("frac"))) for row in rs})})
     for vkey, r in _SEEN.items():
         r = outcomes.normalize(r)
         if not is_usable(r):
@@ -609,7 +682,9 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             if vkey in previously_usable:
                 SUPERSEDED[r["arm"]] = SUPERSEDED.get(r["arm"], 0) + 1
             continue
-        if len(previously_usable[vkey]) > 1:
+        if vkey in conflict_keys:
+            r = dict(r, multiple_answers=True, score_conflict=True)
+        elif len(previously_usable[vkey]) > 1:
             r = dict(r, multiple_answers=True)
         sha = vkey[2]
         VERSIONED.setdefault(r["arm"], {})[(r["task_id"], sha, r["rep"])] = r
@@ -619,6 +694,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             res[r["arm"]][(r["task_id"], r["rep"])] = r
     use = defaultdict(lambda: defaultdict(float))  # tag -> metric
     req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok)]
+    api_intervals = defaultdict(list)  # tag -> [(start, end)]，同一 tag 的 API 区间取并集
     served = defaultdict(set)  # 每个 tag 的成功请求服务端模型名
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
         for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
@@ -628,7 +704,12 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             dur = u.get("dur_s")
             m["requests"] += 1
             if _nonnegative_number(dur):
-                m["api_s"] += dur
+                ts = u.get("ts")
+                if _nonnegative_number(ts):
+                    api_intervals[u["tag"]].append((float(ts), float(ts) + float(dur)))
+                else:
+                    # 旧日志没有开始时间，无法判断重叠，只能按长度相加并保持旧口径。
+                    m["api_s"] += dur
             else:
                 m["timing_missing_requests"] += 1
             m["tool_calls"] += u.get("tool_calls", 0) or 0
@@ -659,6 +740,24 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             if incomplete or (counts is None and is_ok_http):
                 # 中途断开的请求即使带了部分 usage 也算缺账：费用只是下限，整条运行从费用比与成本图剔除
                 m["usage_missing_requests"] += 1
+    for tag, intervals in api_intervals.items():
+        intervals.sort()
+        merged = []
+        for left, right in intervals:
+            if merged and left <= merged[-1][1]:
+                if right > merged[-1][1]:
+                    merged[-1] = (merged[-1][0], right)
+            else:
+                merged.append((left, right))
+        use[tag]["api_s"] += sum(right - left for left, right in merged)
+    windows_by_tag = {}
+    for _arm, _vmap in VERSIONED.items():
+        for _r in _vmap.values():
+            _tag = outcomes.usage_tag(_r)
+            _wins = _r.get("attempt_windows")
+            if _tag and isinstance(_wins, list) and _wins and all(
+                    isinstance(w, (list, tuple)) and len(w) == 2 and all(_nonnegative_number(x) for x in w) for w in _wins):
+                windows_by_tag[_tag] = [(float(a), float(b)) for a, b in _wins]
     for tag, seq in req_seq.items():
         seq.sort(key=lambda x: x[0])
         prompts = [x[1] for x in seq]
@@ -667,9 +766,17 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         m["peak_prompt"] = max(prompts) if prompts else 0.0
         # 代理侧可观测的早压缩代理信号：单次运行内 prompt token 突然回落 >25%（且前值 >= 8k）
         comp = 0
-        for prev, cur in zip(prompts, prompts[1:]):
-            if prev >= 8000 and cur < prev * 0.75:
-                comp += 1
+        windows = windows_by_tag.get(tag)
+        prev = None; prev_attempt = None
+        for ts, cur in seq:
+            attempt_idx = None
+            if windows:
+                attempt_idx = next((i for i, (a, b) in enumerate(windows) if a <= ts <= b), None)
+            # 有 attempt 窗口时只在同一 attempt 内比较；跨 attempt/重试的上下文下降不是压缩。
+            if prev is not None and (not windows or (attempt_idx is not None and attempt_idx == prev_attempt)):
+                if prev >= 8000 and cur < prev * 0.75:
+                    comp += 1
+            prev = cur; prev_attempt = attempt_idx
         m["compactions"] = float(comp)
     for arm, vmap in VERSIONED.items():
         for r in vmap.values():
@@ -750,6 +857,36 @@ def bootstrap_clusters(clusters, n=10000, seed=20261103, conf=None):
         return float("nan"), float("nan")
     q = (1 - (CONF if conf is None else conf)) / 2
     vals.sort(); return vals[int(q * len(vals))], vals[int((1 - q) * len(vals)) - 1]
+
+
+def bootstrap_ratio(items, numerator, denominator, n=10000, seed=20261103, conf=None):
+    """按题重抽的“总量比”区间，显式保留分母为 0 的重抽，不静默丢样本。
+
+    分母 0 且分子正 → 比值 +∞；0/0 → 未定义。只要存在未定义重抽，整个区间就不可估计；
+    存在 +∞ 质量时按扩展分布取分位（上界可能是 +∞）。返回 (lo, hi, info)。
+    """
+    rng = random.Random(seed); finite = []; pos_over_zero = zero_over_zero = 0
+    for _ in range(n):
+        s = [items[rng.randrange(len(items))] for _ in items]
+        a = sum(numerator(x) for x in s); b = sum(denominator(x) for x in s)
+        if b > 0:
+            finite.append(a / b)
+        elif a > 0:
+            pos_over_zero += 1
+        else:
+            zero_over_zero += 1
+    info = {"draws": n, "finite": len(finite), "positive_over_zero": pos_over_zero,
+            "zero_over_zero": zero_over_zero, "finite_support": sorted(set(finite))}
+    if zero_over_zero or not finite:
+        return float("nan"), float("nan"), info
+    vals = sorted(finite) + [float("inf")] * pos_over_zero
+    q = (1 - (CONF if conf is None else conf)) / 2
+
+    def pick(p):
+        # 最近秩分位：ceil(p*N)-1；对 4 个重抽的 97.5% 上界取最大值而不是倒数第二小。
+        return vals[max(0, min(len(vals) - 1, int(math.ceil(p * len(vals))) - 1))]
+
+    return pick(q), pick(1 - q), info
 
 
 def pct(vals, p):
@@ -923,7 +1060,7 @@ def build_disagreement_rows(res, base_name):
         VA = versioned_map_from_records(res[arm])
         common, _, _, _ = pair_versioned(VA, VB)
         rows = []
-        declared = item_clusters(VA, VB)
+        declared = item_clusters(VA, VB, only=set(common))
         for tid, sha in common:
             ars = [v for (t, s, _), v in VA.items() if t == tid and s == sha]
             brs = [v for (t, s, _), v in VB.items() if t == tid and s == sha]
@@ -1132,6 +1269,27 @@ def sign_test_by_item(items):
     b = sum(1 for x, y in items if x > y + 1e-12)
     c = sum(1 for x, y in items if y > x + 1e-12)
     return b, c, mcnemar_exact(b, c)
+
+
+def sign_test_by_cluster(cluster_task_diffs):
+    """描述性符号检验的独立单位是题簇，不是题数或版本数。
+
+    cluster_task_diffs: {cluster: {task_id: [diff, ...]}}。同一题号的多遍/多版本先平均为一票，
+    同一簇内各题再等权平均为一票；簇均值高记 b、低记 c、相等不计。
+    """
+    votes = []
+    for tasks in cluster_task_diffs.values():
+        means = [sum(v) / len(v) for v in tasks.values() if v]
+        if means:
+            votes.append(sum(means) / len(means))
+    b = sum(1 for x in votes if x > 1e-12)
+    c = sum(1 for x in votes if x < -1e-12)
+    return b, c, mcnemar_exact(b, c)
+
+
+def _fmt_p(p):
+    """小 p 不能四舍五入成 0：>=0.001 用三位小数，更小用三位有效数字的科学计数。"""
+    return f"{p:.3f}" if p >= 0.001 else f"{p:.3g}"
 
 
 def chance_corrected_accuracy(records, floor):
@@ -1391,6 +1549,13 @@ def main():
              "按最新一条处理，已不再计分")
         report_data["meta"]["warnings"].append(w)
         L.append(f"> ⚠ {w}\n")
+    report_data["meta"]["score_conflicts"] = list(SCORE_CONFLICTS)
+    for conflict in SCORE_CONFLICTS:
+        w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）有 {conflict['n_records']} 条"
+             "同格、同时间戳记录但评分矛盾（" + " / ".join(conflict["scores"]) + "）；"
+             "无法确定应采信哪条，已标记同格冲突：描述性展示按稳定顺序取一条，不代表判定，正式结论拒绝该对照。")
+        report_data["meta"]["warnings"].append(w)
+        L.append(f"> ⚠ {w}\n")
     if len({tuple(h) for h in hosts.values()}) > 1 or any(len(h) > 1 for h in hosts.values()):
         _pw = ("各臂的运行平台不一致或混了多个平台。DSH 桌面端（Windows）与 WSL 在编程题上的得分本身就有差距，"
                "混在一起比会把平台差异算成插件差异。请用 --platform 分开出报告。")
@@ -1569,12 +1734,13 @@ def main():
             L.append(f"\n> {len(candidates)} 个候选臂相对同一基线，主终点采用 Bonferroni 校正："
                      f"整组 {CONF:.2%}，每个候选臂的判定区间 {level}。费用、token、敏感性及近似功效仍按标称水平描述。\n")
         L.append(f"\n## 与「{a.base}」的配对比较（非劣效界限 −{a.margin:g} 分）\n")
-        L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {level} CI | 簇级 {level} CI | 非劣效? | 按题符号检验 b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
+        L.append(f"| 臂 | 配对题数(簇数) | Δ正确率(分) | 题级 {level} CI | 簇级 {level} CI | 非劣效? | 按独立簇符号检验 b/c, p | 总 token 比 [CI] | 费用比 [CI] | 费用比·不计缓存 | 耗时比 |")
         L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         power_notes, time_notes = [], []
         base_counts = Counter((tid, sha) for tid, sha, _ in base)
         miss_usage_notes = []
         cluster_warn = []
+        ratio_warn = []
         sample_warn = []
         sha_warn = []
         rubric_warn = []
@@ -1652,8 +1818,10 @@ def main():
             d = sum(x[0] - x[1] for x in acc_items) / len(acc_items) * 100
             lo, hi = bootstrap(acc_items, lambda s: sum(x[0] - x[1] for x in s) / len(s) * 100, conf=decision_conf)
             by_cluster = defaultdict(list)
+            cluster_task_diffs = defaultdict(lambda: defaultdict(list))
             for item, cluster in paired_clusters(common, A, B).items():
                 by_cluster[cluster].append((pa[item], pb[item]))
+                cluster_task_diffs[cluster][item[0]].append(pa[item] - pb[item])
             n_clusters = len(by_cluster)
             clo_c, chi_c = bootstrap_clusters(list(by_cluster.values()), conf=decision_conf)
             power = None
@@ -1702,12 +1870,20 @@ def main():
                 _d2 = sum(q[0] - q[1] for q in _it) / len(_it) * 100
                 _l2, _h2 = bootstrap(_it, lambda s: sum(q[0] - q[1] for q in s) / len(s) * 100)
                 SENS.append((arm, len(_t2), len(_okk), _d2, _l2, _h2, len(common) - len(_t2)))
-            b, c, mp = sign_test_by_item(acc_items)
+            b, c, mp = sign_test_by_cluster(cluster_task_diffs)
+            tok_info = cost_info = None
             if cost_items:
                 tr = ratio(sum(x[2] for x in cost_items), sum(x[3] for x in cost_items))
-                tlo, thi = bootstrap(cost_items, lambda s: sum(x[2] for x in s) / sum(x[3] for x in s))
+                tlo, thi, tok_info = bootstrap_ratio(cost_items, lambda x: x[2], lambda x: x[3])
                 cr = ratio(sum(x[0] for x in cost_items), sum(x[1] for x in cost_items))
-                clo, chi = bootstrap(cost_items, lambda s: sum(x[0] for x in s) / sum(x[1] for x in s))
+                clo, chi, cost_info = bootstrap_ratio(cost_items, lambda x: x[0], lambda x: x[1])
+                for _label, _info in (("token", tok_info), ("费用", cost_info)):
+                    if _info and (_info["positive_over_zero"] or _info["zero_over_zero"]):
+                        ratio_warn.append(
+                            f"{arm} 对 {a.base} 的{_label}比值 bootstrap：{_info['draws']} 次重抽中 "
+                            f"{_info['positive_over_zero']} 次分母为 0 且分子为正（比值 +∞），"
+                            f"{_info['zero_over_zero']} 次为 0/0 未定义；这些重抽没有被静默丢弃，"
+                            "区间按扩展分布计算（上界可能无界或不可估计），不能当作有限区间。")
                 na = per_item(Aok, lambda r: r["usage"].get("cost_nocache", 0))
                 nb = per_item(Bok, lambda r: r["usage"].get("cost_nocache", 0))
                 nr = ratio(sum(na.values()), sum(nb.values()))  # 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
@@ -1723,19 +1899,28 @@ def main():
                 "decision_conf": decision_conf, "design_issues": issues,
                 "delta_pp": round(d, 2), "item_ci": [_jnum(round(lo, 2)), _jnum(round(hi, 2))],
                 "cluster_ci": [_jnum(round(clo_c, 2)), _jnum(round(chi_c, 2))],
-                "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": round(mp, 4), "mcnemar_unit": "item",
+                "non_inferior": ni, "mcnemar_b": b, "mcnemar_c": c, "mcnemar_p": mp, "mcnemar_unit": "cluster",
                 "tok_ratio": _jnum(round(tr, 4)), "tok_ci": [_jnum(round(tlo, 4)), _jnum(round(thi, 4))],
                 "cost_ratio": _jnum(round(cr, 4)), "cost_ci": [_jnum(round(clo, 4)), _jnum(round(chi, 4))],
+                "tok_ci_info": tok_info, "cost_ci_info": cost_info,
                 "cost_nocache_ratio": _jnum(round(nr, 4)), "wall_ratio": _jnum(round(wr, 4)),
             })
-            tok_cell = f"{tr:.2f} [{tlo:.2f}, {thi:.2f}]" if math.isfinite(tr) else "-"
-            cost_cell = f"{cr:.2f} [{clo:.2f}, {chi:.2f}]" if math.isfinite(cr) else "-"
+            def _ratio_cell(point, lo, hi):
+                if not math.isfinite(point):
+                    return "-"
+                if math.isfinite(lo) and math.isfinite(hi):
+                    return f"{point:.2f} [{lo:.2f}, {hi:.2f}]"
+                if math.isfinite(lo) and math.isinf(hi):
+                    return f"{point:.2f} [{lo:.2f}, +∞]"
+                return f"{point:.2f} [区间不可估计]"
+            tok_cell = _ratio_cell(tr, tlo, thi)
+            cost_cell = _ratio_cell(cr, clo, chi)
             nr_cell = f"{nr:.2f}" if math.isfinite(nr) else "-"
             wr_cell = f"{wr:.2f}" if math.isfinite(wr) else "-"
             cluster_cell = f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | {cluster_cell} | {ni} | "
-                     f"{b}/{c}, {mp:.3f} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
-        for note in design_notes + time_notes:
+                     f"{b}/{c}, {_fmt_p(mp)} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
+        for note in design_notes + time_notes + ratio_warn:
             warn(note)
         same_pairs = all(s == pair_sets[0] for s in pair_sets) and not absent
         same_billing = all(s == cost_sets[0] for s in cost_sets) and not absent
@@ -1761,7 +1946,7 @@ def main():
         # 题级功效只描述标称水平，不模拟整组决策。
         L.append(f"\n> **读法提示**：唯一的主终点是**配对 Δ正确率**（按题等权）：题级与簇级 {level} bootstrap 区间下限都 > −{a.margin:g} 分、"
                  f"且配对题 ≥ {a.min_items}、独立簇 ≥ {a.min_clusters}，设计一致且非期中诊断时才判「非劣效：是」。主终点按候选臂数控制多重比较。"
-                 "token/费用/耗时比、按题符号检验（同一道题的多遍先取平均）、分维度表和评分卡的综合分与各能力轴都是**描述性**的，"
+                 "token/费用/耗时比、按独立簇符号检验（同一题的多遍/多版本先合并，再按簇聚合）、分维度表和评分卡的综合分与各能力轴都是**描述性**的，"
                  "各自一个区间、未做多重比较校正，不要从中挑一条「显著」的轴下结论（评分卡可用 --adjust holm 做族错误率控制）。\n")
         L.extend(power_notes)
         if len(report_data["paired"]) == 1:
