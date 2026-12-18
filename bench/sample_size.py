@@ -115,5 +115,22 @@ if __name__ == "__main__":
     for m in (2, 3, 5, 8):
         row = [power(base, r, m / 100, a.sims) for r in (1, 2, 3, 5)]
         print(f"   {m:>2}      " + "  ".join(f"{x:.2f}" for x in row))
-    print("\n若真实恰好掉 5 分（Δ=−5，正好在界限上），r=3 时被误判为“非劣效”的概率（应≈2.5%）：", power(base, 3, .05, a.sims, delta=-.05))
-    print("若真实掉 3 分（Δ=−3），r=3、margin 5 时能证明非劣效的把握：", power(base, 3, .05, a.sims, delta=-.03))
+    def effective_delta(delta):
+        # 候选成功率被截断在 [0,1] 后，实际降幅不再等于名义目标；报告必须写实际值。
+        return statistics.fmean(min(1.0, max(0.0, p + delta)) - p for p in base)
+
+    eff5 = effective_delta(-.05)
+    if abs(eff5 + .05) < 1e-12:
+        print("\n若真实恰好掉 5 分（Δ=−5，正好在界限上），r=3 时被误判为“非劣效”的概率（应≈2.5%）：",
+              power(base, 3, .05, a.sims, delta=-.05))
+    else:
+        print(f"\n若名义目标掉 5 分（Δ=−5），因候选成功率下限截断为 0，实际平均仅掉 {abs(eff5)*100:.4g} 分"
+              f"（Δ={eff5*100:.4g}pp，不是 −5pp），r=3 时被误判为“非劣效”的概率：",
+              power(base, 3, .05, a.sims, delta=-.05))
+    eff3 = effective_delta(-.03)
+    if abs(eff3 + .03) < 1e-12:
+        print("若真实掉 3 分（Δ=−3），r=3、margin 5 时能证明非劣效的把握：", power(base, 3, .05, a.sims, delta=-.03))
+    else:
+        print(f"若名义目标掉 3 分（Δ=−3），因候选成功率下限截断为 0，实际平均仅掉 {abs(eff3)*100:.4g} 分"
+              f"（Δ={eff3*100:.4g}pp），r=3、margin 5 时能证明非劣效的把握：",
+              power(base, 3, .05, a.sims, delta=-.03))

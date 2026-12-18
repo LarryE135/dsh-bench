@@ -306,8 +306,10 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
             loaded = analyze.load(td, analyze.PRICE_DEFAULT)
             dg = analyze.diagnostics(loaded["ptc"])
             self.assertEqual(dg["comp_n"], 1)
-            self.assertAlmostEqual(dg["api_h"], 25.0 / 3600.0, places=6)
-            self.assertAlmostEqual(dg["local_h"], 15.0 / 3600.0, places=6)
+            # API 区间取并集：p1 的 [1,9] 与 [2,9] 重叠只算 8 秒，p2 的 [3,13] 算 10 秒；
+            # 不能把重叠请求的时长相加（旧口径 25 秒会高估 API、低估本地工具耗时）。
+            self.assertAlmostEqual(dg["api_h"], 18.0 / 3600.0, places=6)
+            self.assertAlmostEqual(dg["local_h"], 22.0 / 3600.0, places=6)
             md = analyze.build_disagreements_md(loaded, "std")
             self.assertIn("code-repo-ledger-0", md)
             self.assertNotIn("pipe-batch-logagg-0", md)

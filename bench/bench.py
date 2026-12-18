@@ -1136,6 +1136,10 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
     ext = is_external_dir(tdir)
     host = isolation.host_platform(cfg)
 
+    want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
+    if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
+        raise SystemExit("运行计划有重复的臂、题或遍次")
+
     def matches(r):
         if provenance.experiment_id(r) != exp:
             return False
@@ -1150,10 +1154,9 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
                 raise SystemExit(f"{tid} 的题目指纹缺失或已改变。请恢复原题库或改用独立副本，不自动重新付费作答。")
         return _rec_matches_suite(r, sha, sources, ext)
 
-    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches, for_resume=True)
-    want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
-    if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
-        raise SystemExit("运行计划有重复的臂、题或遍次")
+    # 续跑保护只针对本次排程内的格。排程外（例如只跑 rep0 时遗留的 rep9）旧冲突/未知状态
+    # 单独留账诊断，不能阻止当前计划的格启动，也不应被当成本次输入。
+    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches, for_resume=True, only_keys=want)
     pending = set()
     for k in want:
         old = latest.get(k)
@@ -1392,9 +1395,10 @@ def _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks):
     # 按结果文件对账，而不是按“这一次调用跑了几道”。
     # 旧做法用本次计数，续跑时（大部分题已完成被跳过）必然误报“少跑”；历史上的 crash 行修好重跑后也会永久报错；
     # 而 leak_blocked/dry 也被算成“完成”。这里以每个 (臂, 题, 重复) 的**最后一条**记录为准，只有真正判过分才算完成。
-    last = latest_records(out_dir, prefer_attempt=mode != "inline", predicate=lambda r: (
-        provenance.experiment_id(r) == experiment["id"] and _rec_matches_suite(r, want_sha, want_src, is_ext)))
     want = [(arm, t["task_id"], rep) for arm, reps in plan for rep in reps for t in tasks]
+    last = latest_records(out_dir, prefer_attempt=mode != "inline", predicate=lambda r: (
+        provenance.experiment_id(r) == experiment["id"] and _rec_matches_suite(r, want_sha, want_src, is_ext)),
+        only_keys=set(want))
     missing = [k for k in want if k not in last]
     bad = {}
     for k in want:
@@ -1743,7 +1747,8 @@ def cmd_calibrate(a):
     return rc
 
 
-def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None, for_resume=False):
+def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None, for_resume=False,
+                   only_keys=None):
     """先筛选实验与题库，再按作答时间、重评时间取最新记录。"""
     last, owners = {}, {}
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=prefer_attempt):
@@ -1753,6 +1758,11 @@ def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, 
             continue
         if predicate and not predicate(r):
             continue
+        if only_keys is not None:
+            # 排程外记录在 checked_rep/续跑冲突检查之前就略过；计划内的坏遍号仍由 checked_rep 拒绝。
+            raw_rep = r.get("rep")
+            if type(raw_rep) is not int or (r.get("arm"), r.get("task_id"), raw_rep) not in only_keys:
+                continue
         k = (r.get("arm"), r.get("task_id"), outcomes.checked_rep(r))
         if for_resume:
             last[k] = outcomes.resume_record(last.get(k), r)
@@ -1807,7 +1817,8 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     ambiguous = set()
     recs = latest_records(out_dir, set(exp), prefer_attempt=run_bench.grading_mode(cfg) != "inline", ambiguous_tags=ambiguous,
                           predicate=lambda r:
-                          provenance.experiment_id(r) == experiment_id and _rec_matches_suite(r, want_sha, want_src, is_ext))
+                          provenance.experiment_id(r) == experiment_id and _rec_matches_suite(r, want_sha, want_src, is_ext),
+                          only_keys=want_keys)
     # 审计 R-07：timeout / exitN 是有效的失败样本（graded=True，续跑不重跑），不是“没跑完”。
     # 原来只把 ok 算完成，计划里出现一个 timeout 阶段就永远返回 1，还提示“补齐”，诱导用户用 retry 挑出失败样本重抽。
     have = collections.Counter(); bad = collections.Counter(); miss = collections.Counter(); other = collections.Counter()

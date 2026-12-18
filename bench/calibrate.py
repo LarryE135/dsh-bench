@@ -75,6 +75,16 @@ def main():
         for rep, r in list(rs.items()):
             if not outcomes.usable(r) and "grader_error" not in (r.get("detail") or {}):
                 del rs[rep]
+    # 归档缺失/未评分不是坏题：无法判断它会不会做，不能据此把正式题标成 broken 或让候补顶位。
+    # 先要求恢复答卷并补评；真正的 grader_error 仍按坏题处理。
+    missing_work = sorted(tid for tid, rs in runs.items()
+                          if any(r.get("status") == "work_missing"
+                                 or (r.get("detail") or {}).get("grader_error") == "work_missing"
+                                 for r in rs.values()))
+    if missing_work:
+        print(f"预跑答卷归档缺失或尚未评分：{missing_work}。请先恢复归档并补评，题集与角色保持不变；"
+              "不能把缺归档当作坏题剔除，也不能据此让候补补位。")
+        return 0 if a.dry else 2
     for reason, count in skipped.items():
         print(f"忽略预跑记录 {count} 条（{reason}）")
     incomplete = {tid: sorted(set(range(a.repeats)) - set(rs)) for tid, rs in runs.items()
@@ -104,9 +114,12 @@ def main():
         groups[(t["source"], t.get("stratum"))].append(t)
     final, log = [], []
     for key, ts in sorted(groups.items(), key=lambda kv: str(kv[0])):
-        mains = [t for t in ts if t.get("role") == "main"]
+        # 选题必须按原始设计角色（main/reserve）而不是上一次 --apply 写回的当前角色：
+        # 否则先应用实验 A 的题单会污染随后实验 B 的候补顺序（审计 D03）。
+        origin = lambda t: t.get("calibration_role") or t.get("role", "main")
+        mains = [t for t in ts if origin(t) == "main"]
         # 审计 R-10：只有 reserve/dropped 能补位；suite（插件压测题）等其它角色不参与选题
-        reserves = [t for t in ts if t.get("role") in CALIBRATED_ROLES and t.get("role") != "main"]
+        reserves = [t for t in ts if origin(t) in CALIBRATED_ROLES and origin(t) != "main"]
         reserves.sort(key=lambda t: t["task_id"])
         keep = [t for t in mains if verdict.get(t["task_id"]) in ("easy", "medium")]
         for t in mains:  # 没有预跑记录的正式题（例如预跑后才加入的 GPQA）不再被悄悄剔除：保留并标“未预跑”
@@ -138,6 +151,7 @@ def main():
         for tid, t in tasks.items():
             if t.get("role", "main") not in CALIBRATED_ROLES:
                 continue  # 审计 R-10：suite 等角色的题不归校准管，role/layer 原样保留，也不重写文件
+            t.setdefault("calibration_role", t.get("role", "main"))
             t["role"] = "main" if tid in chosen else "dropped"; t["layer"] = chosen.get(tid, verdict.get(tid))
             dst = os.path.join(t["_task_dir"], "task.json")
             json.dump({k: v for k, v in t.items() if k not in ("_task_dir", "_orig_grader", "_layout")},

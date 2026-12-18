@@ -30,7 +30,7 @@ PROMPT_CANDIDATES = ("任务说明.md", "prompt.md", "PROMPT.md", "instructions.
 # answer_position、answer_sheet、ext、outputs、grader_version、timeout_s……）都进指纹（审计 G-F08）。
 _FP_EXCLUDE = frozenset((
     "task_id", "role", "layer", "role_note", "source", "prompt", "prompt_raw", "title", "dimension",
-    "cluster", "stratum", "batch", "license", "source_id", "version", "grader_cmd",
+    "cluster", "stratum", "batch", "license", "source_id", "version", "grader_cmd", "calibration_role",
 ))
 _HIDDEN_CACHE = {}
 
@@ -250,6 +250,20 @@ def task_fingerprint(task, tdir=None, *, legacy_grader=None):
             except OSError:
                 h.update(b"UNREADABLE")
             h.update(b"\n")
+        # 空目录也会被 stage_workspace 复制进作答环境（例如空的 inbox/ 会影响“目录是否存在”类题目）。
+        # 非空目录的存在已由其中文件相对路径体现；只补哈希空叶目录，避免改变无空目录题目的指纹。
+        empty_dirs = []
+        for root, dirs, files in os.walk(in_dir):
+            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git", "__pycache__"))
+            for d in dirs:
+                dp = os.path.join(root, d)
+                try:
+                    if not os.listdir(dp):
+                        empty_dirs.append(os.path.relpath(dp, in_dir).replace(os.sep, "/"))
+                except OSError:
+                    pass
+        for rel in sorted(empty_dirs):
+            h.update(b"empty-dir\x00" + rel.encode("utf-8") + b"\x00")
     return h.hexdigest()[:16]
 
 

@@ -414,6 +414,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
         extra_atts = []
         removed_count = 0
         gid_changed = 0
+        missing_work_keep = []
         for fp in res_files:
             keep = []
             fp_removed = 0
@@ -432,6 +433,15 @@ def grade_directory(a, cfg, runs, grader_cmd):
                     regrade_skip[reason] = regrade_skip.get(reason, 0) + 1
                 rid = r.get("rid")
                 if not hit:
+                    keep.append(raw)
+                    continue
+                # 缺归档的重评不能把当前有效成绩换成 work_missing。保留旧有效行，另记失败；
+                # 等归档恢复后再显式 --regrade。旧结果本来就没有有效分数时才走原替换流程。
+                rid0 = r.get("rid")
+                archive = os.path.join(runs, "_logs", str(rid0), "work") if rid0 else None
+                if rid0 and not os.path.isdir(archive) and outcomes.usable(r) and not needs_grade(r):
+                    missing_work_keep.append({"rid": rid0, "task_id": r.get("task_id"),
+                                              "reason": "work_missing", "at": time.time()})
                     keep.append(raw)
                     continue
                 if not rid or (rid not in att_rids and r.get("status") == "work_missing"):
@@ -468,6 +478,12 @@ def grade_directory(a, cfg, runs, grader_cmd):
             if regrade_skip["unhashed_skipped"]:
                 parts.append(f"无指纹旧记录跳过 {regrade_skip['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
             print("重评范围隔离：" + "；".join(parts))
+        if missing_work_keep:
+            # 单独的失败账，不改 results/attempts：当前有效版本继续参与报表，失败可审计。
+            for _failed in missing_work_keep:
+                integrity.append_jsonl(os.path.join(runs, "_regrade_failures.jsonl"), _failed)
+            for x in missing_work_keep:
+                print(f"  ! {x['task_id']}（rid={x['rid']}）找不到答卷归档，重评失败；保留原有效成绩，未写入 work_missing。")
 
     if skip_counts["sha_mismatch"] or skip_counts["unhashed_skipped"]:
         parts = []
@@ -553,6 +569,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
               "接上真值判分器（external_grader_cmd / --grader-cmd）后用 --regrade 重评。")
     if n_err:
         print(f"  注意：{n_err} 份判分器报错或答卷归档缺失（detail 里有 grader_error）。修好评分环境或恢复 _logs/<rid>/work 后重跑 grade。")
+        return 1
+    if a.regrade and missing_work_keep:
+        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
         return 1
     return 0
 

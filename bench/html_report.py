@@ -827,7 +827,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时配对题", "耗时比", "估计功效(近似)"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按独立簇符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时配对题", "耗时比", "估计功效(近似)"],
       pRows
     ));
   } else {

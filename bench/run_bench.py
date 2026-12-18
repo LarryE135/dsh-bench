@@ -395,12 +395,19 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     latest = {}
     mismatch_warned = set()
     skipped_experiment = 0
+    out_of_scope = 0
+    planned = {(tid, rep) for tid in want_sha for rep in reps}
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=True, arm=arm_name):
         if provenance.experiment_id(r) != experiment["id"]:
             skipped_experiment += 1
             continue
         rtid = r.get("task_id")
         if rtid not in want_sha:
+            continue
+        # 只复用本次槽实际排程的 (题, 遍次)。排程外旧格的冲突/未知状态单列诊断，不阻止当前格。
+        rrep = r.get("rep")
+        if type(rrep) is not int or (rtid, rrep) not in planned:
+            out_of_scope += 1
             continue
         rsha = r.get("task_sha")
         if rsha:
@@ -420,6 +427,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     done = {k for k, r in latest.items() if outcomes.completed(r) or r.get("status") == "work_missing"}
     if skipped_experiment:
         log(f"  ! 续跑仅复用实验 {experiment['id']} 的记录，略过其它实验或归属未知的 {skipped_experiment} 条记录")
+    if out_of_scope:
+        log(f"  ! 排程外记录 {out_of_scope} 条已忽略（不属于本槽的题或遍次，仅留账诊断，不影响本次启动）")
     prof = isolation.profile_of(cfg, arm_name); home = isolation.dsh_home(cfg, docker)
     env = isolation.clean_env(cfg, home, leakcheck.RX); dsh = None if docker else resolve_dsh(cfg)
     wroot, sroot = isolation.work_root(cfg), isolation.state_root(cfg); LEAK = leak_patterns(); n = 0
