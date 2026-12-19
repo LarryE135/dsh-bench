@@ -55,6 +55,11 @@ def read_jsonl(path):
     return rows
 
 
+def retrieval_failed(row):
+    # Successful harness rows omit the field, including a valid empty retrieval.
+    return 'failure_type' in row and row['failure_type'] not in (None, 'none')
+
+
 def read_retrievals(run_dir, suites):
     """Require one record per planned qid in its own suite, independent of row order."""
     expected = {suite['suite_id'] + RETRIEVAL_SUFFIX: suite for suite in suites.values()}

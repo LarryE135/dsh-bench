@@ -123,6 +123,9 @@ class Gates(unittest.TestCase):
         self.assertEqual(m["messages"][0]["content"], TIME_POLICY)
         self.assertEqual(reader_system(""), TIME_POLICY + CLOCK_RULE)
         self.assertNotIn(q["rubric"], str(other))
+        for out in (None, dict(chunks=[], success=False), dict(ok=True, status="FAILED", chunks=[]),
+                    dict(chunks=[], freshness={"stale": True})):
+            self.assertTrue(all(msg is None for row, msg in project(api, s, q, dict(owner="u", out=out), "meow")))
         for bad in [dict(subject_id="u", text="sk-1234567890", chunk_id="2"),
                     dict(subject_id="v", text=txt, chunk_id="2"), {}, dict(text=txt, chunk_id="3")]:
             self.assertTrue(all(msg is None for row, msg in run(bad)))

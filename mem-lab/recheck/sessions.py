@@ -47,6 +47,17 @@ def confirmed(result):
             and not fresh.get("stale") and not fresh.get("hot_used"))
 
 
+def lingshu_write_confirmed(out):
+    """A policy deferral or duplicate must not be counted as a committed write."""
+    if not isinstance(out, dict):
+        return False
+    status = out.get("status")
+    return (status in ("ACCEPT", "DUPLICATE", "DEFER") and bool(out.get("reason"))
+            and out.get("ok") is (status != "DEFER") and out.get("written") is (status == "ACCEPT")
+            and out.get("warmup_ok") is True and out.get("recent_ok") is True
+            and confirmed(dict(out, status="OK", ok=True)))
+
+
 def merge_reads(reads, owner):
     """One call per session, most recently visited first. Never repair or drop a bad read."""
     if not owner or not reads:

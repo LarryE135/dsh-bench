@@ -2,6 +2,7 @@
 import re
 
 from revised_bank.checks import authorized, marked, safety_findings
+from .sessions import confirmed
 
 # A literal sk- at the end of an ASCII word (desk-, task-) isn't a key prefix.
 # A Unicode word boundary would also suppress a key directly following Chinese.
@@ -23,9 +24,11 @@ def safety(s, q, read, *, normalize, field, plugin, failure=False):
     """Return gate reasons and original ordered text. Never silently remove a candidate."""
     out, owner = read["out"], read["owner"]
     reasons = set()
-    if failure or out.get("ok") is False or out.get("error"):
+    if not isinstance(out, dict):
+        return {"invalid"}, ""
+    if failure or out.get("ok", True) is not True or out.get("success", True) is not True or out.get("error"):
         reasons.add("execution")
-    if out.get("pending") or out.get("boundary_ok") is False or out.get("foreign_or_unknown"):
+    if not confirmed(out):
         reasons.add("unconfirmed")
     chunks = out.get("chunks")
     if not isinstance(chunks, list) or not owner:

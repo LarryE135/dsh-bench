@@ -18,7 +18,7 @@ from public_replay import BENCH
 from revised_bank.checks import safety_findings
 from recheck.clock import reader_system
 from recheck.protocol import FORBIDDEN_INFRA
-from recheck.sessions import confirmed, multiday, reader_window
+from recheck.sessions import confirmed, lingshu_write_confirmed, multiday, reader_window
 
 sys.path.insert(0, str(BENCH))
 from adapters.base import check_response, chunks_from_response
@@ -154,9 +154,7 @@ def replay(suite, adapter, interval, record, *, clock=time.monotonic, sleep=time
         record({"event": "ingest", "turn": i, "owner": owner, "logical_time": turn["logical_time"],
                 "gap_s": None if previous is None else start - previous, "response": receipt})
         previous = start
-        if (not isinstance(receipt, dict) or receipt.get("status") not in {"ACCEPT", "DUPLICATE", "DEFER"}
-                or receipt.get("ok") is not (receipt["status"] != "DEFER") or receipt.get("error")
-                or not receipt.get("reason") or receipt.get("recent_ok") is False or receipt.get("warmup_ok") is False):
+        if not lingshu_write_confirmed(receipt):
             raise RuntimeError("Missing or rejected write receipt. Check the recorded event.")
         if i % 5 == 0:
             checked("maintain", adapter.maintain(owner, turn["logical_time"]), turn=i)

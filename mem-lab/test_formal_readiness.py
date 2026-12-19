@@ -398,8 +398,8 @@ class ReadinessTests(unittest.TestCase):
         row = {'qid': 'toy', 'recent_turn_ids': ['u'], 'candidate_text': 'over budget',
                'injected_text': '【想起来了】\n<memos_get> pilot-memsearch [mem-foo-id]\n你好。\n半句'}
         row['reader_context'] = '【检索记忆】\n'+row['injected_text']+'\n\n【近期对话】\nuser: 你好。'
-        turns = [{'text': '你好。', 'speaker': 'user', 'turn_id': 'u'}]
-        self.assertEqual(sampling.replay_context(turns, row), '【检索记忆】\n你好。\n\n【近期对话】\nuser: 你好。')
+        turns = [{'text': '你好。', 'speaker': 'user', 'turn_id': 'u', 'subject_id': 'owner'}]
+        self.assertEqual(sampling.replay_context(turns, row, 'owner'), '【检索记忆】\n你好。\n\n【近期对话】\nuser: 你好。')
         for marker in ('pilot-memsearch', 'memos_timeline(', '[mem-abc-xyz]', '【想起来了】', 'FUTURE_CANARY'):
             with self.assertRaises(ValueError):
                 sampling.check_blind(marker)
