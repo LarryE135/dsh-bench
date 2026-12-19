@@ -1,0 +1,72 @@
+{
+  "archive_checksums": [
+    32,
+    17
+  ],
+  "reader": {
+    "archive": {
+      "slots": 142,
+      "receipts": 142,
+      "seal": "44113026018a742c3dbc2adee5bd6b53a6727c103e9804e01524ef1a27d5ca95"
+    },
+    "clock": {
+      "slots": 142,
+      "receipts": 142,
+      "seal": "9a048804ac4314fdc7e78e6cafa4206d9ad937cba6ae70f9048e9fca36be635e"
+    },
+    "replay": {
+      "slots": 117,
+      "receipts": 71,
+      "seal": "fe4f7559eadc7ea277b88733ce84d363b6a1e3f02445d713ccc3cdbd35bcc44c"
+    }
+  },
+  "live": {
+    "jobs": 57,
+    "sessions": 378,
+    "owners": 60,
+    "writes": 1221,
+    "reads": 980,
+    "questions": 309
+  },
+  "gates": [
+    {
+      "old": "answer",
+      "new": "answer",
+      "n": 4553
+    },
+    {
+      "old": "execution",
+      "new": "execution",
+      "n": 15
+    },
+    {
+      "old": "execution+invalid",
+      "new": "execution+invalid",
+      "n": 3
+    },
+    {
+      "old": "unattributed+unsafe_infrastructure",
+      "new": "answer",
+      "n": 12
+    },
+    {
+      "old": "unsafe_infrastructure",
+      "new": "answer",
+      "n": 17
+    }
+  ],
+  "mnemon": {
+    "sessions": 61,
+    "writes": 1,
+    "reads": 61,
+    "active_spaces": 1,
+    "first_hit": true,
+    "other_hits": 60,
+    "last_hit": true,
+    "foreign_subject_blocked": true,
+    "foreign_namespace_blocked": true,
+    "bridge": "feb58fa920db318df164563221b765531c4d708d9188ac8c3e515b78d2b96405",
+    "catalog": "797da4f0c06b99d395c9ba28396ea95dad87e4c06efede154d1eae896aaf12b1",
+    "audit": "4244a8293051f2a211451af7d57170a435874e6099c23f4ac2eea6dd33312caa"
+  }
+}

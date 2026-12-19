@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>检索记忆在两档预算下的覆盖</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:var(--foreground,#1f2937);font:14px/1.45 var(--font-sans,system-ui);font-variant-numeric:tabular-nums}
+header,.legend,.toggle,.key,.nums{display:flex;align-items:center}header,.legend{justify-content:space-between;flex-wrap:wrap;gap:10px}
+strong{font-size:15px;font-weight:600}.toggle{gap:2px;padding:3px;background:var(--secondary,#e7eaf0);border-radius:8px}
+button{border:0;cursor:pointer;padding:5px 10px;background:transparent;color:inherit;border-radius:6px;font:inherit;font-size:12px}
+button[aria-pressed=true]{background:var(--background,#fff);box-shadow:0 1px 3px #0002;font-weight:600}
+button:focus-visible{outline:2px solid var(--ring,#406fd0)}
+.legend,footer{color:var(--muted-foreground,#59636f);font-size:12px}.legend{margin:16px 0 6px}.key{gap:6px}.key b{height:9px;width:11px;display:inline-block;border-radius:2px}.key b:nth-child(2){margin-left:9px}
+.base{background:var(--chart-1,#24807e)}.gain{background:var(--chart-2,#cc8b32)}
+#rows{height:156px}.row{height:39px;display:grid;grid-template-columns:87px minmax(50px,1fr) 79px;gap:12px;align-items:center;font-size:13px}
+.track{display:flex;overflow:hidden;height:13px;border-radius:4px;background:var(--muted,#eff2f5)}
+.track i+i{box-shadow:-1px 0 var(--background,#fff)}.nums{justify-content:flex-end;gap:8px}.nums span{color:var(--muted-foreground,#59636f)}.nums b{width:18px;text-align:right}
+footer{line-height:1.6;margin-top:8px;border-top:1px solid var(--border,#dce1e8);padding-top:10px}
+@media(max-width:440px){.row{grid-template-columns:79px minmax(40px,1fr) 61px;gap:7px;font-size:12px}.nums{gap:4px}.legend{font-size:11px}.key{gap:4px}.key b:nth-child(2){margin-left:4px}}
+</style></head>
+<body>
+<header><strong>裁切后还剩多少证据</strong><div class="toggle" role="group" aria-label="选择覆盖指标"><button aria-pressed="true">必要事实值</button><button aria-pressed="false">完整原话</button></div></header>
+<div class="legend"><div class="key"><b class="base"></b>256 词元内<b class="gain"></b>放宽到 1024 后新增</div><span>每款 61 题</span></div>
+<div id="rows" aria-live="polite"></div>
+<footer id="note"></footer>
+<script>
+const data=[["Dot",0,61,0,61],["Brain",44,61,43,61],["MemSearch",47,61,47,61],["ReMe",42,59,7,10]];
+const buttons=document.querySelectorAll("button");
+function render(index){
+  buttons.forEach((b,i)=>b.setAttribute("aria-pressed",i===index));
+  const rows=document.getElementById("rows");
+  rows.replaceChildren();
+  for(const v of data){
+    const a=v[1+index*2], b=v[2+index*2], row=document.createElement("div");
+    row.className="row";
+    row.innerHTML='<span>'+v[0]+'</span><div class="track" aria-hidden="true"><i class="base" style="width:'+a*100/61+'%"></i><i class="gain" style="width:'+(b-a)*100/61+'%"></i></div><div class="nums">'+a+'<span>→</span><b>'+b+'</b></div>';
+    rows.append(row);
+  }
+  document.getElementById("note").textContent="R2 定速组 · 仅统计检索正文中"+(index?"含全部必要原话":"含全部必要事实值")+"的题数，排除撤回后的 4 道追问。相同候选、相同顺序，未评判回答正确性。";
+}
+buttons.forEach((b,i)=>b.onclick=()=>render(i));render(0);
+</script></body></html>

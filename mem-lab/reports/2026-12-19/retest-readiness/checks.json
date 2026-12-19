@@ -1,0 +1,185 @@
+{
+  "plan": "9bbf0bddcfa100940af3054cece8c440d6eb72d4e403398f6c7e4e54b449734d",
+  "code": "74d157203f0ea897f0943ca88f84d8c460eb09a95fb9e17bde8409727f84be54",
+  "old": {
+    "votes": 2271,
+    "disputes": 98,
+    "reader": 2701,
+    "items": {
+      "C": 1000,
+      "P": 2020,
+      "F": 1438,
+      "V": 95,
+      "G": 29,
+      "E": 18
+    }
+  },
+  "r3": {
+    "archive": 142,
+    "clock": 142,
+    "replay": 71
+  },
+  "pilot": {
+    "brain": {
+      "checked_by": "retest-check02",
+      "proof": "5b8713c7562481fcaa0af6fec91beddb7d509847f5fa01a34d0ebd0b6a3cbbf1",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500295699996059
+    },
+    "dot": {
+      "checked_by": "retest-check02",
+      "proof": "4d0f61e3a9163a2ce9c4d222d0fe1d7c15f4a3d1272fb22d5b3dcd0f211b8b42",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500127700004668
+    },
+    "fish": {
+      "checked_by": "retest-check02",
+      "proof": "4f216b4d3eb197f5999a38a65218d547507771a57aa9cfbe150f74cc88aa8da9",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500221000002057
+    },
+    "hippo": {
+      "checked_by": "retest-check02",
+      "proof": "00fe89ca1d263db87ff3b237cde565db1fa5d49ad23c32a7c3b1a372c0273b69",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500102500001958
+    },
+    "keeper": {
+      "checked_by": "retest-check02",
+      "proof": "94f3759f3ac174ed21bbf527fb2dd1a8c1248aa8111aa0c05936753a8ed296c8",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500069000001531
+    },
+    "lingshu": {
+      "checked_by": "retest-check02",
+      "proof": "221f53efc49ca371ee0d4d226e2e4f504f83f63e41735419c7cd0855d43ce2b8",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.50018419999833
+    },
+    "memos": {
+      "checked_by": "retest-check02",
+      "proof": "3161314113f2857f312841a6caec587ff895c0883091525d53bfc0106c32f38e",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500231600002735
+    },
+    "memsearch": {
+      "checked_by": "retest-check02",
+      "proof": "cbb87f061d2c57bd33f3f72c8e287c2be0dcbccc2829204d17fbc31ac38936d4",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500119099997391
+    },
+    "memu": {
+      "checked_by": "retest-check02",
+      "proof": "513806ec57642e748465f450b9ca2a2d39f19d4e7bf89dc82370bb46b7249928",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500044999993406
+    },
+    "meow": {
+      "checked_by": "retest-check02",
+      "proof": "f336e17de52b2ef733cbf4ee6b6d929bb10a149d35ffa9cbc25b409b31c9f76c",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500206600001547
+    },
+    "mnemon": {
+      "checked_by": "retest-check02",
+      "proof": "49f6a224e952889b35964bccc905b09c4c79da1166f8308c1ae0e1306b2e3a1f",
+      "scope": "startup",
+      "min_gap": null
+    },
+    "neo4j": {
+      "checked_by": "retest-check02",
+      "proof": "8bda295aa90de83746c3d12ddf21e3be3d0ac6e83fbea209bb98e1afdb457e2a",
+      "scope": "startup",
+      "min_gap": null
+    },
+    "pmem": {
+      "checked_by": "retest-check02",
+      "proof": "da6f2ba5ccb13c6228e11850cedf6ee14c9232a2e442f622d26040a458e51dfc",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.500176999994437
+    },
+    "reme": {
+      "checked_by": "retest-check02",
+      "proof": "9f76c25d2d5dd7fefd17b585534624ca04f70833d30cca4d96d5e6184202f36e",
+      "scope": "startup",
+      "min_gap": null
+    },
+    "rofm": {
+      "checked_by": "retest-check02",
+      "proof": "c9ce32a6ecfa30001fd9df0e70ec645513c0f5a63316cc8f2573a11676082c52",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.50011639999866
+    },
+    "suzu": {
+      "checked_by": "retest-check02",
+      "proof": "0d960595469d581b36a043124f3824b6a74a980cc03cdf9e4b33f39d42bb2361",
+      "scope": "startup",
+      "min_gap": null
+    },
+    "world": {
+      "checked_by": "retest-check02",
+      "proof": "6423418eed6f53c5d237417ef04f20d8364a301edbffcca4c188c027484867df",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.50023940000392
+    },
+    "hindsight": {
+      "checked_by": "retest-check03",
+      "proof": "2b22482bf2145fbe8ae8ef317e6e903654482635a6bcdc0d882bb03cdb768de0",
+      "scope": "startup",
+      "min_gap": null
+    },
+    "openviking": {
+      "checked_by": "retest-check03",
+      "proof": "78486e134f2fce74492e41c4872b84672e34beca6edc7fd669d57917e56363be",
+      "scope": "startup",
+      "min_gap": null
+    },
+    "dream": {
+      "checked_by": "retest-check04",
+      "proof": "ec98a13c8e3c23a6fcdbe93044d7d0e0328e624930bb204fb12110533c17d0b0",
+      "scope": "5 events, two sessions",
+      "min_gap": 8.50023130000045
+    }
+  },
+  "pilot_failed": [
+    [
+      "retest-check02",
+      "dream"
+    ],
+    [
+      "retest-check02",
+      "hindsight"
+    ],
+    [
+      "retest-check02",
+      "openviking"
+    ]
+  ],
+  "pilot_counts": {
+    "reset/ok": 20,
+    "ingest/ok": 65,
+    "maintain/ok": 14,
+    "retrieve/ok": 14,
+    "ingest/accept": 5
+  },
+  "simulation": {
+    "groups": {
+      "nn": 240,
+      "nb": 240,
+      "xs": 240,
+      "ob": 120,
+      "cn": 160,
+      "xa": 36
+    },
+    "counts": {
+      "reset": 1119,
+      "ingest": 24323,
+      "maintain": 5055,
+      "retrieve": 6734,
+      "reader_slots": 10190,
+      "questions": 6095,
+      "probe": 80,
+      "control_slots": 2000
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "repository": "dsh-bench",
+  "commit": "0c7d7476bc0808fe9ff535bcb20a4aa03147b8b1",
+  "sha256": {
+    "mem-lab/.gitignore": "5c26e4012ec05805fdac3253229c198664c74f94ef947e5175ad18f7838f89e7",
+    "mem-lab/README.md": "88b741a46b601e41dbf73cb8d0eeb7cbe6f26690efb4a5e85faf097972a7be98",
+    "mem-lab/lingshu/bridge.py": "77a75cde4d04534f53fbe577c84b4d3261e2290c2f09a94cc9d614c8f2a658e3",
+    "mem-lab/paired_recheck.py": "cfc3bc37a700aabe9ae9ec8c074b90bc6f5cfbf8a1d516be50d7968a197b938f",
+    "mem-lab/recheck/__init__.py": "0a4c00fe877733f3cb9def1f96d438542c4625ae9945d1902449f38a4524a0ce",
+    "mem-lab/recheck/__main__.py": "6f30a002f9ea9c0998b06e33f98df173477f6b2bdf28db817fcf2fff9ccf95ce",
+    "mem-lab/recheck/audit.py": "7668fb4694729fc6728a0b75dae8fecb7ebda8c19b7de492c272be4650c7285a",
+    "mem-lab/recheck/clock.py": "c4bf6ebe1fad841b5ad3638c7c54e3540c72f713e679150a089b300d3aad8e91",
+    "mem-lab/recheck/lab.py": "72b8793f3d46dca8eeb1eb813f036addcca312abb0d6bc9ae3c39b030554b21c",
+    "mem-lab/recheck/live.py": "404287a7061a9735a38e4dbab6fa01e6a28f800de934ae68f48f4b7ca83aa32c",
+    "mem-lab/recheck/notes.py": "83611ffeae772be3623b6e5588c2262ef95a84a439031ecb5a790febd512d365",
+    "mem-lab/recheck/probe.py": "c2681fc69a368907045a667f854e76ea367a192cbc2465e8d824b1c565d3f060",
+    "mem-lab/recheck/protocol.py": "572b9a45c9de75bc121262d47466be9904c8e786c124028fa3fd8dda1bfc0b2b",
+    "mem-lab/recheck/reader.py": "3c5c330be8d07a56c604a34ed4e7d01886ffb883d89710f8ffde6fdbdca0f6de",
+    "mem-lab/recheck/sessions.py": "4a529958f1e169cf8a7cb17c9199ffddd4f4333843a44a02884b2cb18158c778",
+    "mem-lab/recheck/summary.py": "586e59d498955d094a748dc92ddcdf938320f23a6e7721fc08d02809a0e2dfa9",
+    "mem-lab/recheck/test_protocol.py": "26db96d683b33eb31d0249d521de84c640637cacd24a232448edffd6c81403e5",
+    "mem-lab/recheck/verify_live.py": "d542511a2dccba0d6da8ec140475c8a2f0fd48cfb00cd849f340f9715234e82f"
+  }
+}

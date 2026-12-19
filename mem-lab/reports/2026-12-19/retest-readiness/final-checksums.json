@@ -1,0 +1,30 @@
+{
+  "commit": "d81dfc189cf52aa743b9dade7d25f987735f689c",
+  "sha256": {
+    "component_public.mjs": "5048248302f6079315217d8a042c37664f1a54c9a49faea7052bf8facf614983",
+    "engine_transport.mjs": "cead1cc75a7e555b09da92054dc648aa603fa135260bed01bdebe88a08d12f6b",
+    "host.py": "cb2d115c7030086b894a655796932a8565ea95ab158a5f171f37a23977d90cd1",
+    "lab_paths.mjs": "c48b407b2522380e9422d706b067e7fc5090c817503fce45e04e61d689d68db0",
+    "neo_transport.mjs": "bbf1baa3d6cefcdc3b0026d5f516866350f211c0a13eaa68493e9d677bdac35f",
+    "plan.json": "9bbf0bddcfa100940af3054cece8c440d6eb72d4e403398f6c7e4e54b449734d",
+    "pmem_entry.py": "b46ac05dc083fdf2d89cbefbe6791ca8c9044729e3ccf77858cd801cfd74dd29",
+    "qa/checks.json": "af6e63e84f66ba7150b682b3f0afe867dba3c0992d0ec47ac28f58fd70a57b72",
+    "qa/verify.py": "74d157203f0ea897f0943ca88f84d8c460eb09a95fb9e17bde8409727f84be54",
+    "raw_base.mjs": "ad4db9a88ae1edf21d1cf4cf5aba2be8a3eea0126aa8567e679ade7be83372f2",
+    "raw_dream.mjs": "f8e029e09cc7664aee7ea2837d1712ff85a67bf6aac1bc6bc6010cd21d21b124",
+    "raw_memos.mjs": "1af04c4ef1edbffeaefcca7c5a8e131340d4ce0a8b9737dfd2f32f077c185627",
+    "raw_memsearch.mjs": "526888d7f5c6c9675a8c9f2dc22b26914fbaae55cad22fb75e8f7f42d876a92f",
+    "raw_mnemon.mjs": "feb58fa920db318df164563221b765531c4d708d9188ac8c3e515b78d2b96405",
+    "raw_neo4j.mjs": "ce3940b3514b63499321489d7aac40ead48ac712a8127923c3299df02f012a6c",
+    "raw_reme.mjs": "340c0ee2acdc55163ffd7a1146e2559d8152de5164fde0111b5a2d9258e39cee",
+    "raw_suzu.mjs": "badf5bb5566a11d1e2f1144a4170972565c993378adc335236e86dabbfe00b7e",
+    "reme_transport.mjs": "af0b6695102769bacabe307b3da0697b6de9f4bef31495426c28b6da2ea0811b",
+    "REPORT.zh-CN.md": "9ee70ad8bea02f7910b78ee9488e6d9668a8f16fff70303df5c299d8d54e5951",
+    "run_r2_engine.sh": "87ba60741a6f382a23bd2321e08b817567ef2e18a35df024267cb208d2d72521",
+    "shims/rofm-shim/index.js": "99e84b2abe71462a89994c97d6f7c7e7887e1c12e32bc463b97f909ffe7f276b",
+    "shims/rofm-shim/package.json": "bcdbf7df0b32c270c616c1776aec2c67f705bb981a637862077d368b711c6a6c",
+    "structured_engine_transport.mjs": "fc6aa32856ccc1c1a6868e1640b9dfc3ca73d78844f771c49aab5c3d29b8571e",
+    "transport_ov_control.mjs": "0d99a5844676d85841097b45613f5ce490f578f9359e0e036c590cf6f7d588ff",
+    "web_transport.mjs": "a61cff67d590544c61504d5d55f3245bfc15d20c2449b3839b6ca1fddecc9856"
+  }
+}

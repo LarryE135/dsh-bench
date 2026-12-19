@@ -1,0 +1,8 @@
+{
+  "sessions": 4,
+  "writes": 16,
+  "reads": 8,
+  "min_gap_s": 8.500125799997477,
+  "values_256": 8,
+  "log": "becb46cda9e769aff22fb0f1d52e8d68b26ecd936db792e113b127ac1a184086"
+}

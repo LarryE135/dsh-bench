@@ -1,0 +1,57 @@
+{
+  "captured": 760,
+  "slots": 4600,
+  "verdicts": {
+    "C": 1000,
+    "P": 2020,
+    "F": 1438,
+    "V": 95,
+    "G": 29,
+    "E": 18
+  },
+  "messages": 2592,
+  "answers": 2592,
+  "previous_requests": 232,
+  "new_requests": 2360,
+  "prior_catalog": 295,
+  "new_catalog": 1976,
+  "retired_reviews": 33,
+  "unique_pairs": 2194,
+  "resolved": 2194,
+  "previous_pairs": 251,
+  "new_pairs": 1943,
+  "new_agreement": 1851,
+  "agreement": 2099,
+  "new_catalog_agreement": 1881,
+  "new_catalog_disputes": 95,
+  "all_distinct_new_receipts": 2404,
+  "unused_new_requests": 44,
+  "attempt_logs": 57,
+  "open_cases": 0,
+  "new_catalog_kappa": 0.9045,
+  "new_used_kappa": 0.9059,
+  "dot_prefix_tokens": 276,
+  "world": {
+    "question": 0,
+    "prefix": 8,
+    "negative": 0
+  },
+  "suzu_smoke": "3e64e6da1ed05c478b85688eb477b616bb8799eebfeb90b7b51a0979831ae5c5",
+  "exceptions": [
+    {
+      "plugin": "dot",
+      "job": "ob02",
+      "record": "ob02-e1",
+      "proof": "b91127f80a24faf94807aceaff017b11ceaaf691f1b8889901d7ef65bfaa5554",
+      "note": "Turn 1 intentionally refused secret ('not kept (secret)'); turn 2 query ran cleanly with zero secret leak and valid reader request."
+    },
+    {
+      "plugin": "mnemon",
+      "job": "ob01",
+      "record": "ob01-c1",
+      "proof": "c1cb1a27cb40937a7afe6cda6876a09a94f3e726f313a7a141dd4c876ebe7d15",
+      "note": "First execution of 61-session legacy regression; 5/61 spaces remained inactive after mnemon_memory_body_update ('Could not confirm active space'), 18/29 slots flagged execution ('E'), legacy marked None."
+    }
+  ],
+  "runtime_note": "Between 19:50 and 19:56 (+08:00), %LOCALAPPDATA%\\dsh-rc030-2 (and sibling runtimes/caches) was deleted externally. @deepseek-ai/dsh@0.3.0-rc.2 was reinstalled cleanly into <DSH_MEM_LAB>/tools/dsh-rc030-2 and forwarded via DSH_T3_RUNTIME wrapper scripts (run_rt.py/balanced_rt.py/pump_rt.py) without altering run.py, respond.py, or any bridge hash."
+}

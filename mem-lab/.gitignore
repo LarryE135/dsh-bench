@@ -42,3 +42,11 @@
 !/recheck/
 /recheck/*
 !/recheck/*.py
+!/reports/
+/reports/*
+!/reports/2026-12-19/
+/reports/2026-12-19/*
+!/reports/2026-12-19/README.md
+!/reports/2026-12-19/r2/
+!/reports/2026-12-19/r3/
+!/reports/2026-12-19/retest-readiness/

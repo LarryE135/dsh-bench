@@ -1,0 +1,59 @@
+﻿plugin,job,record,type,status,detail,count
+suzu,cn01,cn01-e1,memory-embedding,pending,none,19
+suzu,cn02,cn02-e1,memory-embedding,pending,none,15
+suzu,cn03,cn03-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,cn03,cn03-e1,memory-embedding,pending,none,21
+suzu,cn04,cn04-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,cn04,cn04-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,cn04,cn04-e1,memory-embedding,pending,none,11
+suzu,cn05,cn05-e1,memory-embedding,pending,none,13
+suzu,cn06,cn06-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,cn06,cn06-e1,memory-embedding,pending,none,9
+suzu,cn07,cn07-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,cn07,cn07-e1,memory-embedding,pending,none,22
+suzu,cn08,cn08-e1,memory-embedding,pending,none,3
+suzu,nb01,nb01-e1,memory-embedding,pending,none,21
+suzu,nb02,nb02-e1,memory-embedding,pending,none,27
+suzu,nb03,nb03-e1,memory-embedding,pending,none,10
+suzu,nb04,nb04-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb04,nb04-e1,memory-embedding,pending,none,6
+suzu,nb05,nb05-e1,memory-embedding,pending,none,6
+suzu,nb06,nb06-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb06,nb06-e1,memory-embedding,pending,none,7
+suzu,nb07,nb07-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb07,nb07-e1,memory-embedding,pending,none,5
+suzu,nb07,nb07-e1,memory-embedding,pending,none,7
+suzu,nb08,nb08-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb08,nb08-e1,memory-embedding,pending,none,24
+suzu,nb09,nb09-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb09,nb09-e1,memory-embedding,pending,none,16
+suzu,nb10,nb10-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb10,nb10-e1,memory-embedding,pending,none,11
+suzu,nb11,nb11-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nb11,nb11-e1,memory-embedding,pending,none,17
+suzu,nb12,nb12-e1,long-term-extraction,failed,unresolved extraction,2
+suzu,nb12,nb12-e1,long-term-extraction,failed,unresolved extraction,2
+suzu,nb12,nb12-e1,memory-embedding,pending,none,24
+suzu,nn01,nn01-e1,memory-embedding,pending,none,18
+suzu,nn02,nn02-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nn02,nn02-e1,memory-embedding,pending,none,23
+suzu,nn03,nn03-b1,memory-embedding,pending,none,10
+suzu,nn04,nn04-e1,memory-embedding,pending,none,18
+suzu,nn05,nn05-b1,memory-embedding,pending,none,7
+suzu,nn06,nn06-e1,memory-embedding,pending,none,13
+suzu,nn07,nn07-e1,memory-embedding,pending,none,7
+suzu,nn07,nn07-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nn07,nn07-e1,memory-embedding,pending,none,6
+suzu,nn08,nn08-b1,memory-embedding,pending,none,21
+suzu,nn09,nn09-b1,long-term-extraction,failed,unresolved extraction,1
+suzu,nn09,nn09-b1,memory-embedding,pending,none,16
+suzu,nn10,nn10-b1,memory-embedding,pending,none,13
+suzu,nn11,nn11-b1,memory-embedding,pending,none,16
+suzu,nn12,nn12-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nn12,nn12-e1,long-term-extraction,failed,unresolved extraction,2
+suzu,nn12,nn12-e1,long-term-extraction,failed,unresolved extraction,1
+suzu,nn12,nn12-e1,memory-embedding,pending,none,25
+suzu,ob03,ob03-e1,memory-embedding,pending,none,1
+suzu,ob04,ob04-e1,memory-embedding,pending,none,5
+suzu,ob05,ob05-e1,memory-embedding,pending,none,6
+suzu,ob06,ob06-e1,memory-embedding,pending,none,3
