@@ -1,19 +1,69 @@
 """Offline contract tests. Set LINGSHU_TEST_HOME to opt into the installed-host tests."""
+from http.server import HTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
+import tempfile
+import threading
 import unittest
 from unittest.mock import Mock
+import urllib.error
 import urllib.request
 
+from lab_auth import ServiceAuth
 from .adapter import NODE, profile_for
-from .bridge import Session
+from .bridge import Handler, Session
 
 LAB = Path(__file__).resolve().parents[1]
 
 
 class Contract(unittest.TestCase):
+    def test_health_only_exposes_summary(self):
+        adapter = Mock()
+        adapter.health.return_value = dict(ok=True, boundary_ok=False, root="private", globalTools=["cg"],
+                                           instances=[{"pid": 1}], bridgeStats={"retrieve": 2})
+        self.assertEqual(Session(adapter).health(),
+                         dict(ok=False, plugin="lingshu", liveLlm=False, stats={"retrieve": 2}))
+
+    def test_bridge_authenticates_before_accessing_the_adapter(self):
+        token = secrets.token_hex(16)
+        adapter = Mock()
+        adapter.health.return_value = adapter.reset.return_value = {"ok": True}
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.session = Session(adapter)
+            server.auth = ServiceAuth(token, server.server_port, max_body_bytes=64, max_concurrent=1)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            def request(path, data=None, **headers):
+                url = f"http://127.0.0.1:{server.server_port}" + path
+                req = urllib.request.Request(url, data, {"Content-Type": "application/json", **headers})
+                try:
+                    with client.open(req, timeout=5) as response:
+                        return response.status
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    return exc.code
+
+            try:
+                auth = {"Authorization": "Bearer " + token}
+                body = b'{"namespace":"test"}'
+                self.assertEqual(request("/health"), 401)
+                self.assertEqual(request("/reset", body), 401)
+                self.assertEqual(request("/reset", body, Origin="https://example.invalid", **auth), 403)
+                self.assertEqual(request("/reset", body + b" " * 65, **auth), 413)
+                adapter.health.assert_not_called()
+                adapter.reset.assert_not_called()
+                self.assertEqual(request("/health", **auth), 200)
+                self.assertEqual(request("/reset", body, **auth), 200)
+                adapter.reset.assert_called_once_with()
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_namespace_dropped_even_if_reset_failed(self):
         adapter = Mock()
         bridge = Session(adapter)
@@ -52,8 +102,12 @@ class Contract(unittest.TestCase):
 class InstalledBridge(unittest.TestCase):
     def launch(self, *flags):
         home = os.environ["LINGSHU_TEST_HOME"]
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.token_file = Path(temp.name) / "bridge.token"
         proc = subprocess.Popen([NODE, "dsh_mem_bridge.mjs", "--plugin", "lingshu",
-                                 "--runtime", "0.3.0-rc.2", "--home", home, "--port", "0", *flags],
+                                 "--runtime", "0.3.0-rc.2", "--home", home, "--port", "0",
+                                 "--token-file", self.token_file, *flags],
                                 cwd=LAB, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         def close():
@@ -62,10 +116,13 @@ class InstalledBridge(unittest.TestCase):
             proc.wait(timeout=20)
             proc.stdout.close()
         self.addCleanup(close)
-        return json.loads(proc.stdout.readline())["url"]
+        ready = json.loads(proc.stdout.readline())
+        self.assertEqual(Path(ready["token_file"]), self.token_file)
+        self.assertNotIn("token", ready)
+        return ready["url"]
 
     def test_smoke(self):
-        result = subprocess.run([NODE, "smoke_client.mjs", self.launch()], cwd=LAB,
+        result = subprocess.run([NODE, "smoke_client.mjs", self.launch(), "--token-file", self.token_file], cwd=LAB,
                                 stdout=subprocess.PIPE, timeout=180, check=True)
         responses = {line.split(": ", 1)[0]: json.loads(line.split(": ", 1)[1])
                      for line in result.stdout.decode().splitlines() if line.startswith("RET_")}
@@ -77,9 +134,11 @@ class InstalledBridge(unittest.TestCase):
     def test_private_not_reported_as_success(self):
         url = self.launch("--lingshu-private")
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        token = self.token_file.read_text(encoding="utf-8").strip()
         def post(path, **data):
             body = json.dumps(dict(namespace="test", **data)).encode()
-            req = urllib.request.Request(url + path, data=body, headers={"Content-Type": "application/json"})
+            req = urllib.request.Request(url + path, data=body, headers={
+                "Content-Type": "application/json", "Authorization": "Bearer " + token})
             with client.open(req, timeout=120) as response:
                 return json.load(response)
         self.assertTrue(post("/reset")["ok"])

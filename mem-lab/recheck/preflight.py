@@ -163,7 +163,7 @@ def code():
              HERE/"lingshu/host.mjs", HERE/"lingshu/adapter.py", HERE/"revised_bank/checks.py",
              BASE/"run.py", BASE/"verified.py", BASE/"host.py", BASE/"engines.py", BASE/"comp.py",
              a.PRE/"campaign.py", a.PRE/"extended.py", a.PRE/"native_public.py",
-             LAB/"tools/memsearch_isolated.py", LAB/"bridge_pmem.py", LAB/"local_embeddings_shim.mjs",
+             LAB/"tools/memsearch_isolated.py", LAB/"bridge_pmem.py", LAB/"lab_auth.py", LAB/"local_embeddings_shim.mjs",
              a.R/"web_transport.mjs", a.R/"answer.py", a.R/"pack.py", BASE/"study.json"]
     return {str(p): a.sha(p) for p in files if not p.name.startswith("test_")}
 

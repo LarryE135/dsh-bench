@@ -112,6 +112,8 @@ python -B -X utf8 paired_recheck.py --home $env:LINGSHU_TEST_HOME --arm paced --
 - 原 Node 入口 `node dsh_mem_bridge.mjs --runtime 0.3.0-rc.2 --plugin lingshu --home homes/pilot-lingshu --port 19101` 会启动 [本机兼容桥](lingshu/bridge.py)。使用当前 Node 及 `DSH_T3_PYTHON` 指定的 Python，默认命令为 `python`。每个进程一次服务一个活动命名空间，先调用 `/reset`。重置换代并保留旧证据。旧参数 `--lingshu-reset-all` 无需再传。加 `--lingshu-private` 会请求真实私有写入，权限不足时返回失败。通用 HTTP 客户端会把 `ok=false` 当错误，需统计暂缓后继续回放时使用上面的专用回放器。
 - JSONL 供本地审计，含运行信息、原始候选和裁切后证据。仅成功且通过来源检查的 `retrieve` 事件有 `reader` 字段，限本人截至提问时的最近四条原话、至多 256 个基准词元的检索正文和问题。遇到未知归属、越界、未来记录、错误或超预算时记录 `blocked`。不要转发整份日志。工具不调用在线模型，语义评分需另做独立盲评。联答须核对每个值所属的对象，冲突题须核对来源与未决状态。公开修订题与旧回归分别统计，均不用于正式排名。
 
+灵枢兼容桥的健康检查和读写请求均需要 Bearer 令牌。启动消息的 `token_file` 字段给出令牌文件路径。可传入 `--port 0` 让系统分配端口，再把启动消息中的 `url` 和 `token_file` 分别传给 `smoke_client.mjs` 的地址参数和 `--token-file`。默认的动态端口令牌文件带随机标识，多个实例可以同时启动。
+
 ## 桥接与复核
 
 - `bridge_pmem.py` 默认只追加用户轮次，按命名空间和主体分库，通过关键词搜索。设置 `PMEM_SRC` 指向独立安装的 [PMem](https://github.com/dnciyun/dsh-PMem) 的 `src` 目录，或在本地放入 `vendor/dsh-PMem/src`。实验版本为 0.41.0，提交 `8d2c81ec85299b3ef0e483b10b5d3e5b4999084b`，上游声明 PolyForm Noncommercial 1.0.0。仓库不分发上游代码。`--retract-demo` 仅供调试撤回接口。
@@ -124,7 +126,7 @@ python -B -X utf8 paired_recheck.py --home $env:LINGSHU_TEST_HOME --arm paced --
 
 `local_openai_proxy.mjs`、`dsh_mem_bridge.mjs`、`memos_supervisor.mjs`、`bridge_pmem.py`（包括桥的 `/health`）的**所有端点**现在都要求 `Authorization: Bearer <token>`，并统一校验：
 
-- **128-bit token**：未显式提供时在启动时生成 32 位十六进制 token，作为 `ready` JSON 的 `token` 字段打印到 stdout，并写入仅当前用户可读的 token 文件（POSIX 0600；Windows 用 icacls 去掉继承 ACL）。默认文件分别为 `runs/openai-proxy-<port>.token`、`runs/bridge-<plugin>-<port>.token`、`runs/memos-supervisor-<port>.token`、`runs/pmem-bridge-<port>.token`。可用 `--token-file` 复用已有文件，或用环境变量显式指定：`MEM_LAB_PROXY_TOKEN`/`MEM_LAB_PROXY_TOKEN_FILE`、`MEM_LAB_BRIDGE_TOKEN`/`MEM_LAB_BRIDGE_TOKEN_FILE`、`MEM_LAB_SUPERVISOR_TOKEN`/`MEM_LAB_SUPERVISOR_TOKEN_FILE`、`MEM_LAB_PMEM_TOKEN`/`MEM_LAB_PMEM_TOKEN_FILE`。
+- **128-bit token**：未显式提供时在启动时生成 32 位十六进制 token，并写入仅当前用户可读的 token 文件（POSIX 0600；Windows 用 icacls 去掉继承 ACL）。默认文件分别为 `runs/openai-proxy-<port>.token`、`runs/bridge-<plugin>-<port>.token`、`runs/memos-supervisor-<port>.token`、`runs/pmem-bridge-<port>.token`。可用 `--token-file` 复用已有文件，或用环境变量显式指定：`MEM_LAB_PROXY_TOKEN`/`MEM_LAB_PROXY_TOKEN_FILE`、`MEM_LAB_BRIDGE_TOKEN`/`MEM_LAB_BRIDGE_TOKEN_FILE`、`MEM_LAB_SUPERVISOR_TOKEN`/`MEM_LAB_SUPERVISOR_TOKEN_FILE`、`MEM_LAB_PMEM_TOKEN`/`MEM_LAB_PMEM_TOKEN_FILE`。
 - **严格 Host/Origin**：`Host` 只接受 `127.0.0.1:<port>`、`localhost:<port>`（及 `[::1]`）；带 `Origin` 的浏览器请求只接受同源本机地址或 `--allow-origin <origin>` 显式配置的客户端来源；无 `Origin` 的本机非浏览器客户端（脚本/urllib/curl）允许。`Sec-Fetch-Site: cross-site` 且无 Origin 的请求被拒。带有效 token 但 Origin/Host 不合法的请求返回 403。
 - **JSON Content-Type、请求体上限、限流与并发**：POST 必须是 `application/json`（否则 415）；代理默认请求体上限 1 MiB，桥/supervisor/PMem 默认 2 MiB（`--max-body-bytes` 可调），超限 413；默认限流/并发为代理 120 次/分、4 并发，桥 600 次/分、4 并发，supervisor 300 次/分、4 并发（`--rate-limit`、`--max-concurrent` 可调），超限 429。所有路由改为精确匹配（`/v1/chat/completions/extra`、带查询串的路径不再命中）；代理始终把 `max_tokens` 截到 `--max-output-tokens`（缺省也按 2048 下发，不再交给上游默认无上限）。
 - **`/health` 脱敏**：桥的 `/health` 只返回 `{ok, plugin, liveLlm, stats}`，不再包含 `home`、数据目录、工具清单、内部对象/nonce；PMem 的 `GET /health` 只返回 `{ok, mode}`。
