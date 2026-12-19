@@ -31,3 +31,11 @@
 /shims/rofm-shim/*
 !/shims/rofm-shim/index.js
 !/shims/rofm-shim/package.json
+!/paired_recheck.py
+!/revised_bank/
+/revised_bank/*
+!/revised_bank/*.py
+!/lingshu/
+/lingshu/*
+!/lingshu/*.py
+!/lingshu/host.mjs

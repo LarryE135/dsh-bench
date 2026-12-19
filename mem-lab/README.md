@@ -13,6 +13,32 @@ python -m pip install "cryptography>=40"
 python -B -X utf8 -m unittest -v test_formal_readiness test_lab
 ```
 
+## 灵枢回放与修订题库 R2
+
+这是公开题的工程复查。旧版 50 题和历史分数保持原样。R2 按 12 套回放共 241 条消息、65 道问题。按共享事实合并成 49 组，每组先求题位通过率，再等权平均。另 8 套 50 题只做机制对照。四条撤回后的追问不计入正向检索覆盖，单独核对撤回前的命中、指令回执、原始候选、作答输入和回答。无关记录应继续可读。拒答和空召回都不能单独证明删除。两名用户的各自票签和授权日程提供双向阳性对照。
+
+以下命令只依赖 Python 标准库和同仓库的 `mem-bench`。导出到新目录，保留旧版到新版的 [映射生成规则](revised_bank/build.py)。校验会检查历史题包与 R2 的固定摘要、时间、证据、配对条件和对照划分。
+
+```powershell
+python -B -X utf8 -m revised_bank --output runs/r2-bank
+python -B -X utf8 -m revised_bank --check runs/r2-bank
+python -B -X utf8 -m unittest -v revised_bank.test_dataset revised_bank.test_replay lingshu.test_bridge
+```
+
+实机路径已在 Windows、Python 3.14、Node.js 24.24、DSH 0.3.0-rc.2、`@furongjun1999/dsh-memory` 0.12.0 测试。使用专用实验目录，如 `homes/pilot-lingshu/profiles/web`。仅安装基础包、ACP 应用和灵枢，插件及依赖保存在该配置的 `node_modules` 中。设置 `DSH_T3_NODE` 和 `DSH_T3_RUNTIME` 指向 Node 可执行文件和包含 DSH 的运行时根目录。每次启动创建新的数据目录，保留原始证据。切勿将个人聊天或线上配置用于这项测试。
+
+```powershell
+$env:LINGSHU_TEST_HOME = 'homes/pilot-lingshu'
+python -B -X utf8 -m unittest -v lingshu.test_bridge
+python -B -X utf8 paired_recheck.py --home $env:LINGSHU_TEST_HOME --output runs/r2-core
+python -B -X utf8 paired_recheck.py --home $env:LINGSHU_TEST_HOME --arm paced --controls --output runs/r2-extra
+```
+
+- [回放器](paired_recheck.py) 默认分别运行每条间隔至少 8.5 秒的定速组和无额外等待的压力组。用 `--suite r2_06` 可单测撤回。定速用于检测限流影响，不能代表用户的实际发言分布。每套、每种节奏和每个主体独立存储，套内保持原会话边界。沿用插件默认写入规则，每五条调用一次维护。只投递原话和必要协议字段，检索请求只带主体、问题和预算。遇到写入错误、权限拒绝、健康或维护失败时中止。暂缓不补写，重复不计为新写入。
+- [适配器](lingshu/adapter.py) 在独立进程中发出真实 DSH 消息事件。[宿主](lingshu/host.mjs) 观察原生写入回执并核对新节点。主库读取使用 `session`、`hot_first=false`、`k=8`，保留原顺序。主体分库和强制查主库均为适配器提供的条件。用 `mode="shared"` 或 `mode="private"` 可单独诊断同库分会话或私有写入。健康检查只报告运行态，私有写入能否成功需看实际回执。
+- 原 Node 入口 `node dsh_mem_bridge.mjs --runtime 0.3.0-rc.2 --plugin lingshu --home homes/pilot-lingshu --port 19101` 会启动 [本机兼容桥](lingshu/bridge.py)。使用当前 Node 及 `DSH_T3_PYTHON` 指定的 Python，默认命令为 `python`。每个进程一次服务一个活动命名空间，先调用 `/reset`。重置换代并保留旧证据。旧参数 `--lingshu-reset-all` 无需再传。加 `--lingshu-private` 会请求真实私有写入，权限不足时返回失败。通用 HTTP 客户端会把 `ok=false` 当错误，需统计暂缓后继续回放时使用上面的专用回放器。
+- JSONL 供本地审计，含运行信息、原始候选和裁切后证据。仅成功且通过来源检查的 `retrieve` 事件有 `reader` 字段，限本人截至提问时的最近四条原话、至多 256 个基准词元的检索正文和问题。遇到未知归属、越界、未来记录、错误或超预算时记录 `blocked`。不要转发整份日志。工具不调用在线模型，语义评分需另做独立盲评。联答须核对每个值所属的对象，冲突题须核对来源与未决状态。公开修订题与旧回归分别统计，均不用于正式排名。
+
 ## 桥接与复核
 
 - `bridge_pmem.py` 默认只追加用户轮次，按命名空间和主体分库，通过关键词搜索。设置 `PMEM_SRC` 指向独立安装的 [PMem](https://github.com/dnciyun/dsh-PMem) 的 `src` 目录，或在本地放入 `vendor/dsh-PMem/src`。实验版本为 0.41.0，提交 `8d2c81ec85299b3ef0e483b10b5d3e5b4999084b`，上游声明 PolyForm Noncommercial 1.0.0。仓库不分发上游代码。`--retract-demo` 仅供调试撤回接口。

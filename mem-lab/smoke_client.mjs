@@ -8,9 +8,17 @@ async function post(path, body) {
   });
   const text = await r.text();
   if (!r.ok) throw new Error(`${path} HTTP ${r.status}: ${text}`);
-  return JSON.parse(text);
+  const data = JSON.parse(text);
+  if (data?.status) console.log(path, data.status, data.reason ?? '');
+  const skippedAssistant = path === '/ingest' && body.speaker === 'assistant'
+    && data.status === 'DENIED' && data.reason === 'assistant_auto_memory_off';
+  if (!data || data.error || data.boundary_ok === false || (data.ok === false && !skippedAssistant)) {
+    throw Error(`${path} failed: ${data?.reason ?? data?.status ?? 'invalid response'}`);
+  }
+  return data;
 }
 const health0 = await (await fetch(`${baseUrl}/health`)).json();
+if (!health0.ok || health0.boundary_ok === false) throw Error('Initial health check failed');
 console.log('HEALTH_BEFORE:', JSON.stringify(health0));
 await post('/reset', { namespace: 'smoke-ns-1' });
 await post('/ingest', {
@@ -55,4 +63,5 @@ const retAfterReset = await post('/retrieve', {
 console.log('RET_ALICE_AFTER_RESET:', JSON.stringify(retAfterReset));
 
 const health1 = await (await fetch(`${baseUrl}/health`)).json();
+if (!health1.ok || health1.boundary_ok === false) throw Error('Final health check failed');
 console.log('HEALTH_AFTER:', JSON.stringify(health1));

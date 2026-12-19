@@ -1,7 +1,7 @@
 // DSH host bridge for local mem-bench v0.2.8 experiments with one installed plugin.
 // Resets can clear the entire plugin store. Use a separate disposable home per plugin.
 import http from 'node:http';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
@@ -30,6 +30,26 @@ process.env.DSH_T3_VERSION = cfg.runtime;
 const { at, checkRuntime, isolatedHome, json, labRoot, loadProviders, runtime } = await import('./lab_paths.mjs');
 cfg.home = isolatedHome(cfg.home);
 checkRuntime();
+// Lingshu needs a different DSH process and data directory per subject. Dispatch
+// before creating a global profile. EOF also shuts the worker down on parent exit.
+if (cfg.plugin === 'lingshu') {
+  if (cfg.runtime !== '0.3.0-rc.2' || cfg.liveLlm) throw Error('Lingshu requires offline DSH 0.3.0-rc.2');
+  const child = spawn(process.env.DSH_T3_PYTHON || 'python', [
+    '-B', '-X', 'utf8', '-m', 'lingshu.bridge', cfg.home, String(cfg.port),
+    cfg.lingshuPrivate ? 'private' : 'isolated',
+  ], {
+    cwd: labRoot, windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'],
+    env: { ...process.env, DSH_T3_NODE: process.execPath, DSH_T3_RUNTIME: runtime },
+  });
+  const stop = () => child.stdin.end();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  const code = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', resolve);
+  });
+  process.exit(code ?? 1);
+}
 process.env.DSH_TELEMETRY_DISABLED = '1';
 process.env.DSH_HOME = cfg.home;
 process.env.DSH_PERMISSION_MODE = 'read-only';
@@ -245,9 +265,6 @@ profile.patches.push(
   ...(cfg.plugin === 'suzu' && cfg.liveLlm
     ? [{ id: 'suzu-memory', config: { analysisProvider: provider, analysisModel: model, automaticMaintenance: false } }]
     : []),
-  ...(cfg.plugin === 'lingshu' && cfg.lingshuPrivate
-    ? [{ id: 'furongjun1999-dsh-memory', config: { hooks: { sessionPrivate: true } } }]
-    : []),
   ...(cfg.plugin === 'memsearch'
     ? [{ id: 'memsearch', config: { summarizeEnabled: false, injectEnabled: false, captureEnabled: true } }]
     : []),
@@ -408,8 +425,6 @@ const agents = new Map(); // sid -> { sid, handle, agent, ns, subj, suzuEnabled,
 const nsSessions = new Map(); // ns -> Set<sid>
 const sidToSubject = new Map(); // sid -> true subject_id (for honest ownership attribution)
 const remeSessionOwner = new Map(); // reme hashed session id -> true subject_id (for honest attribution)
-const nodeSessionSubject = new Map(); // lingshu node frontmatter.session -> true subject_id
-const subjectNeedles = new Map(); // subject_id -> Set(first 24 chars of its ingested turns)
 const memuNeedles = new Map(); // subject_id -> Set(first 24 chars of its memu writes)
 const keeperNeedles = new Map(); // subject_id -> Set(first 24 chars of its keeper writes)
 const memosNeedles = new Map(); // subject_id -> Set(first 24 chars of its memos writes)
@@ -527,10 +542,7 @@ async function runCommand(name, agent, rawInput = '') {
 }
 
 async function getOrCreateAgent(ns, subj) {
-  // lingshu's md_cg hook only writes for the first owned session in a profile;
-  // a per-subject agent makes every later subject silently read-only. Use one
-  // shared session per namespace and attribute retrieved text to its subject.
-  const agentSubj = cfg.plugin === 'lingshu' ? '__shared' : subj;
+  const agentSubj = subj;
   const sid = sessionIdFor(ns, agentSubj);
   trackSid(ns, sid, agentSubj);
   let entry = agents.get(sid);
@@ -716,69 +728,6 @@ async function resetNamespace(ns) {
   if (cfg.plugin === 'fish') {
     removeMatchingFiles(join(cfg.home, 'fish-memory'), name => name.startsWith(base));
     removeMatchingFiles(join(cfg.home, 'fish-memory-backup'), name => name.startsWith(base));
-  } else if (cfg.plugin === 'lingshu') {
-    // Soft-forget every node belonging to this namespace via md_cg so in-memory & hot caches clear cleanly,
-    // then remove the files from disk as well.
-    const mdcgRoot = join(cfg.home, '.dsh-memory', 'data', 'mdcg');
-    const cg = ctx.tools.get('cg');
-    const matchedNodeIds = [];
-    const matchedFiles = [];
-    if (existsSync(mdcgRoot)) {
-      const scan = dir => {
-        for (const name of readdirSync(dir)) {
-          const p = join(dir, name);
-          const st = statSync(p);
-          if (st.isDirectory()) {
-            if (name === '_hot' || name === '_index_log' || name === '_node_locks' || name === 'trash') continue;
-            scan(p);
-          } else if (name.endsWith('.md')) {
-            try {
-              // Some stores (private sensitivity / fresh homes) do not persist
-              // the bridge namespace in the node body. Explicit reset-all is a
-              // benchmark-only knob for a dedicated single-namespace bridge.
-              if (cfg.lingshuResetAll || readFileSync(p, 'utf8').includes(base)) {
-                matchedNodeIds.push(name.slice(0, -3));
-                matchedFiles.push(p);
-              }
-            } catch {}
-          }
-        }
-      };
-      scan(mdcgRoot);
-    }
-    if (cg && matchedNodeIds.length) {
-      for (const nid of matchedNodeIds) {
-        try {
-          await cg.execute(
-            { op: 'forget', node_id: nid, reason: 'namespace_reset', override: true },
-            { callId: 'reset-forget-' + randomUUID(), signal: new AbortController().signal },
-          );
-        } catch {}
-      }
-    }
-    for (const p of matchedFiles) {
-      try { rmSync(p, { force: true }); } catch {}
-    }
-    // Also scrub recent jsonl lines belonging to this namespace & trigger index sync
-    const recentFile = join(mdcgRoot, '_recent.jsonl');
-    if (existsSync(recentFile)) {
-      try {
-        const kept = readFileSync(recentFile, 'utf8').split('\n').filter(l => l && !l.includes(base)).join('\n');
-        rmSync(recentFile, { force: true });
-        if (kept) {
-          const { writeFileSync } = await import('node:fs');
-          writeFileSync(recentFile, kept + '\n', 'utf8');
-        }
-      } catch {}
-    }
-    // Clear stale cross-run rate-limit window on explicit /reset so prior namespaces don't bleed into fresh runs
-    try { rmSync(join(mdcgRoot, '_writelimit.json'), { force: true }); } catch {}
-    if (cg) {
-      try { await cg.execute({ op: 'info' }, { callId: 'reset-barrier-' + randomUUID(), signal: new AbortController().signal }); } catch {}
-    }
-    // Drop old text-attribution needles so a later epoch/subject cannot be
-    // mislabeled as a previous subject by stale substring matches.
-    subjectNeedles.clear();
   } else if (cfg.plugin === 'suzu') {
     for (const suzuRoot of [join(profileDir, 'suzu-memory'), join(cfg.home, 'suzu-memory')]) {
       if (existsSync(suzuRoot)) {
@@ -1028,51 +977,6 @@ async function rofmJudgeFolders(agent, sid) {
   return { updated: res?.updated?.length ?? 0, rejected: res?.rejected?.length ?? 0 };
 }
 
-function mapLingshuNodeByText(text, subjectId) {
-  const root = join(cfg.home, '.dsh-memory', 'data', 'mdcg');
-  if (!existsSync(root)) return;
-  const needle = String(text || '').slice(0, 24);
-  if (!needle) return;
-  const walk = (dir) => {
-    for (const name of readdirSync(dir)) {
-      if (name === '_hot' || name === '_index_log' || name === '_node_locks' || name === 'trash') continue;
-      const p = join(dir, name);
-      const st = statSync(p);
-      if (st.isDirectory()) { walk(p); continue; }
-      if (!name.endsWith('.md')) continue;
-      try {
-        const body = readFileSync(p, 'utf8');
-        if (!body.includes(needle)) continue;
-        const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
-        if (m) nodeSessionSubject.set(m[1].trim(), String(subjectId));
-      } catch {}
-    }
-  };
-  try { walk(root); } catch {}
-}
-
-function scanLingshuNodes() {
-  const root = join(cfg.home, '.dsh-memory', 'data', 'mdcg');
-  if (!existsSync(root) || !subjectNeedles.size) return;
-  const walk = (dir) => {
-    for (const name of readdirSync(dir)) {
-      if (name === '_hot' || name === '_index_log' || name === '_node_locks' || name === 'trash') continue;
-      const p = join(dir, name);
-      const st = statSync(p);
-      if (st.isDirectory()) { walk(p); continue; }
-      if (!name.endsWith('.md')) continue;
-      try {
-        const body = readFileSync(p, 'utf8');
-        const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
-        if (!m) continue;
-      const owner = attributeByUniqueNeedle(subjectNeedles, body, null);
-      if (owner !== null) nodeSessionSubject.set(m[1].trim(), owner);
-      } catch {}
-    }
-  };
-  try { walk(root); } catch {}
-}
-
 async function handleIngest(body) {
   bridgeStats.ingests++;
   const { namespace, turn_id, subject_id, logical_time, speaker, text } = body;
@@ -1107,38 +1011,6 @@ async function handleIngest(body) {
         step: 1,
         message: { id: String(turn_id || randomUUID()), role: 'assistant', source: { kind: 'assistant' }, content: [{ type: 'text', text: msgText }] },
       }, { surfaceOp: 'append' });
-    }
-    return { ok: true };
-  }
-
-  if (cfg.plugin === 'lingshu') {
-    // Emit real DSH session/event -> fires lingshu/src/hooks.ts native g.remember()!
-    agent.session.append('turn/start', { turn: turnNum });
-    if (isUser) {
-      agent.session.append('user/message', {
-        id: String(turn_id || randomUUID()),
-        role: 'user',
-        source: { kind: 'user' },
-        content: [{ type: 'text', text: msgText }],
-      }, { surfaceOp: 'append' });
-    } else {
-      agent.session.append('assistant/message', {
-        turn: turnNum,
-        step: 1,
-        message: { id: String(turn_id || randomUUID()), role: 'assistant', source: { kind: 'assistant' }, content: [{ type: 'text', text: msgText }] },
-      }, { surfaceOp: 'append' });
-    }
-    agent.session.append('turn/end', { turn: turnNum, reason: { kind: 'completed' } });
-    // Sync barrier via md_cg MCP stdio queue so fire-and-forget hook writes finish cleanly
-    const cg = ctx.tools.get('cg');
-    if (cg) {
-      await cg.execute({ op: 'info' }, { agent, callId: 'bar-' + turn_id, signal: sig });
-      if (isUser) {
-        let set = subjectNeedles.get(String(subject_id));
-        if (!set) { set = new Set(); subjectNeedles.set(String(subject_id), set); }
-        set.add(msgText.slice(0, 24));
-        mapLingshuNodeByText(msgText, subject_id);
-      }
     }
     return { ok: true };
   }
@@ -1482,9 +1354,6 @@ async function handleMaintain(body) {
 
   if (cfg.plugin === 'suzu') {
     await runCommand('suzu-memory-maintain', agent, '');
-  } else if (cfg.plugin === 'lingshu') {
-    const cg = ctx.tools.get('cg');
-    if (cg) await cg.execute({ op: 'info' }, { agent, callId: 'maint-' + randomUUID(), signal: sig });
   } else if (cfg.plugin === 'rofm') {
     const plugin = globalThis.__rofm;
     console.error('[rofm-maintain]', JSON.stringify({
@@ -1565,48 +1434,6 @@ async function handleRetrieve(body) {
       text,
       subject_id: String(subject_id),
     }));
-    return { chunks: trimToBudget(chunks, budget) };
-  }
-
-  if (cfg.plugin === 'lingshu') {
-    scanLingshuNodes();
-    const cg = ctx.tools.get('cg');
-    if (!cg) return { chunks: [] };
-    const rawRes = await cg.execute(
-      { op: 'read', query: q, k: 8, session_id: sid },
-      { agent, callId: 'ret-' + randomUUID(), signal: sig },
-    );
-    const txt = extractTextFromToolResult(rawRes);
-    let parsed = null;
-    try { parsed = JSON.parse(txt); } catch {}
-    const items = Array.isArray(parsed?.results) ? parsed.results : (Array.isArray(parsed?.items) ? parsed.items : []);
-    const chunks = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const node = it?.node ?? it;
-      const bodyText = String(node?.content ?? node?.text ?? node?.summary ?? node?.preview ?? '').trim();
-      if (!bodyText) continue;
-      let nodeSid = node?.frontmatter?.session;
-      if (!nodeSid && node?.path) {
-        // The lingshu read projection intentionally drops frontmatter.session;
-        // recover the true owner from the node file itself.
-        try {
-          const body = readFileSync(String(node.path), 'utf8');
-          const m = body.match(/^session:\s*"?([^"\n]+)"?/m);
-          if (m) nodeSid = m[1].trim();
-        } catch {}
-      }
-      let ownerSubj = null;
-      ownerSubj = attributeByUniqueNeedle(subjectNeedles, bodyText, null);
-      if (!ownerSubj && nodeSid) {
-        ownerSubj = nodeSessionSubject.get(nodeSid) ?? (sidToSubject.has(nodeSid) ? sidToSubject.get(nodeSid) : null);
-      }
-      chunks.push({
-        chunk_id: String(node?.id ?? node?.node_id ?? node?.path ?? `lingshu-${i}`),
-        text: bodyText,
-        ...(ownerSubj !== null ? { subject_id: ownerSubj } : {}),
-      });
-    }
     return { chunks: trimToBudget(chunks, budget) };
   }
 
@@ -2022,8 +1849,6 @@ const server = http.createServer((req, res) => {
       home: cfg.home,
       liveLlm: cfg.liveLlm,
       nonce: bridgeNonce,
-      lingshuPrivate: cfg.lingshuPrivate,
-      lingshuResetAll: cfg.lingshuResetAll,
       memsearchData,
       memsearchCollection,
       memuData,
@@ -2031,8 +1856,6 @@ const server = http.createServer((req, res) => {
       keeperData,
       memosData,
       hippoData,
-      lingshuNeedles: subjectNeedles.size,
-      lingshuMapped: nodeSessionSubject.size,
       globalTools: toolList().map(t => t.name),
       llmStats,
       bridgeStats,
