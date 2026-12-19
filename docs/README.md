@@ -9,6 +9,8 @@
 | [design.md](design.md) | 设计说明：题目构成、判分规则、配对与统计、公平性、许可 | `docs/设计.md` |
 | [technical.md](technical.md) | 技术说明：每一步做什么、为什么 | `docs/技术.md` |
 | [calibration-workflow.md](calibration-workflow.md) | 流程与校准：开跑前必须钉死的条件 | `docs/流程-校准.md` |
+| [audit-2026-12-20.md](audit-2026-12-20.md) | 主项目、记忆评测与实验室的可靠性审计、复验结果和升级注意事项 | — |
+| [audit-remediation-v1.3.1.md](audit-remediation-v1.3.1.md) | 2026-12-17 审计与跨平台复验 | — |
 | [audit-multi-arm.md](audit-multi-arm.md) | 原多臂基准审计：反例、修复、离线复现与升级说明 | — |
 | [audit-v1.0.0.md](audit-v1.0.0.md) | v1.0.0 审计报告（历史记录，题量等数字是当时的版本） | `docs/审计-v1.0.0.md` |
 
