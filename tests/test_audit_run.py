@@ -1072,6 +1072,62 @@ def test_elapsed_time_survives_clock_adjustment(tmp_path, quiet_slot, monkeypatc
     assert rec['queue_s'] == 1 and rec['backoff_s'] == 1.5
 
 
+def test_retry_releases_permit_and_does_not_inherit_session(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    gate = bench.Gate({'_no_gate': True, 'max_parallel': 1}, str(tmp_path))
+    monkeypatch.setattr(run_bench, 'GATE', gate)
+    inherited, available = [], []
+
+    def sleep(*args):
+        available.append(gate.sem.acquire(blocking=False))
+        if available[-1]:
+            gate.sem.release()
+
+    def run(cmd, cwd, env, timeout, out_path, err_path, **kwargs):
+        state = tmp_path / 'st' / Path(cwd).parent.name
+        files = [state / path / 'previous' for path in ('s', 't')]
+        inherited.append(any(p.exists() for p in files))
+        for p in files:
+            p.write_text('partial', encoding='utf-8')
+        Path(out_path).write_text('', encoding='utf-8')
+        Path(err_path).write_text('too many requests' if len(inherited) == 1 else '', encoding='utf-8')
+        return 'exit1' if len(inherited) == 1 else 'ok'
+
+    monkeypatch.setattr(run_bench, 'run_proc', run)
+    monkeypatch.setattr(run_bench, 't_sleep', sleep)
+    run_bench.run_slot(slot_cfg(tmp_path), 'std', [0], 'all', str(tasks), str(tmp_path / 'out'), 1)
+    assert inherited == [False, False]
+    assert available == [True]
+    assert gate.sem.acquire(blocking=False) and not gate.sem.acquire(blocking=False)
+
+
+def test_gate_failure_never_starts_a_process(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    gate = bench.Gate({'_no_gate': True}, str(tmp_path))
+    def fail():
+        raise RuntimeError("gate unavailable")
+    monkeypatch.setattr(gate, 'wait', fail)
+    monkeypatch.setattr(run_bench, 'GATE', gate)
+    monkeypatch.setattr(run_bench, 'run_proc', lambda *a, **kw: pytest.fail('started without a permit'))
+    out = tmp_path / 'out'
+    run_bench.run_slot(slot_cfg(tmp_path), 'std', [0], 'all', str(tasks), str(out), 1)
+    rec = jl(next(out.glob('attempts_*.jsonl')))[-1]
+    assert rec['status'] == 'crash' and 'gate unavailable' in rec['detail']['error']
+
+
+def test_gate_stop_while_waiting_returns_permit(tmp_path, monkeypatch):
+    gate = bench.Gate({'_no_gate': True, 'max_parallel': 1}, str(tmp_path))
+    acquire = gate.sem.acquire
+
+    def stopped(**kwargs):
+        gate._stop.set()
+        return acquire(**kwargs)
+
+    monkeypatch.setattr(gate.sem, 'acquire', stopped)
+    assert gate.wait() is False
+    assert acquire(blocking=False) and not acquire(blocking=False)
+
+
 def test_proxy_duration_uses_monotonic_clock(openai_proxy, monkeypatch):
     server, log = openai_proxy
     ticks = iter([1000.0, 900.0])

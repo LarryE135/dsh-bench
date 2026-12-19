@@ -22,6 +22,7 @@ import bench
 import events
 import external_suite
 import grade
+import scorecard
 import selftest
 import suites
 import usage_proxy
@@ -164,6 +165,20 @@ def test_cache_and_zero_denominator(tmp_path):
     assert pair["tok_ratio"] is None and pair["cost_ratio"] is None
 
 
+@pytest.mark.parametrize("bad_usage", [
+    dict(prompt_tokens=10, completion_tokens=2, prompt_cache_hit_tokens="5"),
+    dict(prompt_tokens=10, completion_tokens=2, prompt_tokens_details={"cached_tokens": "5"}),
+    dict(prompt_tokens=10, completion_tokens=2, prompt_tokens_details="invalid"),
+    dict(input_tokens=10, output_tokens=2, cache_creation=[]),
+    dict(input_tokens=10, output_tokens=2, cache_creation={"ephemeral_1h_input_tokens": -1}),
+    dict(input_tokens=10, output_tokens=2, cache_creation={"ephemeral_5m_input_tokens": True}),
+])
+def test_proxy_cannot_turn_invalid_cache_counts_into_verified_cost(bad_usage):
+    acc = {}
+    usage_proxy.extract_usage({"usage": bad_usage}, acc)
+    assert analyze.usage_token_counts(acc) is None
+
+
 def test_anthropic_cache_writes_survive_aggregation_and_snapshot_repricing(tmp_path):
     std, ptc = row("std", "T"), row("ptc", "T")
     rows(tmp_path / "results_log.jsonl", [std, ptc])
@@ -263,6 +278,63 @@ def test_multiarm_scorecard_coverage(tmp_path):
     assert card["cost"]["ptc"] == {"cost_ratio": 1, "value_index": 1, "n_items": 2}
     md = (tmp_path / "card.md").read_text(encoding="utf-8")
     assert "| 费用比（÷标准） | | 1.00 | 1.00 | - |" in md
+
+
+def test_partial_repeats_hide_value_index_even_if_one_item_is_billable(tmp_path):
+    records = [row(a, t) for a in ("std", "ptc") for t in ("know-one", "know-two")]
+    records.append(row("ptc", "know-one", rep=1))
+    rows(tmp_path / "results_log.jsonl", records)
+    rows(tmp_path / "usage_log.jsonl", [usage(r, 100) for r in records])
+    cli("scorecard.py", "--runs", tmp_path, "--out", tmp_path / "card")
+    card = read(tmp_path / "card.json")
+    assert card["cost"]["ptc"] == {"cost_ratio": 1, "value_index": None, "n_items": 1}
+
+
+def test_bootstrap_percentiles_include_upper_tail_of_small_samples():
+    assert scorecard._quantiles([4, 3, 1, 2], .95) == (1, 4)
+    assert analyze.bootstrap([0], lambda _, seq=iter([4, 3, 1, 2]): next(seq), n=4) == (1, 4)
+    assert analyze.bootstrap_clusters([[(1, 0)], [(0, 1)]], n=4, seed=1) == (-100, 100)
+
+
+@pytest.mark.parametrize("marker,recovered", [(True, False), (False, True), (True, True)])
+def test_log_failure_is_not_an_extra_request_or_verified_cost(tmp_path, marker, recovered):
+    bad, good = row("std", "bad"), row("std", "good")
+    rows(tmp_path / "results_log.jsonl", [bad, good])
+    rows(tmp_path / "usage_main.jsonl", [usage(good, 100), usage(bad, 100)])
+    if marker:
+        rows(tmp_path / "usage_main.jsonl.errors.jsonl", [{"tag": bad["tag"], "status": 502, "error": "disk"}])
+    if recovered:
+        rows(tmp_path / "usage_recovered_main.jsonl", [dict(usage(bad, 25), log_write_failed="disk")])
+    records = analyze.load(str(tmp_path), analyze.PRICE_DEFAULT)["std"]
+    assert not records[("good", 0)]["usage_missing"]
+    failed = records[("bad", 0)]
+    assert failed["usage"]["requests"] == 1 + int(recovered)
+    assert failed["usage"].get("upstream_errors", 0) == 0
+    assert failed["usage_missing"]
+
+
+def test_failed_upstream_is_recorded_even_if_client_left(monkeypatch):
+    srv = SimpleNamespace(tag="initial", upstream="http://localhost")
+    recorded = []
+
+    def read_body(n):
+        srv.tag = "next"
+        return b"{}"
+
+    def disconnect(*args, **kwargs):
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(http.client.HTTPConnection, "request", disconnect)
+    handler = SimpleNamespace(server=srv, headers={"Content-Length": "2"}, path="/messages",
+                              rfile=SimpleNamespace(read=read_body), send_response=disconnect,
+                              _account=recorded.append)
+    try:
+        usage_proxy.H._forward(handler, "POST")
+    except ConnectionResetError:
+        pass
+    assert len(recorded) == 1
+    assert recorded[0]["tag"] == "initial" and recorded[0]["status"] == 502
+    assert recorded[0]["dur_s"] >= 0
 
 
 def test_calibration_incomplete_and_external(tmp_path, monkeypatch):

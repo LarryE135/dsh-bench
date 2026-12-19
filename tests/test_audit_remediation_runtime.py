@@ -496,16 +496,22 @@ def test_rt07_log_write_failure_is_explicit_and_accounted(tmp_path):
         srv.shutdown(); srv.server_close(); up.shutdown(); up.server_close()
 
 
-def test_rt07_stage_summary_surfaces_log_write_error_markers(tmp_path):
+@pytest.mark.parametrize("marker", [True, False])
+def test_rt07_stage_summary_surfaces_log_write_error_markers(tmp_path, capsys, marker):
     tasks = tmp_path / "tasks"; _make_task(tasks, "T1")
     out = tmp_path / "runs"; out.mkdir()
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / "T1")), str(tasks / "T1"))
     _write_jsonl(out / "attempts_std_r0.jsonl", [{
         "arm": "std", "task_id": "T1", "task_sha": sha, "rep": 0, "rid": "r1", "tag": "r1", "status": "ok",
         "graded": True, "pass": True, "ts": 1.0, "experiment": {"id": "legacy"}}])
-    _write_jsonl(out / "usage_std_r0.jsonl", [{"tag": "r1", "status": 200, "resp_model": "m"}])
-    (out / "usage_std_r0.jsonl.errors.jsonl").write_text('{"error":"PermissionError"}\n', encoding="utf-8")
+    record = {"tag": "r1", "status": 200, "resp_model": "m"}
+    if marker:
+        _write_jsonl(out / "usage_std_r0.jsonl.errors.jsonl", [dict(record, error="PermissionError")])
+    else:
+        record["log_write_failed"] = "PermissionError"
+    _write_jsonl(out / "usage_std_r0.jsonl", [record])
     assert bench.stage_summary({}, [("std", [0])], str(out), only={"T1"}, split="all", tasks_dir=str(tasks)) is False
+    assert "上游（本轮）：1 次请求" in capsys.readouterr().out
 
 
 # ================================================================ RT-08 threading

@@ -22,6 +22,11 @@ MAX_USAGE_BODY = 8_000_000
 USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")
 
 
+def _token_count(value):
+    # 原样字段只记合法计数。显式坏值用 null 占位，让计价端区分缺省与异常。
+    return value if type(value) is int and value >= 0 else None
+
+
 def extract_usage(obj, acc):
     """从一个 JSON 对象里找 usage（OpenAI 兼容格式 + Anthropic 格式都认），以及工具调用数。
     Anthropic 流式：message_start 事件的 usage 在 obj["message"]["usage"]（输入 token），
@@ -37,21 +42,26 @@ def extract_usage(obj, acc):
     if isinstance(u, dict):
         for k in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
                   "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-            if isinstance(u.get(k), int):
-                acc[k] = u[k]  # 流式时最后一块才带完整 usage，取最后值
+            if k in u:
+                acc[k] = _token_count(u[k])  # 流式时最后一块才带完整 usage，取最后值
         creation = u.get("cache_creation")
         if isinstance(creation, dict):
             for k in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"):
-                if type(creation.get(k)) is int and creation[k] >= 0:
-                    acc.setdefault("cache_creation", {})[k] = creation[k]
+                if k in creation:
+                    acc.setdefault("cache_creation", {})[k] = _token_count(creation[k])
+        elif creation is not None:
+            acc["usage_decode_error"] = "invalid cache_creation"
         st = u.get("server_tool_use") or {}
-        if isinstance(st.get("web_search_requests"), int):
+        if isinstance(st, dict) and type(st.get("web_search_requests")) is int:
             acc["web_search_requests"] = st["web_search_requests"]  # 服务端联网搜索次数（可能按次计费）
-        pd = u.get("prompt_tokens_details") or {}
-        if isinstance(pd.get("cached_tokens"), int):
-            acc["prompt_cache_hit_tokens"] = pd["cached_tokens"]  # OpenAI 口径的缓存命中
+        pd = u.get("prompt_tokens_details")
+        if isinstance(pd, dict):
+            if "cached_tokens" in pd:
+                acc["prompt_cache_hit_tokens"] = _token_count(pd["cached_tokens"])
+        elif pd is not None:
+            acc["usage_decode_error"] = "invalid prompt_tokens_details"
         d = u.get("completion_tokens_details") or {}
-        if isinstance(d.get("reasoning_tokens"), int):
+        if isinstance(d, dict) and type(d.get("reasoning_tokens")) is int:
             acc["reasoning_tokens"] = d["reasoning_tokens"]
     for ch in (obj.get("choices") or []) if isinstance(obj, dict) else []:
         tc = (ch.get("delta") or ch.get("message") or {}).get("tool_calls") or []
@@ -287,6 +297,7 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        tag = self.server.tag  # 读取请求体可能阻塞，期间槽的标签可能已切换。
         up = urlsplit(self.server.upstream)
         n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n) if n else None
         cls = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
@@ -312,17 +323,18 @@ class H(BaseHTTPRequestHandler):
                     body = json.dumps(o).encode()
             except Exception:
                 pass
-        t0 = time.time(); tag = self.server.tag
+        t0 = time.time()
         started = time.monotonic()
         try:
             conn.request(method, (up.path.rstrip("/") + self.path), body=body, headers=hdrs)
             r = conn.getresponse()
         except Exception as ex:  # 上游连不上：回 502 让 DSH 自己按重试策略处理，并记一笔
             conn.close()
+            self._account({"ts": t0, "tag": tag, "path": self.path, "status": 502,
+                           "dur_s": round(time.monotonic() - started, 3), "error": repr(ex)[:200]})
             b = json.dumps({"error": {"type": "proxy_upstream_error", "message": repr(ex)}}).encode()
             self.send_response(502); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
             self.end_headers(); self.wfile.write(b)
-            self._account({"ts": t0, "tag": tag, "path": self.path, "status": 502, "error": repr(ex)[:200]})
             return
         acc = {}; upstream_error = None
         try:

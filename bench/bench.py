@@ -882,12 +882,18 @@ class Gate:
         """槽侧：拿到并发许可并且不处于暂停态才返回。"""
         while not self._stop.is_set():
             if self.cfg.get("_halt_new") is not None and self.cfg["_halt_new"].is_set():
-                return
+                return False
             if self.paused.is_set():
                 time.sleep(2); continue
             if self.sem.acquire(timeout=2):
+                # 排队期间可能刚好触发熔断或停止。先归还许可，再重新检查状态。
+                if self.paused.is_set() or self._stop.is_set() or (
+                        self.cfg.get("_halt_new") is not None and self.cfg["_halt_new"].is_set()):
+                    self.sem.release()
+                    continue
                 self._me()["held"] = True
-                return
+                return True
+        return False
 
     def done(self):
         st = self._me()
@@ -1356,14 +1362,18 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
             for p_ in used:
                 run_bench.TAG_TOKENS.pop(p_, None)
                 run_bench.PROXIES.pop(p_, None)
-            for _mp in sorted(glob.glob(os.path.join(marker_dir, "usage_*.errors.jsonl"))):
+            # 本地代理已由 server.log_errors 计数。只有容器需借助标记文件汇总本轮新增行。
+            container_markers = glob.glob(os.path.join(marker_dir, "usage_*.errors.jsonl")) if docker else []
+            for _mp in sorted(container_markers):
                 try:
                     added = os.path.getsize(_mp) - markers_before.get(_mp, 0)
                 except OSError:
                     continue
                 if added > 0:
                     try:
-                        n_lines = sum(1 for ln in open(_mp, encoding="utf-8", errors="replace") if ln.strip())
+                        with open(_mp, "rb") as marker:
+                            marker.seek(markers_before.get(_mp, 0))
+                            n_lines = sum(1 for ln in marker if ln.strip())
                     except OSError:
                         n_lines = 0
                     log_errors_total += max(1, n_lines)
@@ -1751,6 +1761,7 @@ def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, 
                    only_keys=None):
     """先筛选实验与题库，再按作答时间、重评时间取最新记录。"""
     last, owners = {}, {}
+    planned_tasks = {k[:2] for k in only_keys} if only_keys is not None else None
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=prefer_attempt):
         if ambiguous_tags is not None:
             outcomes.track_usage_owner(r, owners, ambiguous_tags)
@@ -1758,12 +1769,13 @@ def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, 
             continue
         if predicate and not predicate(r):
             continue
-        if only_keys is not None:
-            # 排程外记录在 checked_rep/续跑冲突检查之前就略过；计划内的坏遍号仍由 checked_rep 拒绝。
-            raw_rep = r.get("rep")
-            if type(raw_rep) is not int or (r.get("arm"), r.get("task_id"), raw_rep) not in only_keys:
-                continue
-        k = (r.get("arm"), r.get("task_id"), outcomes.checked_rep(r))
+        item = (r.get("arm"), r.get("task_id"))
+        if planned_tasks is not None and item not in planned_tasks:
+            continue
+        # 同一题的坏遍号无法确定归属，跳过可能导致重复付费。合法的排程外遍次仍可略过。
+        k = (*item, outcomes.checked_rep(r))
+        if only_keys is not None and k not in only_keys:
+            continue
         if for_resume:
             last[k] = outcomes.resume_record(last.get(k), r)
         elif k not in last or outcomes.stamp(r) >= outcomes.stamp(last[k]):
@@ -1873,7 +1885,12 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     st_plan = collections.Counter()
     st_all = collections.Counter()
     for fp in glob.glob(os.path.join(out_dir, "usage_*.jsonl")):
+        if fp.endswith(".errors.jsonl"):
+            continue  # 记账失败标记另行核对，不能计入上游状态码统计。
         for u in integrity.iter_jsonl(fp):
+            if "log_write_failed" in u and u.get("tag") in plan_tags:
+                ok = False
+                print(f" {BAD} 本轮用量包含补写记录（{os.path.basename(fp)}），须先核对费用")
             code = "incomplete" if u.get("incomplete") else u.get("status")  # 审计 R-01：上游中途断开也算上游错误
             st_all[code] += 1
             if u.get("tag") in plan_tags:
