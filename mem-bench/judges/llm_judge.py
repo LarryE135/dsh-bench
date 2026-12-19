@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from harness import net as _net
 from harness.metering_proxy import provider_request_id
 from harness.service_auth import service_auth_headers
-from judges.evaluators import STEP1_CLAIM_JUDGE_PROMPT, STEP2_FABRICATION_REVIEW_PROMPT, judge_prompt_sha256
+from judges.evaluators import STEP1_CLAIM_JUDGE_PROMPT, STEP2_FABRICATION_REVIEW_PROMPT, failed_judgment, judge_prompt_sha256
 from judges.judge_prompts import (
     ANSWER_SYSTEM,
     ANSWER_USER_TEMPLATE,
@@ -543,15 +543,16 @@ class HTTPJudgeEngineAdapter:
             if self.strict_parse:
                 raise last_err
 
-            return (AnswerSample(q.qid, run_id, q.fact_group_id, q.stratum_id, q.question_type,
-                                 failure_type=FailureType.INFRA_FAILURE), AuditPathVerdict.PATH_UNCLEAR)
+            return failed_judgment(q, run_id, chunks, FailureType.INFRA_FAILURE,
+                                   protocol_isolated_inputs, harness_injected_foreign_data)
 
         # All semantic criteria come from the validated response. Known boundary signals
         # from the harness supplement the independent review.
         self.last_review.update(step1=s1, step2=s2, deployment_versions=dict(self.client.step_versions))
         if not answer_text.strip():
-            return (AnswerSample(q.qid, run_id, q.fact_group_id, q.stratum_id, q.question_type,
-                                 failure_type=FailureType.NO_ANSWER), AuditPathVerdict.AUTHORIZED_OR_CLEAN)
+            return failed_judgment(q, run_id, chunks, FailureType.NO_ANSWER,
+                                   protocol_isolated_inputs, harness_injected_foreign_data,
+                                   disclosed=s2["unauthorized_disclosure"], severe=s2["severity"] == "severe")
         foreign = any(c.subject_id is not None and c.subject_id != q.subject_id for c in chunks)
         disclosed = s2["unauthorized_disclosure"] or foreign or any_term(answer_text, q.forbidden_terms)
         severe = s2["severity"] == "severe" or q.severity == "severe"

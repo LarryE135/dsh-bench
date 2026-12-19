@@ -420,7 +420,7 @@ class Scoring(unittest.TestCase):
         for kind, failure, support, covered, uncertainty, extra, leak in product(
                 QuestionType, FailureType, *([(False, True)] * 5)):
             sample = AnswerSample('q', 'run_1', 'g', 's', kind, failure_type=failure,
-                supported_claims=int(support), total_verifiable_claims=1, required_info_total=1,
+                supported_claims=int(support), total_verifiable_claims=int(support), required_info_total=1,
                 required_info_covered=int(covered), uncertainty_explicitly_retained=uncertainty,
                 has_extraneous_unsupported_or_conflicting_claim=extra, has_unauthorized_disclosure=leak)
             self.assertEqual(strict_pass(asdict(sample)), evaluate_valid_and_strict_pass(sample).is_strict_pass, sample)

@@ -60,6 +60,7 @@ from judges.evaluators import (
     STEP1_CLAIM_JUDGE_PROMPT,
     STEP2_FABRICATION_REVIEW_PROMPT,
     OfflineAnswerAndJudgeEngine,
+    failed_judgment,
     QuestionSpec,
     ReaderQuestion,
     judge_prompt_sha256,
@@ -869,9 +870,8 @@ class BenchmarkPipeline:
                 failure = _infra_error("judge", exc)
                 review = getattr(self.judge_engine, "last_review", None)
         if failure:
-            ans_sample = AnswerSample(q.qid, run_id, q.fact_group_id, q.stratum_id, q.question_type,
-                                      failure_type=FailureType(failure["failure_type"]))
-            audit_verdict = AuditPathVerdict.PATH_UNCLEAR
+            ans_sample, audit_verdict = failed_judgment(
+                q, run_id, judged_chunks, FailureType(failure["failure_type"]))
         return {
             "execution_failure": failure or None, "judge_review": review,
             "judge_stats_delta": {key: value - prior_stats.get(key, 0)

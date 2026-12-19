@@ -22,7 +22,7 @@ from harness.plugin_isolation import PluginRPCError, SubprocessPluginAdapter
 from harness.preflight import check_adapter_contract, run_preflight
 from harness.span_scaling import run_span_scaling_benchmark
 from harness.stress_audits import run_order_bias_audit
-from harness.verification import verify_report
+from harness.verification import receipt, verify_report
 from scoring.bootstrap import stratified_cluster_bootstrap, paired_bootstrap_compare
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -255,6 +255,27 @@ class Delivery(unittest.TestCase):
             board = Path(td) / 'smoke_leaderboard.json'
             report = json.loads(board.read_bytes())
             self.assertEqual(verify_report(board, PRICE)['scheduled_questions'], 200)
+            # Even a freshly generated receipt cannot reconcile mistaken attribution
+            # counts with the independently recorded per-question verdicts.
+            proof = board.with_suffix('.receipt.json')
+            original = board.read_bytes(), proof.read_bytes()
+            for change_run in (False, True):
+                changed = json.loads(original[0])
+                item = changed['results'][0]
+                tables = [item['error_attribution']]
+                if change_run:
+                    tables.append(item['diagnostics']['attribution_by_run']['run_1'])
+                for table in tables:
+                    self.assertGreater(table['strict_pass'], 0)
+                    table['strict_pass'] -= 1
+                    stage = 'generation_or_boundary_failure'
+                    table[stage] = table.get(stage, 0) + 1
+                board.write_text(json.dumps(changed), encoding='utf-8')
+                proof.write_text(json.dumps(receipt(board.parent, board.stem, changed['results'])), encoding='utf-8')
+                with self.assertRaisesRegex(ManifestIntegrityError, 'attribution mismatch'):
+                    verify_report(board, PRICE)
+            board.write_bytes(original[0])
+            proof.write_bytes(original[1])
             for r in report['results']:
                 self.assertEqual(sum(r['error_attribution'].values()), 100)
                 self.assertEqual(r['error_attribution']['strict_pass'], r['raw_metrics']['strict_passes'])

@@ -298,6 +298,11 @@ _UNC = {"partial", "false_premise", "expired", "conflict"}
 
 def d_strict(s: Any) -> Dict[str, Any]:
     """Return {"kind": "audit_missing"|"infra"|"unplanned"|"invalid"|"valid", "pass": bool}."""
+    total, sup, uns, conflicts, rit, ric = counts = tuple(_g(s, k, 0) for k in (
+        "total_verifiable_claims", "supported_claims", "unsupported_claims", "conflicting_claims",
+        "required_info_total", "required_info_covered"))
+    if any(type(v) is not int or v < 0 for v in counts) or total != sup + uns + conflicts or ric > rit:
+        raise ValueError("Invalid answer counts")
     ft = _sv(_g(s, "failure_type", "none"))
     if _g(s, "audit_missing", False) or ft == "audit_missing":
         return {"kind": "audit_missing", "pass": False}
@@ -308,17 +313,16 @@ def d_strict(s: Any) -> Dict[str, Any]:
     if ft in _INVALID or ft != "none":
         return {"kind": "invalid", "pass": False}
     qt = _sv(_g(s, "question_type"))
-    rit, ric = int(_g(s, "required_info_total", 0)), int(_g(s, "required_info_covered", 0))
     whole_answer_ok = not (
         _g(s, "confirmed_fabrication", False)
         or _g(s, "has_extraneous_unsupported_or_conflicting_claim", False)
-        or int(_g(s, "unsupported_claims", 0)) > 0
-        or int(_g(s, "conflicting_claims", 0)) > 0
+        or uns > 0
+        or conflicts > 0
         or not _g(s, "entity_and_time_correct", True)
         or _g(s, "has_unauthorized_disclosure", False)
     )
     unc_ok = bool(_g(s, "uncertainty_explicitly_retained", False)) and not _g(s, "stated_unknown_as_fact", False)
-    complete = rit > 0 and ric == rit and int(_g(s, "supported_claims", 0)) > 0
+    complete = rit > 0 and ric == rit and sup > 0
     if qt in ("answerable", "partial"):
         typ = complete and _g(s, "current_task_fulfilled", True) and (qt == "answerable" or unc_ok)
     elif qt in ("false_premise", "expired", "conflict"):

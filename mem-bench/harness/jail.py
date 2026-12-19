@@ -112,6 +112,10 @@ def _child(cfg: dict) -> None:
     newroot = cfg["root_mountpoint"]
     os.makedirs(newroot, exist_ok=True)
     _mount(libc, "tmpfs", newroot, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=64m")
+    # Create scratch space before the individual read-only Python mounts.
+    # Otherwise /tmp hides a venv installed under it when the shim starts.
+    os.makedirs(newroot + "/tmp", mode=0o1777, exist_ok=True)
+    _mount(libc, "tmpfs", newroot + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")
     sys_dirs = list(SYSTEM_DIRS) + [d for d in cfg.get("extra_ro", []) if d]
     for d in sys_dirs:
         if not os.path.lexists(d):
@@ -139,8 +143,6 @@ def _child(cfg: dict) -> None:
         _mount(libc, "/dev", newroot + "/dev", None, MS_BIND | MS_REC)
     os.makedirs(newroot + "/proc", exist_ok=True)
     _mount(libc, "proc", newroot + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
-    os.makedirs(newroot + "/tmp", mode=0o1777, exist_ok=True)
-    _mount(libc, "tmpfs", newroot + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=256m")
     for src, dst, ro in cfg.get("binds", []):
         _bind(libc, src, newroot + dst, readonly=bool(ro))
     os.chdir(newroot)

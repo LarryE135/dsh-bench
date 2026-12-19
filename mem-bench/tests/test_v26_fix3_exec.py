@@ -79,6 +79,23 @@ def _gold() -> List[Path]:
 # ----------------------------------------------------------------------------------------------- R-01
 class TestR01Isolation(unittest.TestCase):
     @unittest.skipUnless(JAIL, "user namespaces unavailable on this host")
+    def test_temporary_venv_interpreter_survives_private_tmp(self):
+        import venv
+        with tempfile.TemporaryDirectory(dir="/tmp") as td:
+            env = Path(td) / "venv"
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(env)
+            probe = (
+                "from harness.plugin_isolation import SubprocessPluginAdapter\n"
+                "ad = SubprocessPluginAdapter('recorder:Recorder', "
+                f"plugin_paths=[{str(FIX)!r}], jail='require')\n"
+                "try:\n"
+                "    assert ad.jailed\n"
+                "finally:\n"
+                "    ad.close()\n"
+            )
+            subprocess.run([env / "bin/python", "-B", "-c", probe], cwd=ROOT, check=True, timeout=30)
+
+    @unittest.skipUnless(JAIL, "user namespaces unavailable on this host")
     def test_canary_probe_passes_inside_jail(self) -> None:
         ad = SubprocessPluginAdapter("recorder:Recorder", plugin_paths=[str(FIX)])
         try:

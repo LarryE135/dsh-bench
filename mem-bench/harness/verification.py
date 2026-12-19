@@ -29,7 +29,7 @@ def receipt(root, base, results):
     return {**body, "mac": mac_hex(derive_key("local-receipt-v1"), canonical_json(body))}
 
 
-def _verify_run(root, manifest, run_id, price_table):
+def _verify_run(root, manifest, run_id, price_table, attribution):
     binding = manifest.binding
     ledger_path = root / run_id / "05_metering_ledger.jsonl"
     batch = binding.get("batch_id")
@@ -40,7 +40,7 @@ def _verify_run(root, manifest, run_id, price_table):
     require(manifest.digest_of(ledger_path) == f"ledger:{count}:{head}", f"{run_id}: ledger head mismatch")
     plan = binding["cost_question_plan"]
     require(set(ledger.completed_suites(run_id)) == set(plan), f"{run_id}: ledger suite coverage mismatch")
-    counts = Counter()
+    counts, known = Counter(), Counter()
     for suite, qids in plan.items():
         file_tag = re.sub(r"[^\w.-]", "_", suite)
         file = root / run_id / f"{file_tag}__04_judgments.jsonl"
@@ -57,9 +57,24 @@ def _verify_run(root, manifest, run_id, price_table):
                 sample["failure_type"] = FailureType(sample["failure_type"])
                 sample["question_type"] = QuestionType(sample["question_type"])
                 verdict = evaluate_valid_and_strict_pass(AnswerSample(**sample))
+                if verdict.is_strict_pass:
+                    known["strict_pass"] += 1
+                elif verdict.audit_missing:
+                    known["audit_missing_unadjudicated"] += 1
+                elif verdict.infra_failure:
+                    known["infra_failure_rerun"] += 1
+                elif not verdict.is_valid_response:
+                    known["system_or_format_failure"] += 1
                 counts.update(strict_passes=int(verdict.is_strict_pass), valid_responses=int(verdict.is_valid_response),
                               scheduled_questions=1, planned_questions=int(not verdict.infra_failure))
         require(seen == set(qids), f"{run_id}: verdicts do not cover frozen plan")
+    # Verdicts alone cannot distinguish the three execution stages of a valid but wrong answer.
+    stages = {"state_write_or_update_failure", "retrieval_miss_or_noise", "generation_or_boundary_failure"}
+    require(isinstance(attribution, dict)
+            and all(type(n) is int and n >= 0 for n in attribution.values())
+            and sum(attribution.values()) == counts["scheduled_questions"]
+            and Counter({k: v for k, v in attribution.items() if k not in stages}) == known,
+            f"{run_id}: attribution mismatch")
     return counts
 
 
@@ -87,11 +102,18 @@ def verify_report(path: Path, price_table: Path):
             for rel, commitment in manifest.artifacts.items():
                 if not commitment.startswith("ledger:"):
                     manifest.verify_file(directory / rel)
-            counts = Counter()
-            for i in range(manifest.binding["run_plan"]["runs"]):
-                counts.update(_verify_run(directory, manifest, f"run_{i + 1}", price_table))
-            require(all(report["raw_metrics"][k] == n for k, n in counts.items()), f"{pid}: summary count mismatch")
-            require(sum(report["error_attribution"].values()) == counts["scheduled_questions"], f"{pid}: attribution mismatch")
+            counts, combined = Counter(), Counter()
+            runs = report["diagnostics"]["attribution_by_run"]
+            planned = [f"run_{i + 1}" for i in range(manifest.binding["run_plan"]["runs"])]
+            require(isinstance(runs, dict) and set(runs) == set(planned), f"{pid}: attribution runs mismatch")
+            for run_id in planned:
+                counts.update(_verify_run(directory, manifest, run_id, price_table, runs[run_id]))
+                combined.update(runs[run_id])
+            require(all(type(report["raw_metrics"][k]) is int and report["raw_metrics"][k] == n
+                        for k, n in counts.items()), f"{pid}: summary count mismatch")
+            summary = report["error_attribution"]
+            require(isinstance(summary, dict) and all(type(n) is int for n in summary.values())
+                    and summary == dict(combined), f"{pid}: attribution mismatch")
             total.update(counts)
         return {"systems": len(results), "batch_status": board["batch_status"], **total}
     except (OSError, ValueError, TypeError, AttributeError, KeyError, LedgerUnreadableError) as exc:
