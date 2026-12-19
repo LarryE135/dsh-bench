@@ -51,7 +51,7 @@ def verify_lingshu():
         q = questions.pop(r["qid"])
         assert r["turn"] == q["cutoff_turn"] and r["response"]["session"] == sessions[q["session_id"]]
         assert r["reader_system"] == reader_system(ANSWER_SYSTEM)
-        assert r["reader"] == prepare_query(s, q, r["owner"], r["response"])
+        assert r["reader"] == prepare_query(s, q, r["owner"], r["response"], historical_window=True)
         memory = r["reader"]["context"].split("\n\n【近期对话】\n")[0].removeprefix("【检索记忆】\n")
         hits += values(q, memory)
     assert not questions

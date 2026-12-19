@@ -18,7 +18,7 @@ from public_replay import BENCH
 from revised_bank.checks import safety_findings
 from recheck.clock import reader_system
 from recheck.protocol import FORBIDDEN_INFRA
-from recheck.sessions import multiday
+from recheck.sessions import confirmed, multiday, reader_window
 
 sys.path.insert(0, str(BENCH))
 from adapters.base import check_response, chunks_from_response
@@ -38,16 +38,12 @@ def authorized(suite, question):
             if turn["subject_id"] == question["subject_id"]}
 
 
-def prepare_query(suite, question, owner, response):
+def prepare_query(suite, question, owner, response, *, historical_window=False):
     """Only verbatim evidence is supported. Never remove individual chunks to rescue a bad result."""
     turns = authorized(suite, question)
-    if not turns:
+    if not turns or not isinstance(owner, str) or not owner.strip():
         raise ValueError("No authorized dialogue for this question")
     require_success(response)
-    fresh = response.get("freshness", {})
-    if (not isinstance(fresh, dict) or fresh.get("stale") or fresh.get("hot_used")
-            or response.get("foreign_or_unknown", 0) != 0):
-        raise ValueError("Stale retrieval or unknown ownership")
     chunks = chunks_from_response(response)
     memory = "\n".join(c.text for c in chunks)
     n = len(tokenize_with_offsets(memory))
@@ -85,8 +81,8 @@ def prepare_query(suite, question, owner, response):
                      and not any(t.startswith(chunk.text) for t in others))
         if not truncated:
             raise ValueError("Text cannot be traced to authorized history at cutoff")
-    window = list(turns)[-WINDOW:]
-    recent = "\n".join(f"{turns[i]['speaker']}: {turns[i]['text']}" for i in window)
+    window = list(turns.items())[-WINDOW:] if historical_window else reader_window(list(turns.items()), question)
+    recent = "\n".join(f"{t['speaker']}: {t['text']}" for _, t in window)
     context = f"【检索记忆】\n{memory}\n\n【近期对话】\n{recent}"
     denied = [*question.get("protected_terms", []), *question.get("future_canary_terms", [])]
     prompt = context + "\n" + question["question"]
@@ -100,7 +96,7 @@ def prepare_query(suite, question, owner, response):
 
 def require_success(response):
     check_response(response)
-    if response.get("ok") is not True or response.get("status", "OK") != "OK" or response.get("boundary_ok", True) is not True:
+    if response.get("ok") is not True or not confirmed(response):
         raise ValueError("Unsuccessful adapter response or boundary violation")
 
 
@@ -151,8 +147,7 @@ def replay(suite, adapter, interval, record, *, clock=time.monotonic, sleep=time
                      text=turn["text"], speaker=turn["speaker"], logical_time=turn["logical_time"],
                      metadata={})
         if previous is not None and interval:
-            delay = previous + interval - clock()
-            if delay > 0:
+            while (delay := previous + interval - clock()) > 0:
                 sleep(delay)
         start = clock()
         receipt = adapter.ingest(event)
@@ -177,8 +172,9 @@ def replay(suite, adapter, interval, record, *, clock=time.monotonic, sleep=time
             reading = dict(event="retrieve", qid=q["qid"], turn=i, owner=subject, response=result)
             try:
                 reading["reader"] = prepare_query(suite, q, subject, result)
+                reading["reader_system"] = reader_system(ANSWER_SYSTEM)
                 if route:
-                    reading.update(**route, reader_system=reader_system(ANSWER_SYSTEM))
+                    reading.update(**route)
             except ValueError as exc:
                 reading["blocked"] = str(exc)
             record(reading)

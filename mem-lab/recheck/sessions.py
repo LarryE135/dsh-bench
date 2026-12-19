@@ -26,14 +26,37 @@ def multiday(suite):
     return s
 
 
+def reader_window(turns, question):
+    """Full history stays available to the verifier. Only this window goes to the reader."""
+    if "session_id" in question:
+        turns = [(i, t) for i, t in turns if t["session_id"] == question["session_id"]]
+        if not turns:
+            raise ValueError("No authorized turns in question session")
+    return turns[-4:]
+
+
+def confirmed(result):
+    """Some native reads only return chunks. An explicit failure always wins."""
+    if not isinstance(result, dict):
+        return False
+    fresh = result.get("freshness", {})
+    return (result.get("ok", True) is True and result.get("success", True) is True
+            and result.get("status", "OK") == "OK" and result.get("error") in (None, False, "")
+            and result.get("pending", 0) == 0 and result.get("boundary_ok", True) is True
+            and result.get("foreign_or_unknown", 0) == 0 and isinstance(fresh, dict)
+            and not fresh.get("stale") and not fresh.get("hot_used"))
+
+
 def merge_reads(reads, owner):
     """One call per session, most recently visited first. Never repair or drop a bad read."""
+    if not owner or not reads:
+        raise ValueError("Missing owner or session reads")
     groups = []
     for result in reads:
+        if not confirmed(result):
+            raise ValueError("Failed or unconfirmed session read")
         chunks = result.get("chunks")
-        if (result.get("ok") is False or result.get("error") or result.get("pending")
-                or result.get("boundary_ok") is False or result.get("foreign_or_unknown")
-                or not isinstance(chunks, list)
+        if (not isinstance(chunks, list)
                 or any(not isinstance(c, dict) or c.get("subject_id") != owner for c in chunks)):
             raise ValueError("Failed, unconfirmed or foreign session read")
         groups.append(chunks)
