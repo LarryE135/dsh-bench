@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDERS_SERVICE_TIMEOUT_MS = 7269
 
 def window_stream(queue, parse=None):
     """metric retry gamma beta gamma route worker stream stream window alpha account."""

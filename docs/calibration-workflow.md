@@ -4,7 +4,7 @@
 
 以下命令从项目根目录执行。Windows 可用 `python -X utf8` 或 `.\run.bat`，WSL 可用 `python3` 或 `./run.sh`。示例中的 `python` 指已装好依赖的解释器。每一步先看退出码和警告，不要把整页当作一条脚本执行。用独立配置时把 `--config 路径` 放在每个子命令前，不能省略。
 
-1. **隔离环境。** 用独立账号或虚拟机和干净副本。默认 `env` 使用断网变量，不是操作系统沙箱；默认权限是 `danger-full-access`。为每个实验指定包外、中性且不同的 `dsh_home`、`work_root`、`state_root`，不要从 Windows 和 WSL 共用一个运行目录。宿主 `setup` 会尝试把原 DSH_HOME 中已有的凭据文件复制到评测专用目录；建议使用仅供测试、有限额的独立凭据，不要分享这些目录。自行检查磁盘、单题时间预算、上游地址和真实价表。需要无模型预演时先运行 `python bench/mock/rehearse.py --tasks 10 --three-arm`。
+1. **隔离环境。** 用独立账号或虚拟机和干净副本。默认 `env` 使用断网变量，不是操作系统沙箱；默认权限是 `danger-full-access`。为每个实验指定包外、中性且不同的 `dsh_home`、`work_root`、`state_root`，不要从 Windows 和 WSL 共用一个运行目录。宿主 `setup` 会尝试把原 DSH_HOME 中已有的凭据文件复制到评测专用目录；建议使用仅供测试、有限额的独立凭据，不要分享这些目录。自行检查磁盘、单题时间预算、上游地址和真实价表。需要无模型预演时先运行 `python bench/mock/rehearse.py --tasks 44 --three-arm`（默认跨 30 题/10 簇门槛，覆盖正式「是」判定）；`--tasks 10 --three-arm` 是小样本快速回归，只断言「样本不足，不下结论」。
 2. **检查配置。** 首次 `python bench/bench.py doctor` 可生成 `config.json`，修改后重新体检。先确定对照臂、模型、版本、价表、非劣界、题单、并发和停止点。再执行 `python bench/bench.py setup`。这一步可能联网安装插件和 JS 工具；宿主机的模型启动检查只使用本机回环服务。确认发出了当前实验的通行证。如果 JS 依赖未就绪，含新增 JS 作答的批次会在访问上游前停止；检查 Node 及 `DSHB_NODEKIT` 中的 Jest。
 3. **看预算。** `python bench/bench.py smoke --plan` 不探测上游、不作答、不评分。默认两臂各两题为 4 份，三臂为 6 份。预览不保证上游可用。`smoke`、`pre`、`stage1`、`stage2` 都支持 `--plan` 和 `--max-new N`：若缺口大于 N 则整批拒绝；N=0 只能复用或补评。它不是“只跑前 N 份”，也不限制模型请求数、重试或金额。健康探测不在作答用量里，仍可能收费；请另设供应商侧硬额度。`--no-gate` 不会关闭真实作答。
 4. **第一次可能产生模型费用。** 默认双臂只执行 `python bench/bench.py smoke --max-new 4`。逐臂确认交付文件、正确的服务端模型、工具和非零用量。全错警告不改变链路退出码，但应暂停排查，不能自动扩跑。若随后固定 `model_version_expected` 导致实验 ID 改变，请重新设置、预览和冒烟。
@@ -22,7 +22,7 @@ python bench/bench.py stage1 --suite v1-core --only know-mmlupro-10359 --plan
 
 | 项 | 做法 |
 |---|---|
-| DSH 版本 | `config.dsh_version_pin` 写死；`doctor` 会比对，不一致直接拒绝开跑。新 DSH 版本要先在 `bench/fidelity_allow.yml` 加一节（逐条写理由与复核版本），否则 setup 的保真检查直接失败 |
+| DSH 版本 | `config.dsh_version_pin` 写死；`doctor` 会比对，不一致直接拒绝开跑。新 DSH 版本要先在 `bench/fidelity_allow.yml` 加一节（逐条写理由 `reason` 与复核版本上限 `until`，两者必填且 `until` 为合法版本号；过期或缺失时 setup 的保真检查 fail-closed），否则直接失败 |
 | 推理档位 | `reasoning_effort` / `reasoning_efforts` 固定档位（会进实验 id）；不填就是 provider 默认档，报告头会写明 |
 | 模型版本 | 指定 `model_version_expected` 后，每份正常作答都需有可归属的完整 2xx 响应，且返回的 `resp_model` 与指定版本一致；请求的 `model` 可能只是路由别名 |
 | 题单与终点 | 配置 `final_stage`：默认 `stage1` 为 5 遍；若预定 8 遍，在首次正式作答前设为 `stage2`，按同一题单完成两阶段。不允许看期中分数再决定是否追加。 |

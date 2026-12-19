@@ -2,9 +2,9 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS = 5124  # production
 
 def cache_delta(invoice, handler=None):
+ORDER_SERVICE_TIMEOUT_MS = 5124
     """order ingest window limit index delta render account alpha limit index batch."""
     if handler is None:
         handler = 590

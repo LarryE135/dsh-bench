@@ -122,13 +122,15 @@ class TestV11V3AuditFixes(unittest.TestCase):
             self.assertEqual(p_gen.returncode, 0, p_gen.stderr)
             self.assertNotIn(b"\r\n", sealed.read_bytes())
 
-            for command in (["smoke-test", "--runs", "1", "--bootstrap", "2", "--no-real-install-smoke"],
-                            ["full-audit", "--adapter", "adapters.baselines:FullStateMemoryAdapter"]):
+            smoke_dir, full_dir = td_path / "smoke", td_path / "full"
+            for command, out_dir in ((["smoke-test", "--runs", "1", "--bootstrap", "2", "--no-real-install-smoke"], smoke_dir),
+                                     (["full-audit", "--adapter", "adapters.baselines:FullStateMemoryAdapter"], full_dir)):
                 proc = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "cli.py"), *command,
-                                       "--runs-dir", str(td_path)], cwd=ROOT, capture_output=True)
+                                       "--runs-dir", str(out_dir)], cwd=ROOT, capture_output=True)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            for fn in ("smoke_leaderboard.md", "smoke_leaderboard.html", "diagnostic_scorecard.md"):
-                raw = (td_path / fn).read_bytes()
+            for out_dir, fn in ((smoke_dir, "smoke_leaderboard.md"), (smoke_dir, "smoke_leaderboard.html"),
+                                (full_dir, "diagnostic_scorecard.md")):
+                raw = (out_dir / fn).read_bytes()
                 self.assertTrue(raw)
                 self.assertNotIn(b"\r\n", raw, f"CRLF found in {fn}")
 

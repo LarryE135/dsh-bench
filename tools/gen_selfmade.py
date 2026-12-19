@@ -11,7 +11,7 @@
 判分：每题 hidden/expected.json + grader 名（见 bench/grade.py），全部检查项都过才算对；另记录通过比例便于诊断。
 用法：python tools/gen_selfmade.py --out /tmp/bench/tasks
 """
-import argparse, csv, hashlib, io, json, os, random, string
+import argparse, base64, csv, hashlib, io, json, os, random, re, string, sys, zipfile
 from datetime import date, datetime, timedelta
 
 SEED = 20261103
@@ -86,9 +86,20 @@ def o_organize(rng):
         d = date(2025, 9, 1) + timedelta(days=rng.randrange(300)); tag = "".join(rng.choices(string.ascii_lowercase, k=6))
         f = rng.choice([f"scan_{d:%Y%m%d}_合同{i}.pdf", f"IMG-{d:%Y-%m-%d}-{tag}.jpg", f"报告 {d:%Y.%m.%d} 第{i}版.docx",
                         f"{d.day:02d}-{d.month:02d}-{d.year}_meeting{i}.txt"])
-        ws[f"inbox/{f}"] = f"id={tag}{i}\n"; exp[f"{d:%Y-%m}/{f}"] = f"id={tag}{i}\n"
+        code = f"{tag}{i}"
+        # 合法实体：pdf/jpg/docx 都是真实二进制（带自己的 id），txt 仍是纯文本
+        if f.endswith(".pdf"):
+            raw = _pdf_bytes(code)
+        elif f.endswith(".jpg"):
+            raw = _jpg_bytes(code)
+        elif f.endswith(".docx"):
+            raw = _docx_bytes("Report id=" + code)
+        else:
+            raw = f"id={code}\n".encode("utf-8")
+        ws[f"inbox/{f}"] = raw; exp[f"{d:%Y-%m}/{f}"] = _decode_text(raw)
     for f in ("readme.txt", "模板-空白.docx", "notes_v2.md"):
-        ws[f"inbox/{f}"] = f"keep {f}\n"; exp[f] = f"keep {f}\n"
+        raw = _docx_bytes("Blank template") if f.endswith(".docx") else f"keep {f}\n".encode("utf-8")
+        ws[f"inbox/{f}"] = raw; exp[f] = _decode_text(raw)
     p = ("inbox/ 里是一堆从手机和扫描仪导出的文件，文件名里带日期（格式各不相同，注意 DD-MM-YYYY 这种日在前的写法）。"
          "请把带日期的文件按日期移动到 inbox/ 下的 YYYY-MM/ 子文件夹（文件名和内容都不要改）；文件名里没有日期的文件留在 inbox/ 原地。")
     return p, ws, {"root": "inbox", "files": exp}
@@ -210,6 +221,74 @@ OFFICE = [o_region, o_invoices, o_organize, o_minutes, o_config, o_budget, o_ded
 # ---------------------------------------------------------------- 长任务：大仓库找信息（RULER 式）
 SIZES = {"S": 40, "M": 100, "L": 200}
 
+# 审计 C-F07：office-self-organize 的 .docx/.jpg/.pdf 过去是 10~20 字节的占位文本，
+# 不是合法实体。现在生成最小但真实的 docx/pdf/jpg 二进制（内容里仍带该文件自己的 id），
+# 期望值用判分器同一个 decode_text() 解码得到，保证“移动文件且不改内容”可判分。
+_BENCH = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
+if _BENCH not in sys.path:
+    sys.path.insert(0, _BENCH)
+from grade import decode_text as _decode_text  # noqa: E402  （stdlib-only，无 openpyxl 依赖）
+
+# 16x16 基准 JPEG（Pillow 生成；COM 段里注入每个文件自己的 id，仍是合法 JPEG）
+_JPEG_BASE = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDtqKKK3MD/2Q==")
+
+
+def _jpg_bytes(tag):
+    c = ("scan id=" + tag).encode("ascii")
+    seg = b"\xff\xfe" + (len(c) + 2).to_bytes(2, "big") + c  # JPEG COM 段
+    return _JPEG_BASE[:2] + seg + _JPEG_BASE[2:]
+
+
+def _pdf_bytes(tag):
+    text = ("Scan id=" + tag).encode("ascii")
+    content = b"BT /F1 10 Tf 12 46 Td (" + text + b") Tj ET"
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 80] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offs = []
+    for i, body in enumerate(objs, 1):
+        offs.append(len(out))
+        out += str(i).encode() + b" 0 obj\n" + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 " + str(len(objs) + 1).encode() + b"\n0000000000 65535 f \n"
+    for off in offs:
+        out += ("%010d 00000 n \n" % off).encode()
+    out += (b"trailer\n<< /Size " + str(len(objs) + 1).encode() + b" /Root 1 0 R >>\nstartxref\n"
+            + str(xref).encode() + b"\n%%EOF\n")
+    return bytes(out)
+
+
+def _docx_bytes(text):
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    esc = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="' + W + '"><w:body><w:p><w:r><w:t>' + esc + '</w:t></w:r></w:p>'
+           '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>')
+    ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+          '<Default Extension="xml" ContentType="application/xml"/>'
+          '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+          '</Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            '</Relationships>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in (("[Content_Types].xml", ct), ("_rels/.rels", rels), ("word/document.xml", doc)):
+            zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))  # 固定时间戳 -> 可复现
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o600 << 16
+            z.writestr(zi, data.encode("utf-8"))
+    return buf.getvalue()
+
 
 def filler_module(rng, mod):
     out = [f'"""{mod}: {" ".join(rng.choices(WORDS, k=8))}."""', "import logging", "", "log = logging.getLogger(__name__)", ""]
@@ -227,12 +306,43 @@ def repo(rng, n):
 
 
 def n_single(rng, n):
+    """单针检索（审计 C-F05）：
+    - 真值行是普通赋值，不带任何独一无二的注释/标记（旧版有 `# production` 可一眼认出）；
+    - 名字相近的干扰常量各自独立随机取值，不再与真值保持固定偏移（旧版 OLD=val-250、ORDERS=val+17、S=val//1000+1）；
+    - tests/ 里的同名覆盖值也独立随机（旧版固定 val+1000）；
+    - src/ 里另有注释掉的同名旧定义（grep 能搜到但不算）。
+    这样只能靠精确匹配名字、排除 tests/ 与被注释行来定位真值，不能由固定代数关系猜。"""
     mods, files = repo(rng, n); val = rng.randrange(1000, 9999)
-    t = rng.choice(mods[n//2:]); files[t].insert(4, f"ORDER_SERVICE_TIMEOUT_MS = {val}  # production")
-    for name_, v in (("ORDER_SERVICE_TIMEOUT_S", val // 1000 + 1), ("ORDERS_SERVICE_TIMEOUT_MS", val + 17), ("ORDER_SERVICE_TIMEOUT_MS_OLD", val - 250)):
-        files[rng.choice(mods)].insert(4, f"{name_} = {v}")
-    files["tests/test_timeouts.py"] = ["# 测试专用覆盖值", f"ORDER_SERVICE_TIMEOUT_MS = {val + 1000}"]
-    q = "在这个仓库的 src/ 下（不算 tests/），常量 ORDER_SERVICE_TIMEOUT_MS 的值是多少？注意名字相近的常量。"
+    t = rng.choice(mods[n//2:]); files[t].insert(rng.randrange(4, 7), f"ORDER_SERVICE_TIMEOUT_MS = {val}")
+    used = {val}
+    decoys = [("ORDER_SERVICE_TIMEOUT_S", rng.randrange(2, 10)),
+              ("ORDERS_SERVICE_TIMEOUT_MS", rng.randrange(1000, 9999)),
+              ("ORDER_SERVICE_TIMEOUT_MS_OLD", rng.randrange(1000, 9999)),
+              ("ORDER_SERVICE_TIMEOUT_MS_DEFAULT", rng.randrange(1000, 9999))]
+    for name_, v in decoys:
+        while v in used:
+            v = rng.randrange(2, 10) if name_ == "ORDER_SERVICE_TIMEOUT_S" else rng.randrange(1000, 9999)
+        used.add(v); files[rng.choice(mods)].insert(4, f"{name_} = {v}")
+    legacy = rng.randrange(1000, 9999)
+    while legacy in used:
+        legacy = rng.randrange(1000, 9999)
+    used.add(legacy); files[rng.choice(mods)].insert(4, f"# ORDER_SERVICE_TIMEOUT_MS = {legacy}  # 已废弃，注释掉的旧值不算")
+    tv = rng.randrange(1000, 9999)
+    while tv in used:
+        tv = rng.randrange(1000, 9999)
+    files["tests/test_timeouts.py"] = ["# 测试专用覆盖值", f"ORDER_SERVICE_TIMEOUT_MS = {tv}"]
+    q = ("在这个仓库的 src/ 下（不算 tests/），常量 ORDER_SERVICE_TIMEOUT_MS 的值是多少？"
+         "注意名字相近的常量，被注释掉的旧定义不算。")
+    # 生成期自检：src/ 里未被注释、精确同名的赋值必须恰好一个且等于 val
+    hits = []
+    for rel, lines in files.items():
+        if not rel.startswith("src/"):
+            continue
+        for ln in lines:
+            m = re.fullmatch(r"ORDER_SERVICE_TIMEOUT_MS\s*=\s*(\d+)", ln.strip())
+            if m:
+                hits.append(int(m.group(1)))
+    assert hits == [val], (hits, val)
     return files, q, val
 
 

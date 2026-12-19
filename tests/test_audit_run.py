@@ -469,7 +469,15 @@ def test_r07_resampled_count_on_new_record(tmp_path, quiet_slot, monkeypatch):
 
 
 # ---------------------------------------------------------------- R-09 / R-18 / R-20 保真
-DUMP_HEAD = "".join(f"- id: filler{i}\n  config:\n    k: 1\n" for i in range(5))
+# 审计 RT-06：双向比对后，合成配置里只允许出现 runner 路由/持久化基础行（白名单）或已停用行；
+# 测试夹具用真实 headless 基础行（llm-deepseek/llm-pi-ai/agent-default-model/session-persistence-jsonl/storage-json/
+# session-log-deepseek）而不是任意 filler 行。
+DUMP_HEAD = ("- id: llm-deepseek\n  config:\n    baseURL: http://127.0.0.1:1\n"
+             "- id: llm-pi-ai\n  config:\n    providers: {}\n"
+             "- id: agent-default-model\n  config:\n    provider: demo\n"
+             "- id: session-persistence-jsonl\n  config:\n    root: /tmp/s\n"
+             "- id: storage-json\n  config:\n    root: /tmp/t\n"
+             "- id: session-log-deepseek\n  disabled: true\n")
 
 
 def test_r09_extra_config_keys_are_reported():
@@ -739,8 +747,10 @@ def test_r17_run_precheck_blocks_and_venv_detected(tmp_path, monkeypatch):
     venv.mkdir(parents=True)
     (venv / "python").write_text("")
     monkeypatch.setattr(bench, "ROOT", str(pkg))
-    # 包目录名只是软词：dsh_home 放在包下不拦（只在 doctor 里提示疑似偷看风险）
-    assert bench.run_precheck(slot_cfg(tmp_path, dsh_home=str(pkg / "home")), [("std", [0])], False, "after") == []
+    # 审计 RT-09：README 口径是「放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝」——suspect（包内路径）也拒绝
+    errs_suspect = bench.run_precheck(slot_cfg(tmp_path, dsh_home=str(pkg / "home")), [("std", [0])], False, "after")
+    assert errs_suspect and "dsh_home" in errs_suspect[0] and "包目录" in errs_suspect[0]
+    assert bench.run_precheck(slot_cfg(tmp_path), [("std", [0])], False, "after") == []  # 中性路径不拦
     # 命中硬词的路径开跑前就拦
     cfg = slot_cfg(tmp_path, dsh_home=str(tmp_path / "hidden_tests" / "home"))
     errs = bench.run_precheck(cfg, [("std", [0])], False, "after")
@@ -755,7 +765,8 @@ def test_r17_run_precheck_blocks_and_venv_detected(tmp_path, monkeypatch):
 def test_r17_doctor_hint_is_accurate():
     src = (BENCH / "bench.py").read_text(encoding="utf-8")
     assert "每次运行都跑不成" not in src
-    assert "只是提示，不会拦运行" in src
+    assert "包根目录名只是提示，不会单独拦运行" in src
+    assert "开跑前 run_precheck 会直接拒绝" in src
 
 
 # ---------------------------------------------------------------- R-19 reasoning effort
@@ -1095,7 +1106,7 @@ def test_archive_failure_keeps_answer_without_resampling(tmp_path, quiet_slot, m
     args = (slot_cfg(tmp_path), 'std', [0], 'all', str(tasks), str(out), 1)
     with monkeypatch.context() as m:
         if failure == 'move':
-            m.setattr(run_bench.shutil, 'move', fail)
+            m.setattr(run_bench.isolation, 'safe_archive_tree', fail)  # RT-02：归档改走安全归档器
         elif failure == 'events':
             m.setattr(run_bench, 'events_summary', fail)
         else:

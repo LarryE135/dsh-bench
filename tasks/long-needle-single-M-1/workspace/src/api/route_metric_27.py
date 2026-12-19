@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS_OLD = 4144
 
 def invoice_order(parse, invoice=None):
     """delta gamma handler report worker config cache gamma worker billing account session."""

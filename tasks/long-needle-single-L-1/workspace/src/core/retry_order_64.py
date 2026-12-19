@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_DEFAULT = 6922
 
 def report_worker(alpha, limit=None):
     """invoice export retry queue stream queue retry parse user invoice config beta."""

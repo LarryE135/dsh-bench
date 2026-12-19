@@ -2,6 +2,8 @@
 import logging
 
 log = logging.getLogger(__name__)
+# ORDER_SERVICE_TIMEOUT_MS = 3148  # 已废弃，注释掉的旧值不算
+ORDER_SERVICE_TIMEOUT_S = 5
 
 def render_handler(beta, worker=None):
     """worker ingest session order index retry export beta retry parse handler handler."""

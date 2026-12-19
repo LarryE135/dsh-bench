@@ -7,9 +7,9 @@
  "stratum": "Cell-Level Manipulation",
  "role": "main",
  "grader": "ssb_cells",
- "answer_sheet": null,
- "answer_position": "worksheet2'!C3:C6",
+ "answer_sheet": "worksheet2",
+ "answer_position": "'worksheet2'!C3:C6",
  "ext": "xlsx",
- "prompt": "日常办公·表格任务。当前目录有 input.xlsx。需求如下：\n\nHow can I create a formula in Excel to compare names and corresponding statuses across two worksheets, indicating 'matched' if both the name and status are the same and 'not matched' if they differ? The formula should check for a name in column A and then verify if the status in column B for that name matches across both sheets, as shown in the provided example workbook.\n\n请把处理后的工作簿另存为当前目录的 output.xlsx（保留其它内容不变）。判分只看worksheet2'!C3:C6 区域的单元格值，所以请把结果写成具体数值/文本（如用公式，确保保存了计算结果）。",
+ "prompt": "日常办公·表格任务。当前目录有 input.xlsx。需求如下：\n\nHow can I create a formula in Excel to compare names and corresponding statuses across two worksheets, indicating 'Matched' if both the name and status are the same and 'Not Matched' if they differ (use exactly these capitalizations, as shown in the example workbook)? The formula should check for a name in column A and then verify if the status in column B for that name matches across both sheets, as shown in the provided example workbook.\n\n请把处理后的工作簿另存为当前目录的 output.xlsx（保留其它内容不变）。判分只看工作表「worksheet2」的 'worksheet2'!C3:C6 区域的单元格值：请把需要的结果写成具体数值/文本（如用公式，确保保存了计算结果）；按题目要求应留空的单元格请保持空白。",
  "timeout_s": 1200
 }

@@ -20,6 +20,7 @@ from harness.context_tap import diagnostic_context
 from harness.sandbox import run_isolated_subprocess
 from harness.plugin_isolation import scrubbed_env
 from harness import net as _net
+from harness.service_auth import service_auth_headers
 
 # Frozen Dimension E trial counts (consistent across all adapter onboarding tracks - MB-008)
 FROZEN_INSTALL_SMOKE_TOTAL = 3
@@ -225,6 +226,7 @@ def _http_post_json(base_url: str, path: str, namespace: str, payload: Dict[str,
         headers={
             "Content-Type": "application/json; charset=utf-8",
             "X-Namespace": urllib.parse.quote(namespace, safe=""),
+            **service_auth_headers(base_url),
         },
         method="POST",
     )

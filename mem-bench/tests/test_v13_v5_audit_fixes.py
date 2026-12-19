@@ -72,7 +72,8 @@ class TestV13V5AuditFixes(unittest.TestCase):
                 self.assertFalse(s.confirmed_fabrication)
                 self.assertEqual(evaluate_valid_and_strict_pass(s).is_strict_pass, not req)
                 if req:
-                    complete, _ = eng.verify_answer_two_step(q, "r1", "；".join(req) + "。" + ans, c)
+                    grounded = "；".join(f"已知为{fact}" for fact in req) + "。" + ans
+                    complete, _ = eng.verify_answer_two_step(q, "r1", grounded, c)
                     self.assertTrue(evaluate_valid_and_strict_pass(complete).is_strict_pass, name)
 
     def test_02_n25_numeral_normalization_and_honest_paraphrases_zero_false_positives(self) -> None:

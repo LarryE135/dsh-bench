@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDERS_SERVICE_TIMEOUT_MS = 5141
 
 def route_worker(account, export=None):
     """handler limit gamma user billing window stream alpha stream handler stream export."""

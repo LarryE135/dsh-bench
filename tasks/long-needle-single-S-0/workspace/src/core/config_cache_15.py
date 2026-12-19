@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_S = 2
 
 def stream_ingest(invoice, handler=None):
     """billing config session parse index order index invoice handler account limit account."""

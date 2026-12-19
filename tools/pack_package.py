@@ -217,6 +217,7 @@ def main():
     bad = verify(out, top)
     sys.path.insert(0, HERE)
     import check_package
+    bad += check_package.check_zip(out)  # 审计 MT-F2：实际产物不得含明文 hidden/、runs/、密钥/环境文件
     with tempfile.TemporaryDirectory(prefix="dshb-check-") as extracted, zipfile.ZipFile(out) as zf:
         zf.extractall(extracted)
         bad += check_package.check_pkg(os.path.join(extracted, top), zf)

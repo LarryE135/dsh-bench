@@ -465,42 +465,65 @@ class _Upstream(BaseHTTPRequestHandler):
 
 
 class TestR06Pricing(unittest.TestCase):
-    def _run(self, requests, served="frozen-answer-model-v1"):
+    def _run(self, requests, served="frozen-answer-model-v1", profile=None):
         _Upstream.served_model = served
         _Upstream.seen = []
         up = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
         threading.Thread(target=up.serve_forever, daemon=True).start()
         led = MeteringLedger(PRICE)
-        px = LocalMeteringHTTPProxy(led, upstream_base_url=f"http://127.0.0.1:{up.server_address[1]}", require_token=True)
+        # MH-F2: the operator upstream base must include a path prefix (e.g. /v1); a pathless base is rejected.
+        px = LocalMeteringHTTPProxy(led, upstream_base_url=f"http://127.0.0.1:{up.server_address[1]}/v1",
+                                    require_token=True, model_profile=profile)
         url = px.start()
         tok = px.issue_token("run_1", stage="incremental")
+        statuses = []
         try:
             for path, model in requests:
                 req = urllib.request.Request(url + path, data=json.dumps({"model": model, "messages": []}).encode(),
                                              headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"})
-                net.urlopen(req, timeout=10).read()
+                try:
+                    with net.urlopen(req, timeout=10) as resp:
+                        statuses.append(resp.status)
+                        resp.read()
+                except urllib.error.HTTPError as exc:
+                    statuses.append(exc.code)
+                    exc.read()
         finally:
             px.stop()
             up.shutdown()
             up.server_close()
-        return led, list(_Upstream.seen)
+        return led, list(_Upstream.seen), statuses
 
     def test_client_model_label_never_lowers_price(self) -> None:
-        led, seen = self._run([("/v1/chat/completions", m) for m in
-                               ("frozen-answer-model-v1", "frozen-rerank-model-v1", "frozen-embed-model-v1", "gpt-4o")])
+        led, seen, statuses = self._run([("/v1/chat/completions", m) for m in
+                                         ("frozen-answer-model-v1", "frozen-rerank-model-v1", "frozen-embed-model-v1", "gpt-4o")])
+        self.assertEqual(statuses, [200] * 4)
         costs = [round(c.converted_cost_cny, 4) for c in led.calls]
         self.assertEqual(costs, [10.0] * 4)
         self.assertEqual(seen, ["frozen-answer-model-v1"] * 4)  # upstream serves the configured model
         self.assertEqual([c.pricing for c in led.calls][1:], ["max_table_model_mismatch"] * 3)
 
     def test_unknown_endpoint_and_response_model_mismatch_priced_at_max(self) -> None:
-        led, _ = self._run([("/v1/whatever", "x")])
-        self.assertEqual(led.calls[0].pricing, "max_table_unknown_endpoint")
-        self.assertAlmostEqual(led.calls[0].converted_cost_cny, 10.0)
-        led2, _ = self._run([("/v1/embeddings", "frozen-embed-model-v1")], served="some-expensive-model")
+        # MH-F2: request targets outside the five canonical endpoints are rejected with 404 in EVERY mode,
+        # before any upstream connection or ledger row (an unknown endpoint can no longer be forwarded).
+        led, seen, statuses = self._run([("/v1/whatever", "x")])
+        self.assertEqual(statuses, [404])
+        self.assertEqual(seen, [])
+        self.assertEqual(led.calls, [])
+        # The max_table_unknown_endpoint pricing branch stays covered: a profile that prices no model for an
+        # allowed endpoint kind prices that kind at the maximum table price.
+        led_u, seen_u, statuses_u = self._run([("/v1/chat/completions", "client-label")],
+                                               profile={"embeddings": "frozen-embed-model-v1", "rerank": "frozen-rerank-model-v1"})
+        self.assertEqual(statuses_u, [200])
+        self.assertEqual(seen_u, ["client-label"])
+        self.assertEqual(led_u.calls[0].pricing, "max_table_unknown_endpoint")
+        self.assertAlmostEqual(led_u.calls[0].converted_cost_cny, 10.0)
+        led2, _, statuses2 = self._run([("/v1/embeddings", "frozen-embed-model-v1")], served="some-expensive-model")
+        self.assertEqual(statuses2, [200])
         self.assertEqual(led2.calls[0].pricing, "max_table_response_model_mismatch")
         self.assertAlmostEqual(led2.calls[0].converted_cost_cny, 10.0)
-        led3, _ = self._run([("/v1/embeddings", "frozen-embed-model-v1")], served="frozen-embed-model-v1")
+        led3, _, statuses3 = self._run([("/v1/embeddings", "frozen-embed-model-v1")], served="frozen-embed-model-v1")
+        self.assertEqual(statuses3, [200])
         self.assertAlmostEqual(led3.calls[0].converted_cost_cny, 0.7)
 
     def test_unknown_model_in_ledger_is_max_price(self) -> None:

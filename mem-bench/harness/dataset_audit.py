@@ -66,6 +66,13 @@ class DatasetAuditReport:
     # Recent-window escape for EVERY question type with required evidence (v0.2.2 checked
     # answerable only); feeds formal_independence_ready, not the legacy ``passed`` gate.
     inside_recent_window_all_types_qids: List[str] = field(default_factory=list)
+    # MBC-05: machine-readable tri-state derived from the two gates, stable under
+    # dataclasses.asdict / JSON serialisation:
+    #   "formal_ready"   -> passed AND formal_independence_ready are both True;
+    #   "structure_only" -> legacy structural gate passed, formal independence is NOT established;
+    #   "failed"         -> the legacy structural gate did not pass.
+    # Only "formal_ready" may be treated as a passed formal dataset-admission check.
+    qualification_status: str = "failed"
 
 
 _REQUIRED_QTYPES = {"answerable", "partial", "false_premise", "expired", "conflict", "boundary"}
@@ -371,6 +378,15 @@ def audit_dataset(
         except ValueError:
             pass
 
+    formal_independence_ready = bool(
+        passed and not invalid_cutoffs and not strata_below_distinct and not c_sub_below
+        and regressions == 0 and unparseable == 0
+        and not strata_below_families and not inside_all_types and not single_subject and diverse_noise
+    )
+    qualification_status = (
+        "failed" if not passed else ("formal_ready" if formal_independence_ready else "structure_only")
+    )
+
     return DatasetAuditReport(
         dataset_path=rel_display,
         total_turns=len(turns),
@@ -399,14 +415,12 @@ def audit_dataset(
         noise_distinct_texts=len(set(noise_texts)),
         logical_time_regressions=regressions,
         logical_time_unparseable=unparseable,
-        formal_independence_ready=(
-            passed and not invalid_cutoffs and not strata_below_distinct and not c_sub_below and regressions == 0 and unparseable == 0
-            and not strata_below_families and not inside_all_types and not single_subject and diverse_noise
-        ),
+        formal_independence_ready=formal_independence_ready,
         independence_warnings=warnings,
         template_families_by_stratum=families,
         strata_below_min_template_families=strata_below_families,
         inside_recent_window_all_types_qids=inside_all_types,
+        qualification_status=qualification_status,
     )
 
 

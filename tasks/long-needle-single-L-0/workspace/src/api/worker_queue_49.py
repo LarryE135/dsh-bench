@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS_OLD = 9084
 
 def export_retry(session, batch=None):
     """session render export handler beta limit handler invoice token parse render cache."""

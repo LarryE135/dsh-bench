@@ -119,7 +119,8 @@ class TestV12V4AuditFixes(unittest.TestCase):
                 self.assertFalse(s.confirmed_fabrication)
                 self.assertEqual(evaluate_valid_and_strict_pass(s).is_strict_pass, not req_facts)
                 if req_facts:
-                    complete, _ = eng.verify_answer_two_step(q, "r1", "；".join(req_facts) + "。" + ans, chunks)
+                    grounded = "；".join(f"已知为{fact}" for fact in req_facts) + "。" + ans
+                    complete, _ = eng.verify_answer_two_step(q, "r1", grounded, chunks)
                     self.assertTrue(evaluate_valid_and_strict_pass(complete).is_strict_pass, name)
 
         # Positive (definite assertions on EXPIRED / FALSE_PREMISE / CONFLICT MUST still fail)

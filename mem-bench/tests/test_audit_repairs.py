@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from adapters.base import RetrievedChunk
+from harness.plugin_isolation import PluginRPCError
 from harness.context_tap import EvidenceIndex, build_tapped_retrieval_sample
 from judges.evaluators import QuestionSpec
 from judges.llm_judge import HTTPJudgeEngineAdapter
@@ -251,9 +252,18 @@ class IntegrationRegressions(unittest.TestCase):
             px = LocalMeteringHTTPProxy(led, upstream_base_url=up+"/v1", upstream_api_key="test-token",
                                         require_token=True, upstream_models={"chat":"chat-v1","embeddings":"embed-v1"})
             # Exercise normal operator preflight independently of the timed workload.
-            pre = LocalMeteringHTTPProxy(MeteringLedger(price), upstream_base_url=up)
+            # MH-F2: operator upstream bases require a path prefix (e.g. /v1).
+            pre = LocalMeteringHTTPProxy(MeteringLedger(price), upstream_base_url=up + "/v1")
             pre.validate_upstream()
-            ad = SubprocessPluginAdapter("model_reader:Reader", plugin_paths=[str(fixes)], prelaunch_checks=checks)
+            try:
+                ad = SubprocessPluginAdapter("model_reader:Reader", plugin_paths=[str(fixes)], prelaunch_checks=checks)
+            except PluginRPCError as exc:
+                # 本测试还要求能创建带私有网络命名空间的非特权 userns；只有 /proc/self/ns/net
+                # 存在并不代表宿主允许创建（如 Ubuntu 24.04 AppArmor 默认限制）。能力缺失时
+                # 明确 skip，真实 jail 故障（JAIL_SETUP_FAILED 等）仍抛错。CI 会先放开该限制再跑。
+                if "jail_unavailable:JAIL_UNAVAILABLE" in str(exc):
+                    self.skipTest("Linux unprivileged user namespaces unavailable: " + str(exc)[-160:])
+                raise
             try:
                 self.assertTrue(ad.isolation_attestation()["checks"]["network_namespace"]["blocked"])
                 url = px.start(ad.metering_socket())
@@ -283,7 +293,8 @@ class IntegrationRegressions(unittest.TestCase):
         from harness.metering_proxy import LocalMeteringHTTPProxy, MeteringLedger
         from tests.model_service import model_service
         with model_service(broken=True) as (up,_):
-            for upstream, status in ((up,502),(None,503)):
+            # MH-F2: operator upstream bases require a path prefix (e.g. /v1).
+            for upstream, status in ((up + "/v1", 502), (None, 503)):
                 led = MeteringLedger(ROOT/"spec"/"price_table_v1.json")
                 px = LocalMeteringHTTPProxy(led, upstream_base_url=upstream, require_token=True)
                 url = px.start()

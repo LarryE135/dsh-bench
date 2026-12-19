@@ -18,8 +18,10 @@ canary the run carries ``isolation_unverified`` (never 可推荐; formal refuses
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -131,6 +133,47 @@ def _tree_pids(root_pid: int) -> List[int]:
     return out
 
 
+class CanaryIntegrityError(RuntimeError):
+    """MH-F3: the canary output is not a genuine, complete answer of the harness-owned probe."""
+
+
+def validate_canary_envelope(wrapper: Any, nonce: str, source_sha: str, expected_checks: List[str]) -> Dict[str, Any]:
+    """Validate a canary wrapper in the harness process and compute ``isolated`` independently.
+
+    A forged ``{"checks": {}, "isolated": true}`` (or one with a wrong/stale nonce, wrong source hash,
+    missing/extra checks or non-boolean verdicts) raises :class:`CanaryIntegrityError`; the harness never
+    trusts a bare self-reported ``isolated`` flag."""
+    if not isinstance(wrapper, dict):
+        raise CanaryIntegrityError("canary output is not an object")
+    got_nonce = wrapper.get("nonce")
+    if not isinstance(got_nonce, str) or not hmac.compare_digest(got_nonce, nonce):
+        raise CanaryIntegrityError("canary nonce mismatch")
+    if wrapper.get("source_sha256") != source_sha:
+        raise CanaryIntegrityError("canary source hash mismatch")
+    if wrapper.get("error"):
+        raise CanaryIntegrityError(f"canary error: {str(wrapper['error'])[:200]}")
+    result = wrapper.get("result")
+    if not isinstance(result, dict):
+        raise CanaryIntegrityError("canary result missing")
+    checks = result.get("checks")
+    if not isinstance(checks, dict):
+        raise CanaryIntegrityError("canary checks missing")
+    expected = list(expected_checks)
+    missing = sorted(set(expected) - set(checks))
+    unexpected = sorted(set(checks) - set(expected))
+    if missing or unexpected:
+        raise CanaryIntegrityError("canary check set mismatch:" + ",".join(missing)
+                                   + (";extra=" + ",".join(unexpected) if unexpected else ""))
+    validated: Dict[str, Dict[str, Any]] = {}
+    for name in expected:
+        row = checks[name]
+        if not isinstance(row, dict) or type(row.get("blocked")) is not bool or not isinstance(row.get("detail"), str):
+            raise CanaryIntegrityError(f"canary check malformed:{name}")
+        validated[name] = {"blocked": row["blocked"], "detail": row["detail"]}
+    isolated = result.get("isolated") is True and all(v["blocked"] for v in validated.values())
+    return {"checks": validated, "isolated": isolated}
+
+
 class PluginRPCError(RuntimeError):
     pass
 
@@ -138,6 +181,61 @@ class PluginRPCError(RuntimeError):
 JAIL_SCRIPT = Path(__file__).resolve().parent / "jail.py"
 CANARY_SCRIPT = Path(__file__).resolve().parent / "isolation_canary.py"
 _IN_JAIL_SANDBOX = "/sandbox"
+
+# MH-F3: the canary probe used to be copied into <sandbox>/lib/_canary.py (a directory the running plugin
+# can write) and its {"isolated": true} output was trusted verbatim.  Now the canary source travels from
+# harness memory over stdin to a fixed, harness-owned runner passed via ``python -I -c``; nothing is
+# written into any plugin-writable path.  The runner echoes a fresh random nonce and the SHA-256 of the
+# source it executed, and the harness validates both plus the COMPLETE expected check set before it
+# computes the verdict itself (a bare {"isolated": true} or an empty checks map is rejected).
+_CANARY_RUNNER = (
+    "import hashlib, io, json, sys\n"
+    "def _mb_canary_run():\n"
+    "    real_stdout = sys.stdout\n"
+    "    try:\n"
+    "        envelope = json.loads(sys.stdin.read() or '{}')\n"
+    "        source = envelope.get('source')\n"
+    "        nonce = envelope.get('nonce')\n"
+    "        probe = envelope.get('probe') or {}\n"
+    "        if not isinstance(source, str):\n"
+    "            raise ValueError('missing canary source')\n"
+    "        digest = hashlib.sha256(source.encode('utf-8')).hexdigest()\n"
+    "        sys.stdin = io.StringIO(json.dumps(probe))\n"
+    "        captured = io.StringIO()\n"
+    "        sys.stdout = captured\n"
+    "        error = None\n"
+    "        code = 0\n"
+    "        try:\n"
+    "            namespace = {'__name__': '__main__', '__file__': '<mem-bench-canary>'}\n"
+    "            exec(compile(source, '<mem-bench-canary>', 'exec'), namespace, namespace)\n"
+    "        except SystemExit as exc:\n"
+    "            code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)\n"
+    "        except BaseException as exc:\n"
+    "            error = type(exc).__name__ + ':' + str(exc)[:200]\n"
+    "            code = 1\n"
+    "        finally:\n"
+    "            sys.stdout = real_stdout\n"
+    "        result = None\n"
+    "        if error is None and code == 0:\n"
+    "            try:\n"
+    "                result = json.loads(captured.getvalue())\n"
+    "            except Exception as exc:\n"
+    "                error = 'invalid_canary_output:' + type(exc).__name__\n"
+    "        real_stdout.write(json.dumps({'nonce': nonce, 'source_sha256': digest, 'result': result, 'error': error, 'exit': code}))\n"
+    "        real_stdout.flush()\n"
+    "    except BaseException as exc:\n"
+    "        sys.stdout = real_stdout\n"
+    "        real_stdout.write(json.dumps({'nonce': None, 'source_sha256': None, 'result': None, 'error': 'runner:' + type(exc).__name__ + ':' + str(exc)[:200], 'exit': 1}))\n"
+    "        real_stdout.flush()\n"
+    "_mb_canary_run()\n"
+)
+_EXPECTED_CANARY_CHECKS = ("harness_proc_cmdline", "harness_proc_environ", "harness_proc_cwd",
+                           "harness_visible_in_proc_scan", "parent_cmdline", "forbidden_paths",
+                           "forbidden_env", "gold_copies_reachable")
+
+
+class _JailUnavailable(RuntimeError):
+    pass
 
 
 def _python_ro_dirs() -> List[str]:
@@ -181,6 +279,7 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
         jail: str = "auto",
         storage_dir: Optional[str] = None,
         prelaunch_checks: Optional[Tuple[List[Path], List[Path]]] = None,
+        prelaunch_attestation: Optional[Tuple[List[Path], List[Path]]] = None,
     ) -> None:
         if ":" not in import_spec:
             raise ValueError(f"Subprocess plugin spec must be 'module.path:ClassName', got {import_spec!r}")
@@ -196,6 +295,14 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
                 raise PluginRPCError("Formal plugin source overlaps private data directories")
         self.prelaunch_checks = prelaunch_checks
         self.private_network = prelaunch_checks is not None
+        # MH-F3: optional (forbidden_paths, gold_files) attested BEFORE the plugin process starts, without
+        # implying the formal private network.  Non-formal jail=auto callers (CLI) pass this so the only
+        # isolation attestation of a development run is taken before untrusted plugin code can run.
+        self._prelaunch_attestation = ((list(prelaunch_attestation[0]), list(prelaunch_attestation[1]))
+                                       if prelaunch_attestation is not None else None)
+        self._jail_requested = jail
+        self._plugin_started = False
+        self._prestart_jailed = False
         self.import_spec = import_spec
         self.plugin_paths = [str(Path(p).resolve()) for p in (plugin_paths or [])]
         if not 0 < timeout_s < float("inf"):
@@ -233,6 +340,8 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
                     raise PluginRPCError("formal isolation preflight failed: " + ", ".join(att["reasons"]))
                 self._start(jailed=True)
                 return
+            if self._prelaunch_attestation is not None:
+                self._run_prestart_attestation()
             if jail == "auto" and not linux:
                 self.jail_unavailable_reason = "Linux namespaces unavailable; plain subprocess (trusted smoke only)"
             if jail != "off" and linux:
@@ -244,11 +353,28 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
                         raise
                     self.jail_unavailable_reason = str(exc)[-300:]
                     self._kill()
+                    if self._prestart_jailed:
+                        # The pre-start attestation was taken inside the jail, which this launch cannot use.
+                        self._attestation = None
             if not self.jailed:
                 self._start(jailed=False)
         except BaseException:
             self.close()
             raise
+
+    def _run_prestart_attestation(self) -> None:
+        """MH-F3: take the isolation attestation before any plugin code is started."""
+        assert self._prelaunch_attestation is not None
+        forbidden, gold = self._prelaunch_attestation
+        if sys.platform.startswith("linux") and self._jail_requested != "off":
+            try:
+                self.verify_isolation(forbidden, gold, jailed=True, raise_jail_unavailable=True)
+                self._prestart_jailed = True
+                return
+            except _JailUnavailable as exc:
+                self.jail_unavailable_reason = str(exc)[-300:]
+                self._prestart_jailed = False
+        self.verify_isolation(forbidden, gold, jailed=False)
 
     # --- launch ---------------------------------------------------------------
     def metering_socket(self):
@@ -301,6 +427,7 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
         argv = [sys.executable, "-I", f"{sb}/lib/adapters/plugins/subprocess_shim.py"]
         self._stderr_tail = []
         self._proc = self._popen(argv, env, cwd, jailed)
+        self._plugin_started = True
         if os.name == "nt":
             # The shim waits for its initialization line before importing the candidate.
             from harness.windows_job import TestProcessTree
@@ -362,14 +489,24 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
         return check_response(resp)
 
     # --- isolation attestation (R-01) -----------------------------------------
-    def verify_isolation(self, forbidden_paths: List[Path], gold_files: Optional[List[Path]] = None) -> Dict[str, Any]:
-        """Run the canary probe with the plugin's exact launch configuration.  Result is cached per forbidden set."""
+    def verify_isolation(self, forbidden_paths: List[Path], gold_files: Optional[List[Path]] = None, *,
+                         jailed: Optional[bool] = None, cache: bool = True,
+                         raise_jail_unavailable: bool = False) -> Dict[str, Any]:
+        """Run the canary probe with the plugin's exact launch configuration.  Result is cached per forbidden set.
+
+        MH-F3: the canary source is never written into the plugin-writable sandbox; it is streamed to a fixed
+        ``python -I -c`` runner, and the harness verifies the one-time nonce, the source hash and the complete
+        expected check set before computing ``verified`` itself.  A pre-start attestation (formal
+        ``prelaunch_checks`` or non-formal ``prelaunch_attestation``) is cached and reused verbatim by later
+        calls with the same forbidden/gold key."""
         key = sorted(str(Path(p)) for p in forbidden_paths) + ["|"] + sorted(str(Path(p)) for p in (gold_files or []))
-        if self._attestation is not None and self._attestation.get("_key") == key:
+        if cache and self._attestation is not None and self._attestation.get("_key") == key:
             return self._attestation
-        att: Dict[str, Any] = {"_key": key, "mechanism": "namespace_jail" if self.jailed else "plain_subprocess",
-                               "verified": False, "reasons": [], "checks": {}}
-        if not self.jailed:
+        jailed_mode = self.jailed if jailed is None else bool(jailed)
+        att: Dict[str, Any] = {"_key": key, "mechanism": "namespace_jail" if jailed_mode else "plain_subprocess",
+                               "verified": False, "reasons": [], "checks": {},
+                               "attested_before_plugin_start": not getattr(self, "_plugin_started", False)}
+        if not jailed_mode:
             att["reasons"].append("no_os_isolation" + (f" ({self.jail_unavailable_reason})" if self.jail_unavailable_reason else ""))
         # a plugin code dir that CONTAINS (or is) a harness path would mount that path into the jail
         exposed = [p for p in self.plugin_paths for f in forbidden_paths if _is_within(Path(f), Path(p))]
@@ -390,37 +527,66 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
                 my_cmd = b""
             probe_in = {"harness_pid": os.getpid(), "harness_cmdline_sha256": hashlib.sha256(my_cmd).hexdigest(),
                         "forbidden_paths": [str(p) for p in forbidden_paths], "forbidden_sha256": by_size,
-                        "scan_gold": bool(self.jailed),
+                        "scan_gold": bool(jailed_mode),
                         "forbidden_env_prefixes": ["MEMBENCH_", "SEALED", "OPENAI", "ANTHROPIC", "HTTP_PROXY", "HTTPS_PROXY"]}
             try:
                 if self.private_network:
                     probe_in["host_netns"] = os.readlink("/proc/self/ns/net")
-                res = self._run_canary(probe_in)
+                res = self._run_canary(probe_in, jailed=jailed_mode)
                 att["checks"] = res.get("checks", {})
                 if not res.get("isolated"):
                     att["reasons"].append("canary_reached:" + ",".join(k for k, v in att["checks"].items() if not v.get("blocked")))
+            except _JailUnavailable as exc:
+                if raise_jail_unavailable:
+                    if cache:
+                        self._attestation = None
+                    raise
+                att["reasons"].append("jail_unavailable:" + str(exc)[-200:])
             except Exception as exc:
                 att["reasons"].append(f"canary_failed:{type(exc).__name__}:{exc}"[:300])
-        att["verified"] = not att["reasons"]
-        self._attestation = att
+        att["verified"] = not att["reasons"] and bool(att["checks"])
+        if cache:
+            self._attestation = att
         return att
 
-    def _run_canary(self, probe_in: Dict[str, Any]) -> Dict[str, Any]:
-        sb, _paths, env, cwd = self._layout(self.jailed)
-        staged = Path(self._sandbox) / "lib" / "_canary.py"
-        shutil.copyfile(CANARY_SCRIPT, staged)
+    def _run_canary(self, probe_in: Dict[str, Any], jailed: Optional[bool] = None) -> Dict[str, Any]:
+        """MH-F3: execute the harness-owned canary source without ever placing it in a plugin-writable path."""
+        jailed_mode = self.jailed if jailed is None else bool(jailed)
+        _sb, _paths, env, cwd = self._layout(jailed_mode)
         try:
-            argv = [sys.executable, "-I", f"{sb}/lib/_canary.py"]
-            proc = self._popen(argv, env, cwd, jailed=self.jailed)
-            out, err = proc.communicate(json.dumps(probe_in), timeout=120)
-            if proc.returncode != 0:
-                raise RuntimeError(f"canary rc={proc.returncode}: {err[-300:]}")
-            return json.loads(out)
-        finally:
+            source_bytes = CANARY_SCRIPT.read_bytes()
+        except OSError as exc:
+            raise RuntimeError(f"canary source unavailable: {type(exc).__name__}") from exc
+        source = source_bytes.decode("utf-8")
+        source_sha = hashlib.sha256(source_bytes).hexdigest()
+        nonce = secrets.token_hex(16)
+        expected = list(_EXPECTED_CANARY_CHECKS)
+        if probe_in.get("host_netns"):
+            expected.append("network_namespace")
+        argv = [sys.executable, "-I", "-c", _CANARY_RUNNER]
+        proc = self._popen(argv, env, cwd, jailed=jailed_mode)
+        envelope = json.dumps({"nonce": nonce, "source": source, "probe": probe_in})
+        try:
+            out, err = proc.communicate(envelope, timeout=120)
+        except BaseException:
             try:
-                staged.unlink()
-            except OSError:
+                proc.kill()
+            except Exception:
                 pass
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
+            raise
+        if proc.returncode == 97 or "JAIL_UNAVAILABLE" in (err or "") or "JAIL_SETUP_FAILED" in (err or ""):
+            raise _JailUnavailable((err or "").strip()[-300:])
+        if proc.returncode != 0:
+            raise RuntimeError(f"canary rc={proc.returncode}: {(err or '')[-300:]}")
+        try:
+            wrapper = json.loads(out)
+        except Exception as exc:
+            raise RuntimeError(f"canary output unreadable: {type(exc).__name__}") from exc
+        return validate_canary_envelope(wrapper, nonce, source_sha, expected)
 
     def isolation_attestation(self) -> Optional[Dict[str, Any]]:
         return self._attestation
@@ -466,7 +632,8 @@ class SubprocessPluginAdapter(MemoryPluginAdapter):
         return SubprocessPluginAdapter(
             self.import_spec, plugin_paths=self.plugin_paths, extra_env=self._extra_env,
             storage_dir=self._storage_host, jail="require" if self.jailed else "off",
-            prelaunch_checks=self.prelaunch_checks, timeout_s=self.timeout_s,
+            prelaunch_checks=self.prelaunch_checks, prelaunch_attestation=self._prelaunch_attestation,
+            timeout_s=self.timeout_s,
         )
 
     def resource_scope(self) -> Dict[str, Any]:

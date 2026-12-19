@@ -2,8 +2,8 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS = 9334  # production
 
+ORDER_SERVICE_TIMEOUT_MS = 9334
 def report_token(billing, gamma=None):
     """config delta report batch ingest invoice handler account export route index worker."""
     if gamma is None:

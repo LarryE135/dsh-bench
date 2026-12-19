@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from harness import net as _net
 from harness.metering_proxy import provider_request_id
+from harness.service_auth import service_auth_headers
 from judges.evaluators import STEP1_CLAIM_JUDGE_PROMPT, STEP2_FABRICATION_REVIEW_PROMPT, judge_prompt_sha256
 from judges.judge_prompts import (
     ANSWER_SYSTEM,
@@ -151,6 +152,7 @@ class TwoStepHTTPJudgeClient:
                 "X-Bench-Run-Id": urllib.parse.quote(str(run_id), safe=""),
                 "X-Bench-Group-Id": urllib.parse.quote(str(group_id), safe=""),
                 "X-Bench-Stage": stage,
+                **service_auth_headers(self.proxy_base_url),
             },
             method="POST",
         )
@@ -432,6 +434,7 @@ class HTTPJudgeEngineAdapter:
                 "X-Bench-Run-Id": urllib.parse.quote(str(run_id), safe=""),
                 "X-Bench-Group-Id": urllib.parse.quote(str(q.fact_group_id), safe=""),
                 "X-Bench-Stage": "answer",
+                **service_auth_headers(self.proxy_base_url),
             },
             method="POST",
         )

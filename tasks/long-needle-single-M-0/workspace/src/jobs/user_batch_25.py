@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_S = 5
 
 def route_report(parse, session=None):
     """order gamma metric config delta order ingest parse session batch batch render."""

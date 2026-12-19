@@ -252,8 +252,8 @@ def cmd_doctor(a):
         if m:
             rootbad.append(f"{p}（命中“{m.group(0)}”）")
     row(None if rootbad else True, "测试包自身的绝对路径不含测试关键词",
-        "只是提示，不会拦运行：覆盖层启动前会复制成中性副本，启动前自检不扫包根目录。" + "；".join(rootbad) +
-        "。但下面几项若放在这个包目录下面就会出问题；包内的 venv 也会被剥出 agent 的 PATH")
+        "包根目录名只是提示，不会单独拦运行：覆盖层启动前会复制成中性副本，启动前自检不扫包根目录。" + "；".join(rootbad) +
+        "。但下面几项（work_root/state_root/dsh_home/dsh 命令）若放在这个包目录下面，开跑前 run_precheck 会直接拒绝；包内的 venv 也会被剥出 agent 的 PATH")
     try:
         _dsh_cmd = run_bench.resolve_dsh(cfg) if cfg.get("isolation", "env") != "docker" else None
     except SystemExit:
@@ -273,7 +273,7 @@ def cmd_doctor(a):
                      "dsh 命令参数": "它会出现在启动命令行里（启动前自检扫 argv；常见是 dsh_command 里的入口 JS）",
                      "dsh 启动程序": "它会出现在启动命令行里（启动前自检扫 argv）"}[name]
             row(False, f"{name}={path}",
-                f"{why}；{where}。改成中性路径，例如 /home/<you>/e1/{name.split()[0]} 或 D:\\E1\\{name.split()[0]}"
+                f"{why}；{where}。开跑前 run_precheck 会直接拒绝；改成中性路径，例如 /home/<you>/e1/{name.split()[0]} 或 D:\\E1\\{name.split()[0]}"
                 + ("；dsh 入口请用 npm 全局安装的那份，不要放进测试包" if name.startswith("dsh") else ""))
     stripped = isolation.stripped_path_entries(leakcheck.RX)
     with_py = [x for x in stripped if any(os.path.isfile(os.path.join(x, n)) for n in
@@ -535,8 +535,41 @@ def begin_setup(out):
     return generation
 
 
+def _profile_for_arm(cfg, arm):
+    try:
+        return isolation.profile_of(cfg, arm)
+    except (SystemExit, KeyError):
+        return cfg["arms"][arm].get("profile")
+
+
+def setup_binding(cfg):
+    """审计 RT-03/RT-10：setup 通行证要绑定的全部实际内容（每次 check_verified 都重算）。
+    - 题集摘要：全部题的 (task_id, task_sha)，含外部套件 inputs/workspace 全部输入文件；
+    - 放行表 bench/fidelity_allow.yml 内容哈希；
+    - 每臂已安装插件/预设实际内容哈希（profile 内容树）；
+    - 各启用臂 expect 策略。"""
+    tdir = tasks_dir_of(cfg)
+    suite = provenance.suite_digest(tdir, cfg.get("external_grader_cmd"))
+    profiles = {}
+    for arm in active_arms(cfg):
+        prof = _profile_for_arm(cfg, arm)
+        try:
+            profiles[arm] = provenance.profile_content_digest(provenance.profile_dir(cfg, {"profile": prof}))
+        except OSError as ex:
+            profiles[arm] = {"error": repr(ex)[:120]}
+    return {"suite_dir": os.path.abspath(tdir), "suite_digest": suite,
+            "allow_sha256": provenance.fidelity_allow_digest(), "profile_content": profiles,
+            "expect": {arm: cfg["arms"][arm].get("expect", {}) for arm in active_arms(cfg)}}
+
+
+def _policy_from_binding(b):
+    return provenance.digest(["local-probe-v2", b["expect"], {
+        "suite_digest": b["suite_digest"], "allow_sha256": b["allow_sha256"],
+        "profile_content": b["profile_content"]}])
+
+
 def setup_policy(cfg):
-    return provenance.digest(["local-probe-v1", {arm: cfg["arms"][arm].get("expect", {}) for arm in active_arms(cfg)}])
+    return _policy_from_binding(setup_binding(cfg))
 
 
 def write_verified(cfg, out, info):
@@ -551,8 +584,12 @@ def write_verified(cfg, out, info):
     check_version(cfg, exp.get("dsh_version"))
     if exp["dsh_version"] != info.get("dsh_version", "")[:240] or set(dumps) != set(active_arms(cfg)):
         raise SystemExit("setup 的 DSH 版本发生变化或合成配置不完整")
+    binding = setup_binding(cfg)
     rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": exp["dsh_version"],
-           "policy": setup_policy(cfg), "host": isolation.host_platform(cfg),
+           "policy": _policy_from_binding(binding), "host": isolation.host_platform(cfg),
+           # 审计 RT-03/RT-10：绑定题集/放行表/已安装插件实际内容，任何一项变化都使通行证失效
+           "suite_digest": binding["suite_digest"], "suite_dir": binding["suite_dir"],
+           "allow_sha256": binding["allow_sha256"], "profile_content": binding["profile_content"],
            "setup_id": info.get("setup_id") or begin_setup(out),
            "dump_sha256": dumps, "fidelity": info.get("fidelity", {})}
     path = verified_path(exp["id"])
@@ -572,20 +609,30 @@ def check_verified(cfg):
         try:
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
+            if not isinstance(rec, dict):
+                raise ValueError("记录不是 JSON 对象")
             dumps = rec.get("dump_sha256")
             with open(os.path.join(os.path.dirname(path), "setup.id"), encoding="ascii") as f:
                 generation = f.read().strip()
+            binding = setup_binding(cfg)
+            fidelity = rec.get("fidelity") or {}
+            fid_bad = [arm for arm, v in fidelity.items() if isinstance(v, dict) and v.get("rc") not in (0, None)
+                       and not v.get("skipped")]
             if (generation and rec.get("setup_id") == generation
-                    and rec.get("experiment_id") == exp and rec.get("policy") == setup_policy(cfg)
+                    and rec.get("experiment_id") == exp and rec.get("policy") == _policy_from_binding(binding)
+                    and rec.get("suite_digest") == binding["suite_digest"]
+                    and rec.get("allow_sha256") == binding["allow_sha256"]
+                    and rec.get("profile_content") == binding["profile_content"]
+                    and not fid_bad
                     and rec.get("host") == isolation.host_platform(cfg)
                     and rec.get("dsh_version") == cfg["_experiment"]["dsh_version"]
                     and set(dumps) == set(active_arms(cfg))
                     and all(provenance.file_digest(os.path.join(os.path.dirname(path), f"{arm}.dump.txt")) == sha
                             for arm, sha in dumps.items())):
                 return True
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            pass
-        print(f" {WARN} setup 记录无效或配置/平台已变化，请重新 setup。")
+            print(f" {WARN} setup 记录无效，或题集/题面指纹/放行表/已安装插件/配置/平台已变化，请重新 setup。")
+        except (Exception, SystemExit) as ex:
+            print(f" {WARN} setup 记录无效或无法重算（{ex}），请重新 setup。")
     if cfg.get("_unverified"):
         print(f" {WARN} --unverified：实验 {exp} 没有 setup 全绿的记录（金丝雀/保真/启动探针没过或没跑），"
               "照样开跑；每条记录都会带 unverified=true，报告头会标出来")
@@ -637,6 +684,7 @@ def cmd_setup(a):
         pj = os.path.join(home, "profiles", prof, "package.json")
         info["profiles"][prof] = json.load(open(pj, encoding="utf-8")) if os.path.exists(pj) else None
     tdir = tasks_dir_of(cfg, a)
+    cfg = dict(cfg, suite_dir=os.path.abspath(tdir))  # 审计 RT-03：通行证绑定实际生效的题集（含 --suite-dir）
     has_js = any(t["grader"] == "polyglot_javascript" for t in run_bench.load_tasks(tdir, "all" if is_external_dir(tdir) else "pool"))
     if not docker and has_js and not os.environ.get("DSHBENCH_SKIP_JS_CACHE"):
         print("== 预装 JS 测试工具（断网跑题时给模型自测用，判分也用它）")
@@ -1007,6 +1055,23 @@ def interrupt_all(stop):
     return _kill_eval_containers()
 
 
+def _recover_proxy_records(server, out_dir):
+    """审计 RT-07：把记账代理因日志写失败而保留在内存里的已转发请求补写到单独文件（仍可记账）。
+    返回 (已补写条数, 未落账总条数)。补写到 usage_recovered_<原日志名>，不会被误认为正常落账。"""
+    recs = list(getattr(server, "unwritten_records", []) or [])
+    if not recs:
+        return 0, 0
+    rec_path = os.path.join(os.path.abspath(out_dir),
+                            "usage_recovered_" + os.path.basename(str(getattr(server, "log", "usage.jsonl"))))
+    written = 0
+    for rec in recs:
+        try:
+            integrity.append_jsonl(rec_path, rec, ensure_ascii=True, fsync=False); written += 1
+        except OSError:
+            break
+    return written, len(recs)
+
+
 def run_precheck(cfg, plan, docker, mode):
     """开跑前的硬检查。返回错误说明列表（空 = 可以跑）。"""
     errs = []
@@ -1014,15 +1079,15 @@ def run_precheck(cfg, plan, docker, mode):
     if not docker and mode == "inline" and int(cfg.get("max_parallel", 4) or 1) > 1:
         errs.append("env 隔离 + grading=inline 只允许 max_parallel=1：判分临时解出的明文答案对并行运行的 agent 可读。"
                     "改用 grading=after（默认），或把 max_parallel 设成 1")
-    # 审计 R-17（下游#3）：这些路径命中测试关键词时，每次运行都会被启动前自检拦成 leak_blocked，与其跑完一整轮全是 leak_blocked，不如开跑前就说清楚
-    if not docker:
-        try:
-            dsh = run_bench.resolve_dsh(cfg)
-        except SystemExit:
-            dsh = None
-        for level, name, path, why in isolation.path_hazards(cfg, leakcheck.RX, dsh, ROOT):
-            if level == "block":
-                errs.append(f"{name}={path}：{why}。改成中性路径（例如 D:\\E1\\work、/home/<you>/e1/work）")
+    # 审计 R-17（下游#3）+ RT-09：README 口径是「work_root/state_root/dsh_home 等放在测试包目录下面，doctor 报 ✘，
+    # 开跑前直接拒绝」。path_hazards 的 block（命中硬词）与 suspect（放在包目录下）都在开跑前拒绝，不再只提示。
+    try:
+        dsh = None if docker else run_bench.resolve_dsh(cfg)
+    except SystemExit:
+        dsh = None
+    for level, name, path, why in isolation.path_hazards(cfg, leakcheck.RX, dsh, ROOT):
+        if level in ("block", "suspect"):
+            errs.append(f"{name}={path}：{why}。改成中性路径（例如 D:\\E1\\work、/home/<you>/e1/work）")
     return errs
 
 
@@ -1071,6 +1136,10 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
     ext = is_external_dir(tdir)
     host = isolation.host_platform(cfg)
 
+    want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
+    if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
+        raise SystemExit("运行计划有重复的臂、题或遍次")
+
     def matches(r):
         if provenance.experiment_id(r) != exp:
             return False
@@ -1085,10 +1154,9 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
                 raise SystemExit(f"{tid} 的题目指纹缺失或已改变。请恢复原题库或改用独立副本，不自动重新付费作答。")
         return _rec_matches_suite(r, sha, sources, ext)
 
-    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches, for_resume=True)
-    want = {(arm, tid, rep) for arm, reps in plan for rep in reps for tid in sha}
-    if len(want) != len(tasks) * sum(len(reps) for _, reps in plan):
-        raise SystemExit("运行计划有重复的臂、题或遍次")
+    # 续跑保护只针对本次排程内的格。排程外（例如只跑 rep0 时遗留的 rep9）旧冲突/未知状态
+    # 单独留账诊断，不能阻止当前计划的格启动，也不应被当成本次输入。
+    latest = latest_records(out_dir, prefer_attempt=True, predicate=matches, for_resume=True, only_keys=want)
     pending = set()
     for k in want:
         old = latest.get(k)
@@ -1110,6 +1178,7 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
 
 def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, mode, tasks):
     cfg = run_bench.prepare_experiment(cfg)
+    cfg = dict(cfg, suite_dir=os.path.abspath(tdir))  # 审计 RT-03：check_verified/策略重算必须针对实际运行的题集
     experiment = cfg["_experiment"]
     if cfg.get("_require_verified"):
         check_version(cfg, experiment.get("dsh_version"))
@@ -1176,8 +1245,16 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
     gate = None
     dropped = 0
     rejected = 0
+    log_errors_total = 0
     completed = False
     uninstall_close = None
+    marker_dir = os.path.abspath(out_dir)
+    markers_before = {}
+    for _mp in glob.glob(os.path.join(marker_dir, "usage_*.errors.jsonl")):
+        try:
+            markers_before[_mp] = os.path.getsize(_mp)
+        except OSError:
+            markers_before[_mp] = 0
     try:
         # SIGBREAK：Windows 的 Ctrl+Break（审计 R-13）；关窗口另由 install_console_close_handler 兜住
         for sig in {signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM), getattr(signal, "SIGBREAK", signal.SIGTERM)}:
@@ -1205,13 +1282,20 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
             used.add(port)
             log_name = f"usage_{arm}_r{reps[0]}.jsonl" if slot_only is None else f"usage_{arm}_r{reps[0]}_s{i}.jsonl"
             token = isolation.new_id() + isolation.new_id()  # /__tag 令牌，只在本进程里（审计 R-08）
-            if docker:
-                servers.append(("docker", isolation.docker_start_proxy(port, os.path.abspath(out_dir), log_name, upstream,
-                                                                 inject_usage=inject_u, extra_headers=extra_hdrs,
-                                                                 image=cfg.get("_docker_image"), tag_token=token)))
-            else:
-                servers.append(("local", usage_proxy.start(port, os.path.join(out_dir, log_name), upstream,
-                                                           inject_usage=inject_u, extra_headers=extra_hdrs, tag_token=token)))
+            try:
+                if docker:
+                    servers.append(("docker", isolation.docker_start_proxy(port, os.path.abspath(out_dir), log_name, upstream,
+                                                                     inject_usage=inject_u, extra_headers=extra_hdrs,
+                                                                     image=cfg.get("_docker_image"), tag_token=token)))
+                else:
+                    srv = usage_proxy.start(port, os.path.join(out_dir, log_name), upstream,
+                                            inject_usage=inject_u, extra_headers=extra_hdrs, tag_token=token,
+                                            error_marker=os.path.join(os.path.abspath(out_dir), log_name + ".errors.jsonl"))
+                    servers.append(("local", srv)); run_bench.PROXIES[port] = srv
+            except (OSError, ValueError, RuntimeError) as ex:
+                halt.set()
+                print(f" {BAD} 记账代理启动失败（端口 {port}）：{ex}；未开始作答，未请求上游")
+                return False
             run_bench.TAG_TOKENS[port] = token
             th = threading.Thread(target=worker, daemon=True, args=((arm, tuple(reps), i), arm, reps, port, slot_only))
             th.start(); threads.append(th); time.sleep(2)  # 错开启动
@@ -1255,8 +1339,35 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
                     print(f" {WARN} 记账代理收尾失败：{ex}")
                 dropped += getattr(server, "dropped", 0) or 0
                 rejected += getattr(server, "tag_rejected", 0) or 0
+                n_err = getattr(server, "log_errors", 0) or 0
+                log_errors_total += n_err
+                if n_err:
+                    print(f" {BAD} 记账代理有 {n_err} 次请求已转发但用量日志写入失败（{getattr(server, 'last_log_error', '?')}）；"
+                          "这不是连接断开，dropped 计数未包含它")
+                    recs = list(getattr(server, "unwritten_records", []) or [])
+                    if recs:
+                        written, total = _recover_proxy_records(server, out_dir)
+                        rec_path = os.path.join(os.path.abspath(out_dir),
+                                                "usage_recovered_" + os.path.basename(str(getattr(server, "log", "usage.jsonl"))))
+                        if written:
+                            print(f" {WARN} 已把 {written} 条未落账请求补写到 {_rel(rec_path)}（仍需人工核对后再使用本批用量）")
+                        if written < total:
+                            print(f" {BAD} 另有 {total - written} 条已转发请求无法记账（磁盘/权限故障），费用不可核实")
             for p_ in used:
                 run_bench.TAG_TOKENS.pop(p_, None)
+                run_bench.PROXIES.pop(p_, None)
+            for _mp in sorted(glob.glob(os.path.join(marker_dir, "usage_*.errors.jsonl"))):
+                try:
+                    added = os.path.getsize(_mp) - markers_before.get(_mp, 0)
+                except OSError:
+                    continue
+                if added > 0:
+                    try:
+                        n_lines = sum(1 for ln in open(_mp, encoding="utf-8", errors="replace") if ln.strip())
+                    except OSError:
+                        n_lines = 0
+                    log_errors_total += max(1, n_lines)
+                    print(f" {BAD} 代理容器记录了用量日志写入失败：{os.path.basename(_mp)}（{added} 字节）")
             for sig, previous in _prev.items():
                 signal.signal(sig, previous)
     if not completed or halt.is_set():
@@ -1268,6 +1379,10 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
               "上游断开的那次请求在用量日志里记为 incomplete，按已收到的部分记账）")
     if rejected:
         print(f" {WARN} 记账代理拒绝了 {rejected} 次没带令牌的改标签请求（/__tag）：被测进程试图改记账标签，记账未受影响")
+    if log_errors_total:
+        print(f" {BAD} 记账代理有 {log_errors_total} 次用量日志写入失败：已成功转发的付费请求未正常落账/需人工核对 recovered 文件；"
+              "本批用量与费用不可核实，停止后续阶段（这不是连接 dropped，也不代表请求没发生）")
+        return False
     return True
 
 
@@ -1280,9 +1395,10 @@ def _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks):
     # 按结果文件对账，而不是按“这一次调用跑了几道”。
     # 旧做法用本次计数，续跑时（大部分题已完成被跳过）必然误报“少跑”；历史上的 crash 行修好重跑后也会永久报错；
     # 而 leak_blocked/dry 也被算成“完成”。这里以每个 (臂, 题, 重复) 的**最后一条**记录为准，只有真正判过分才算完成。
-    last = latest_records(out_dir, prefer_attempt=mode != "inline", predicate=lambda r: (
-        provenance.experiment_id(r) == experiment["id"] and _rec_matches_suite(r, want_sha, want_src, is_ext)))
     want = [(arm, t["task_id"], rep) for arm, reps in plan for rep in reps for t in tasks]
+    last = latest_records(out_dir, prefer_attempt=mode != "inline", predicate=lambda r: (
+        provenance.experiment_id(r) == experiment["id"] and _rec_matches_suite(r, want_sha, want_src, is_ext)),
+        only_keys=set(want))
     missing = [k for k in want if k not in last]
     bad = {}
     for k in want:
@@ -1360,7 +1476,8 @@ def split_reps(reps, k):
 def tool_surface(out_dir, run_ids):
     """从会话记录里数每个臂**实际调到的工具名**。
     金丝雀只能证明配置树长得对；跑起来看到什么工具，才能证明这一臂真的是“原生 / ops_* / run_code”。
-    （插件升级后最容易出的问题就是：配置检查全绿，实际工具面已经换了或没了。）"""
+    （插件升级后最容易出的问题就是：配置检查全绿，实际工具面已经换了或没了。）
+    审计 RT-01：只统计宿主进程直接捕获的 events.jsonl；agent 可写目录里的 session/ 事件不作为 smoke 工具面依据。"""
     surf = {}
     mp = os.path.join(out_dir, "_map.jsonl")
     if not os.path.exists(mp):
@@ -1371,8 +1488,8 @@ def tool_surface(out_dir, run_ids):
             continue
         arm = m.get("arm"); d = os.path.join(out_dir, "_logs", rid)
         c = surf.setdefault(arm, {})
-        # 只采信与正式统计相同的调用事件。工作目录、stderr 和普通 name 字段并非调用证据。
-        summary = run_bench.events_summary(os.path.join(d, "events.jsonl"), os.path.join(d, "session"))
+        # 只采信宿主捕获的 events.jsonl 里的结构化调用事件；session/（agent 可写）不作为门禁证据。
+        summary = run_bench.events_summary(os.path.join(d, "events.jsonl"), None)
         for name, stats in summary["tool_stats"].items():
             if stats["calls"]:
                 c[name] = c.get(name, 0) + stats["calls"]
@@ -1458,7 +1575,20 @@ def cmd_smoke(a):
         print(f" {BAD} 各臂返回的服务端模型不一致，请先核实路由。")
         bad += 1
     surf = tool_surface(out, {r["rid"] for rs in smoke_rows.values() for r in rs.values() if r.get("rid")})
-    print("\n== 工具面实测（会话里真正调到的工具；这是各臂“处理”是否真的生效的直接证据）")
+    # 审计 RT-01：工具面门禁只认宿主捕获的 events.jsonl；缺宿主事件（或只有 agent 可写 session）时明确失败。
+    missing_host_ev = []
+    for arm, results in smoke_rows.items():
+        for tid in ids:
+            r = results.get(tid)
+            if r is None:
+                continue
+            evs = r.get("events") or {}
+            if evs.get("source") not in ("events", "session+events"):
+                missing_host_ev.append(f"{arm}/{tid}={evs.get('source')!r}")
+    if missing_host_ev:
+        print(f" {BAD} 缺少宿主捕获的可信 events.jsonl，工具面不能采信 agent 可写会话：" + "、".join(missing_host_ev[:6]))
+        bad += 1
+    print("\n== 工具面实测（宿主捕获的 events.jsonl 里真正调到的工具；这是各臂“处理”是否真的生效的直接证据）")
     for arm in active_arms(cfg, a.arms):
         names = surf.get(arm, {})
         exm = cfg["arms"][arm].get("expect", {})
@@ -1617,7 +1747,8 @@ def cmd_calibrate(a):
     return rc
 
 
-def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None, for_resume=False):
+def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None, for_resume=False,
+                   only_keys=None):
     """先筛选实验与题库，再按作答时间、重评时间取最新记录。"""
     last, owners = {}, {}
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=prefer_attempt):
@@ -1627,6 +1758,11 @@ def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, 
             continue
         if predicate and not predicate(r):
             continue
+        if only_keys is not None:
+            # 排程外记录在 checked_rep/续跑冲突检查之前就略过；计划内的坏遍号仍由 checked_rep 拒绝。
+            raw_rep = r.get("rep")
+            if type(raw_rep) is not int or (r.get("arm"), r.get("task_id"), raw_rep) not in only_keys:
+                continue
         k = (r.get("arm"), r.get("task_id"), outcomes.checked_rep(r))
         if for_resume:
             last[k] = outcomes.resume_record(last.get(k), r)
@@ -1681,7 +1817,8 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     ambiguous = set()
     recs = latest_records(out_dir, set(exp), prefer_attempt=run_bench.grading_mode(cfg) != "inline", ambiguous_tags=ambiguous,
                           predicate=lambda r:
-                          provenance.experiment_id(r) == experiment_id and _rec_matches_suite(r, want_sha, want_src, is_ext))
+                          provenance.experiment_id(r) == experiment_id and _rec_matches_suite(r, want_sha, want_src, is_ext),
+                          only_keys=want_keys)
     # 审计 R-07：timeout / exitN 是有效的失败样本（graded=True，续跑不重跑），不是“没跑完”。
     # 原来只把 ok 算完成，计划里出现一个 timeout 阶段就永远返回 1，还提示“补齐”，诱导用户用 retry 挑出失败样本重抽。
     have = collections.Counter(); bad = collections.Counter(); miss = collections.Counter(); other = collections.Counter()
@@ -1745,6 +1882,18 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
                     responded.add(u["tag"])
                     model = u.get("resp_model")
                     observed_models.add(model if isinstance(model, str) and model.strip() else None)
+    err_markers = sorted(glob.glob(os.path.join(out_dir, "usage_*.errors.jsonl")))
+    if err_markers:
+        n_err_lines = 0
+        for _mp in err_markers:
+            try:
+                n_err_lines += sum(1 for ln in open(_mp, encoding="utf-8", errors="replace") if ln.strip())
+            except OSError:
+                pass
+        if n_err_lines:
+            print(f" {BAD} 记账代理记录了 {n_err_lines} 次用量日志写入失败（{os.path.basename(err_markers[0])} 等）："
+                  "有已转发请求未落账，本批用量/费用不可核实，不能进入结论")
+            ok = False
     expected = cfg.get("model_version_expected")
     # 实际启动的正式阶段即使未锁别名，也不能拿没有服务端响应的正常退出作为成功。
     if expected or cfg.get("_plan"):

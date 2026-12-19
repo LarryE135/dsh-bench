@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import stat
 from urllib.parse import urlsplit, urlunsplit
 
 import isolation
@@ -18,6 +19,126 @@ def file_digest(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
         return h.hexdigest()
+
+
+def _is_link(st):
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def content_tree_digest(root, max_depth=64):
+    """审计 RT-10：目录树实际内容哈希（相对路径 + 类型 + 文件内容 sha256；链接只记目标、绝不跟随）。"""
+    rows = []
+    stack = [(root, "", 0)]
+    while stack:
+        d, rel, depth = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as ex:
+            rows.append([rel, "ERR", type(ex).__name__]); continue
+        for e in entries:
+            p = os.path.join(d, e.name)
+            r = f"{rel}/{e.name}" if rel else e.name
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError as ex:
+                rows.append([r, "ERR", type(ex).__name__]); continue
+            if _is_link(st):
+                try:
+                    rows.append([r, "L", os.readlink(p)])
+                except OSError:
+                    rows.append([r, "L", ""])
+            elif stat.S_ISDIR(st.st_mode):
+                rows.append([r, "D"])
+                if depth < max_depth:
+                    stack.append((p, r, depth + 1))
+            elif stat.S_ISREG(st.st_mode):
+                try:
+                    rows.append([r, "F", int(st.st_size), file_digest(p)])
+                except OSError as ex:
+                    rows.append([r, "ERR", type(ex).__name__])
+            else:
+                rows.append([r, "S"])
+    return digest(sorted(rows, key=lambda x: x[0]))
+
+
+def profile_dir(cfg, arm):
+    """某臂 profile 目录（找不到 profile 名时返回空串，不把整个 profiles/ 当成它的内容）。"""
+    name = arm.get("profile") if isinstance(arm, dict) else None
+    if not name:
+        return ""
+    docker = cfg.get("isolation", "env") == "docker"
+    return os.path.join(isolation.dsh_home(cfg, docker), "profiles", str(name))
+
+
+def profile_content_digest(profile_dir_path):
+    """审计 RT-10：绑定已安装插件/预设的实际内容——node_modules 整棵内容树 + profile 下预设 YAML + package 清单。"""
+    if not profile_dir_path or not os.path.isdir(profile_dir_path):
+        return {}
+    out = {}
+    manifest = {}
+    for f in ("package.json", "package-lock.json"):
+        p = os.path.join(profile_dir_path, f)
+        if os.path.isfile(p):
+            manifest[f] = file_digest(p)
+    nm = os.path.join(profile_dir_path, "node_modules")
+    if os.path.lexists(nm):
+        try:
+            nst = os.lstat(nm)
+            if _is_link(nst):
+                out["node_modules"] = "LINK:" + (os.readlink(nm) if os.path.islink(nm) else "reparse")
+            elif stat.S_ISDIR(nst.st_mode):
+                out["node_modules"] = content_tree_digest(nm)
+        except OSError:
+            out["node_modules"] = "UNREADABLE"
+    presets = []
+    for d, dirs, files in os.walk(profile_dir_path, followlinks=False):
+        keep = []
+        for x in sorted(dirs):
+            p = os.path.join(d, x)
+            if x == "node_modules":
+                continue
+            try:
+                if _is_link(os.lstat(p)):
+                    continue
+            except OSError:
+                continue
+            keep.append(x)
+        dirs[:] = keep
+        for f in sorted(files):
+            if not f.lower().endswith((".yml", ".yaml")):
+                continue
+            p = os.path.join(d, f)
+            try:
+                if _is_link(os.lstat(p)):
+                    continue
+                presets.append([os.path.relpath(p, profile_dir_path).replace(os.sep, "/"), file_digest(p)])
+            except OSError:
+                presets.append([os.path.relpath(p, profile_dir_path).replace(os.sep, "/"), "UNREADABLE"])
+    if presets:
+        out["presets"] = digest(sorted(presets))
+    if manifest:
+        out["manifest"] = digest(sorted(manifest.items()))
+    return out
+
+
+def fidelity_allow_digest():
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fidelity_allow.yml")
+    try:
+        return file_digest(p)
+    except OSError:
+        return None
+
+
+def suite_digest(tdir, grader_cmd=None):
+    """审计 RT-03：题集摘要 = sorted(task_id, task_sha)（含题面/判分器/workspace 或外部 inputs 全部输入文件）。"""
+    import external_suite
+    tasks = external_suite.load_tasks_from_dir(tdir, split="all", grader_cmd=grader_cmd)
+    rows = []
+    for t in sorted(tasks, key=lambda x: str(x.get("task_id"))):
+        td = t.get("_task_dir") or os.path.join(tdir, str(t.get("task_id")))
+        rows.append([str(t.get("task_id")), external_suite.task_fingerprint(t, td)])
+    return digest(rows)
 
 
 def plan_stamp(cfg, tids):
@@ -71,6 +192,7 @@ def experiment(cfg, dsh_version, launcher_id):
         "seed": cfg.get("seed"),
         "stagger_arms": bool(cfg.get("stagger_arms", True)),
         "patches": patch_digests(cfg.get("common_patches") or []),
+        "fidelity_allow": fidelity_allow_digest(),  # 审计 RT-10：放行表内容变化也改变实验 id
     }
     # 审计 R-19：reasoning effort 是实验条件。只在固定了档位时才进 common，
     # 这样没设这个键的老配置实验 id 不变（续跑不受影响）；没设时记录里明确写 provider 默认档。
@@ -84,15 +206,17 @@ def experiment(cfg, dsh_version, launcher_id):
         if not profile and os.path.isfile(isolation.profiles_file()):
             with open(isolation.profiles_file(), encoding="utf-8") as f:
                 profile = json.load(f).get(name)
-        profile_dir = os.path.join(isolation.dsh_home(cfg, docker), "profiles", profile or "")
+        pdir = profile_dir(cfg, dict(arm, profile=profile)) if profile else ""
         arms[name] = {
             "profile": profile,
             "preset": arm.get("preset"),
             "plugins": arm.get("plugins") or [],
             "patches": patch_digests(arm.get("patches") or []),
-            "installed": {f: file_digest(os.path.join(profile_dir, f))
+            "installed": {f: file_digest(os.path.join(pdir, f))
                           for f in ("package.json", "package-lock.json")
-                          if profile and os.path.isfile(os.path.join(profile_dir, f))},
+                          if pdir and os.path.isfile(os.path.join(pdir, f))},
+            # 审计 RT-10：已安装插件 node_modules 实际内容 + 预设 YAML 内容，不再只摘要 manifest
+            "content": profile_content_digest(pdir) if pdir else {},
         }
     return {
         "id": digest([1, common, arms, list(arms) if common["stagger_arms"] else []]),

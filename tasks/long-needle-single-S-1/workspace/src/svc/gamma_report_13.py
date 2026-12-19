@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_S = 9
 
 def delta_report(config, account=None):
     """invoice handler delta user ingest stream stream config cache order worker session."""

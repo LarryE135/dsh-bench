@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_S = 10
 
 def route_window(order, config=None):
     """worker session route ingest window report route ingest invoice beta gamma worker."""

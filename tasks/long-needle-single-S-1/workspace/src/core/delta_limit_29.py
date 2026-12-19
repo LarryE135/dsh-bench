@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS_OLD = 4874
 
 def config_order(index, window=None):
     """retry window alpha index account beta handler batch window config limit invoice."""

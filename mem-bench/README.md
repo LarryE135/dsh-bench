@@ -83,7 +83,7 @@ Windows 也可双击 `self-test.cmd`。看到 `[PASS] Offline self-test` 并返�
 
 ```console
 python -X utf8 cli.py preflight
-python -X utf8 cli.py audit-dataset
+python -X utf8 cli.py audit-dataset --structure-only   # 公开集只作结构检查；正式独立题集去掉该开关
 python -X utf8 cli.py eval --runs 3 --bootstrap 1000 --runs-dir work/public-01
 python -X utf8 cli.py verify-run work/public-01/smoke_leaderboard.json
 python -X utf8 tools/recheck_public_results.py work/public-01
@@ -135,7 +135,7 @@ python -X utf8 cli.py full-audit --adapter adapters.baselines:FullStateMemoryAda
 - `verify-run` 检查三种报告的本地回执、逐系统清单及已承诺文件、计量链末端、题目覆盖和严格通过数，不调用插件。需要**原评测密钥和完整运行树**。密钥默认在 `~/.local/state/mem-bench/harness_secret.key`，可用 `XDG_STATE_HOME` 或 `MEMBENCH_HARNESS_KEY_FILE` 指定受控位置；`MEMBENCH_HARNESS_SECRET` 优先。妥善保管，不随报告公开。验真不是第三方认证，也不独立复算全部 A–E。
 - `tools/recheck_public_results.py` 不依赖评测密钥，独立核对**默认五系统、三跑、1,000 次重采样**的逐题通过、覆盖、成本、D 和四组配对区间。不适用于自定义系统或正式封存评测。也可传入含历史结果的原 v0.2.3 ZIP。包内样例是聚合展示，不是可验真的运行树。
 - 续跑：在**原命令**后加 `--resume`。只重判已保存答卷：改加 `--rejudge-only`，正式重判需要新签审。两者互斥；须保留原密钥、题集、插件、参数和环境。建议先备份整棵运行树。不同版本请新建目录，不复用旧回执。不要对同一目录并行运行两个批次。
-- 自定义试题放在公开题集以外，先 `audit-dataset --dataset 文件路径`。指定 `eval --suite 文件路径` 默认进入正式校验，仅开发试跑才加 `--skip-calibration-gate`。不要重新生成随包公共清单。正式模式需按[正式手册](docs/LIVE_EVAL_RUNBOOK.md)配置 Linux 隔离、独立私有素材、在线裁判校准、安装与资源凭据、签审等，至少三跑且正好 10,000 次重采样。**退出 0 不代表可以发布**，以 `publication_ready`、`batch_status` 和候选资格为准。
+- 自定义试题放在公开题集以外，先 `audit-dataset --dataset 文件路径`。`audit-dataset` 输出 `qualification_status`：仅 `formal_ready`（结构门与 `formal_independence_ready` 同时为真）打印 `PASS` 并退出 0；`structure_only` 打印 `STRUCTURE-ONLY` 并退出 1，非正式兼容才显式加 `--structure-only`；`failed` 打印 `FAIL` 并退出 1。公开集预期为 `structure_only`。指定 `eval --suite 文件路径` 默认进入正式校验，仅开发试跑才加 `--skip-calibration-gate`。不要重新生成随包公共清单。正式模式需按[正式手册](docs/LIVE_EVAL_RUNBOOK.md)配置 Linux 隔离、独立私有素材、在线裁判校准、安装与资源凭据、签审等，至少三跑且正好 10,000 次重采样。**退出 0 不代表可以发布**，以 `publication_ready`、`batch_status` 和候选资格为准。
 
 | 退出码 | 含义与处理 |
 |---|---|

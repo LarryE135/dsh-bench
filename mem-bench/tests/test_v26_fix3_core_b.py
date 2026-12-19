@@ -95,6 +95,10 @@ class TestSupportSpans(unittest.TestCase):
         self.assertEqual(s_out.hit_evidence_groups, [])  # evidence lies beyond the 256-token budget
         self.assertGreater(s_out.over_budget_tokens, 0)
         self.assertEqual(b_out.context_precision, 0)
+        # MBC-02: injected_tokens_count/token_spans are the reader-visible in-budget prefix; the
+        # truncated tail is over_budget_tokens.  B precision divides by the FULL candidate count
+        # (injected + over_budget), so padding beyond the budget still dilutes precision; the
+        # dilution case with in-budget support is asserted in test_audit_remediation_core.
         self.assertEqual(s_out.injected_tokens_count, 256)
         self.assertEqual(s_out.injected_tokens_count + s_out.over_budget_tokens, s_in.injected_tokens_count)
 

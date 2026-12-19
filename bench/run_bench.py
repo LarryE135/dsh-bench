@@ -15,7 +15,7 @@
   6. 结果写 runs/results_<臂>_r<首个重复号>.jsonl；ID→(臂,题,第几次) 只记在 runs/_map.jsonl；
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
-import argparse, glob, json, os, random, re, shutil, signal, subprocess, sys, time, traceback, urllib.request
+import argparse, glob, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
 import events, external_suite, grade, integrity, isolation, leakcheck, outcomes, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
@@ -29,6 +29,7 @@ ROOT = os.path.dirname(HERE)
 ACTIVE = set()  # 正在运行的 DSH 进程（bench.py 收到 Ctrl+C 时用来结束它们）
 INTERRUPTED = set()  # 被中断收尾 kill_tree 掉的进程 pid（审计 R-02：Windows 上 taskkill /F 的退出码是 1，不能靠退出码判断）
 TAG_TOKENS = {}  # 记账代理端口 -> /__tag 令牌（审计 R-08；bench.py 起代理时登记）
+PROXIES = {}  # 记账代理端口 -> 本地 server 对象（审计 RT-07：run_slot 在新作答前检查 fatal/log_errors）
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机代理时绕过系统代理（开着 Clash 等工具时 urllib 会把 127.0.0.1 也转出去）
 
 # 供应商侧不可用必须和“这一臂没答出来”分开。
@@ -61,6 +62,12 @@ def gate_note(ok):
             GATE.note(ok)
         except Exception:
             pass
+
+
+def proxy_fatal(port):
+    """审计 RT-07：记账代理是否已因日志写失败进入 fatal（停止新作答；已转发请求保留待补救）。"""
+    srv = PROXIES.get(port)
+    return bool(getattr(srv, "fatal", False)) if srv is not None else False
 
 
 def read_tail(path, limit=2000):
@@ -244,13 +251,23 @@ def known_rids(out_dir):
     return {m.get("rid") for m in integrity.iter_jsonl(os.path.join(out_dir, "_map.jsonl")) if m.get("rid")}
 
 
-def post_scan(paths, rid, patterns, other_rids=()):
-    """按块扫完每个文件（块之间重叠 4 KB，跨块的命中也抓得到）。返回第一处命中的说明，没有返回 None。"""
+def post_scan(paths, rid, patterns, other_rids=(), max_files=20000, max_bytes=256 * 1024 * 1024):
+    """按块扫完每个文件（块之间重叠 4 KB，跨块的命中也抓得到）。返回第一处命中的说明，没有返回 None。
+    审计 RT-02：只扫描真实普通文件（lstat 拒绝符号链接/junction/设备），并限制文件数与总字节数。"""
     other = set(other_rids) - {rid}
+    files_seen = 0
+    bytes_seen = 0
     for pth in paths:
         try:
-            if not os.path.isfile(pth):
+            files_seen += 1
+            if files_seen > max_files:
+                return f"扫描文件数超过上限 {max_files}：拒绝继续扫描"
+            lst = os.lstat(pth)
+            if isolation.is_link_like(pth, lst) or not stat.S_ISREG(lst.st_mode):
                 continue
+            if bytes_seen + int(lst.st_size) > max_bytes:
+                return f"扫描字节数超过上限 {max_bytes}：拒绝继续扫描"
+            bytes_seen += int(lst.st_size)
             with open(pth, "rb") as f:
                 tail = ""
                 while True:
@@ -277,13 +294,12 @@ def preflight(prompt, wdir, env, cmd, patches, keep_keys=None):
     found = []
     leakcheck.hits(prompt, "prompt", found)
     leakcheck.hits(os.path.abspath(wdir), "path:<工作目录>", found)
-    for root, dirs, files in os.walk(wdir):
-        if "node_modules" in dirs:
-            dirs.remove("node_modules")
-        for n in dirs + files:
-            leakcheck.hits(os.path.relpath(os.path.join(root, n), wdir), "path", found)
-        if ".git" in dirs:
-            found.append({"where": "git", "term": ".git", "context": root})
+    # 审计 RT-02/RT-03：安全遍历工作区（不跟随链接/越界/自环/上限都计入命中）并扫描文件内容（含 xlsx/docx 解包 XML），
+    # 与 setup 的 leakcheck.py 使用同一套硬词（_answers.bin、hidden/tests.json 等）。
+    try:
+        leakcheck.scan_dir(wdir, found, label_root=False)
+    except OSError as ex:
+        found.append({"where": "path:<工作目录>", "term": "UNREADABLE", "context": repr(ex)[:120]})
     ignore_keys = set(isolation.KEEP_ENV) | set(keep_keys or ())
     leakcheck.scan_env({k: v for k, v in env.items() if k not in ignore_keys}, found)
     for a in cmd:
@@ -379,12 +395,19 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     latest = {}
     mismatch_warned = set()
     skipped_experiment = 0
+    out_of_scope = 0
+    planned = {(tid, rep) for tid in want_sha for rep in reps}
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=True, arm=arm_name):
         if provenance.experiment_id(r) != experiment["id"]:
             skipped_experiment += 1
             continue
         rtid = r.get("task_id")
         if rtid not in want_sha:
+            continue
+        # 只复用本次槽实际排程的 (题, 遍次)。排程外旧格的冲突/未知状态单列诊断，不阻止当前格。
+        rrep = r.get("rep")
+        if type(rrep) is not int or (rtid, rrep) not in planned:
+            out_of_scope += 1
             continue
         rsha = r.get("task_sha")
         if rsha:
@@ -404,6 +427,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     done = {k for k, r in latest.items() if outcomes.completed(r) or r.get("status") == "work_missing"}
     if skipped_experiment:
         log(f"  ! 续跑仅复用实验 {experiment['id']} 的记录，略过其它实验或归属未知的 {skipped_experiment} 条记录")
+    if out_of_scope:
+        log(f"  ! 排程外记录 {out_of_scope} 条已忽略（不属于本槽的题或遍次，仅留账诊断，不影响本次启动）")
     prof = isolation.profile_of(cfg, arm_name); home = isolation.dsh_home(cfg, docker)
     env = isolation.clean_env(cfg, home, leakcheck.RX); dsh = None if docker else resolve_dsh(cfg)
     wroot, sroot = isolation.work_root(cfg), isolation.state_root(cfg); LEAK = leak_patterns(); n = 0
@@ -422,6 +447,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
             rid = wdir = sdir = ldir = None  # 每题重置，出错时不会把上一题的目录/ID 当成这一题的
             retried = 0; prov_code = None; prov_msg = ""  # 供应商不可用的重试与证据
             if (stop is not None and stop.is_set()) or (halt is not None and halt.is_set()):
+                return n
+            if proxy_fatal(proxy_port):
+                log(f"  ✘ [{arm_name} r{rep}] 记账代理日志写入失败（fatal），停止新作答；已转发请求保留待补救")
+                if halt is not None:
+                    halt.set()
                 return n
             tid = t["task_id"]
             if (tid, rep) in done:
@@ -517,7 +547,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             status = "interrupted"
                             break
                         isolation.unlink_node_modules(wdir)
-                        shutil.rmtree(wdir)
+                        isolation.safe_remove_tree(wdir)
                         kit = stage_workspace(t, tdir, wdir, docker, cfg) or kit
                         for _p in (ev_path, err_path):
                             try: open(_p, "w").close()
@@ -545,19 +575,29 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     if "grader_error" in g["detail"]:
                         g = {**g, "pass": None, "frac": None}
                         log(f"  ! [{arm_name} r{rep}] {tid} 判分器报错，保留答卷供 grade 补评：{g['detail']['grader_error']}")
-                for sub_ in ("s", "t"):  # 会话记录先移到 runner 侧日志，再统一做事件级工具/裁切/压缩归因
-                    if os.path.isdir(os.path.join(sdir, sub_)):
-                        shutil.move(os.path.join(sdir, sub_), os.path.join(ldir, "session" if sub_ == "s" else "storage"))
+                # 审计 RT-02：会话/存储归档走安全归档器（不跟随链接、不跨盘复制链接目标、文件数/字节上限）。
+                archive_issues = []
+                for sub_, dst_name in (("s", "session"), ("t", "storage")):
+                    src_sub = os.path.join(sdir, sub_)
+                    if os.path.lexists(src_sub):
+                        dst_sub = os.path.join(ldir, dst_name)
+                        if os.path.lexists(dst_sub):
+                            isolation.safe_remove_tree(dst_sub)
+                        archive_issues += [f"{dst_name}: {p}" for p in isolation.safe_archive_tree(src_sub, dst_sub)]
                 ev = events_summary(ev_path, os.path.join(ldir, "session"))
-                shutil.rmtree(sdir, ignore_errors=True)
+                isolation.safe_remove_tree(sdir)
                 kw = cfg.get("keep_workdirs", "move")
                 kw = {True: "move", False: "keep", None: "move"}.get(kw, kw) if not isinstance(kw, str) else kw  # true 曾被当成“留在原地”
                 if deferred or "grader_error" in g["detail"]:  # 待评、补评的答卷不能删，也不能留在原地
                     kw = "move"
                 if kw == "move":  # 跑完把工作目录挪到 runner 侧，免得被后面的运行在隔壁目录看到
-                    shutil.move(wdir, os.path.join(ldir, "work"))
+                    dst_work = os.path.join(ldir, "work")
+                    if os.path.lexists(dst_work):
+                        isolation.safe_remove_tree(dst_work)
+                    archive_issues += [f"work: {p}" for p in isolation.safe_archive_tree(wdir, dst_work)]
+                    isolation.safe_remove_tree(wdir)
                 elif kw == "delete":
-                    shutil.rmtree(wdir, ignore_errors=True)
+                    isolation.safe_remove_tree(wdir)
                 if kw in ("move", "delete"):
                     try:
                         os.rmdir(os.path.dirname(wdir))  # 顺手清理空的 <tmp>/w/<rid>/ 父目录
@@ -565,8 +605,23 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         pass
                 # 事后筛查：碰到别的运行的工作目录/状态目录（随机 ID 不是自己）也算疑似偷看
                 sib = re.compile("(?:%s)[\\\\/](?!%s)[0-9a-f]{12}" % ("|".join(re.escape(x) for x in {wroot, wroot.replace("\\", "/"), sroot, sroot.replace("\\", "/")}), rid), re.I)
-                scan_paths = [ev_path, err_path] + glob.glob(os.path.join(ldir, "session", "**", "*"), recursive=True)
+                scan_paths = [ev_path, err_path]
+                scan_problems = []
+                sess_root = os.path.join(ldir, "session")
+                if os.path.lexists(sess_root):
+                    if isolation.is_link_like(sess_root):
+                        scan_problems.append("session 目录是符号链接/目录联接")
+                    else:
+                        def _scan_issue(kind, rel, detail, _probs=scan_problems):
+                            _probs.append(f"{kind}:{rel}")
+                        for d_, _dirs, files_ in leakcheck.safe_walk(sess_root, on_issue=_scan_issue):
+                            for f_ in files_:
+                                scan_paths.append(os.path.join(d_, f_))
                 suspect = post_scan(scan_paths, rid, (LEAK, sib, PARENT_RX), known_rids(out_dir))
+                if archive_issues and not suspect:
+                    suspect = "归档时跳过不安全条目：" + "; ".join(archive_issues[:3])
+                if scan_problems and not suspect:
+                    suspect = "会话归档含不安全条目：" + "; ".join(scan_problems[:3])
                 rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid], "rep": rep, "rid": rid, "dimension": t["dimension"], "source": t["source"],
                        "stratum": t.get("stratum"), "role": t.get("role"), "status": status, "wall_s": round(wall, 1),
                        "graded": graded, "pass": g["pass"], "frac": g["frac"], "detail": g["detail"], "grading_id": g.get("grading_id"), "tag": rid, "ts": t0, "isolation": mode, "host": isolation.host_platform(cfg),
@@ -581,6 +636,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     rec = outcomes.normalize(rec)
                 if suspect:
                     rec["leak_evidence"] = suspect
+                if archive_issues:
+                    rec["archive_issues"] = archive_issues[:20]
                 if kit_problems:
                     rec["nodekit_tampered"] = kit_problems
                 integrity.append_jsonl(res_path, rec)
@@ -595,22 +652,23 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     halt.set()
                 if saved:
                     raise  # 例如输出流关闭。账本已落盘，不追加第二种终态。
-                if wdir and os.path.isdir(wdir):
+                if wdir and os.path.isdir(wdir) and not isolation.is_link_like(wdir):
                     try:
                         isolation.unlink_node_modules(wdir)
                         if ldir:
                             os.makedirs(ldir, exist_ok=True)
                             target = os.path.join(ldir, "work")
                             if not os.path.exists(target):
-                                shutil.move(wdir, target)
+                                isolation.safe_archive_tree(wdir, target)
+                                isolation.safe_remove_tree(wdir)
                     except OSError:
                         pass  # 移动失败必须留下原件，包括跨盘移动只复制了一部分的情形。
-                    if os.path.isdir(wdir):
+                    if os.path.isdir(wdir) and not isolation.is_link_like(wdir):
                         log(f"  ! 归档不完整，请保留原工作目录：{wdir}")
                 if not dry_run:
                     tag(proxy_port, None)
                 if sdir and not submitted:
-                    shutil.rmtree(sdir, ignore_errors=True)
+                    isolation.safe_remove_tree(sdir)
                 rid = rid or isolation.new_id()
                 failure = "archive_error" if submitted else "crash"
                 rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),

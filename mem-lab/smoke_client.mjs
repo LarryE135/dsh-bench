@@ -1,9 +1,48 @@
+// Smoke-test client for the loopback DSH memory bridge. Every request carries
+// the bridge's bearer token (--token-file, MEM_LAB_BRIDGE_TOKEN or
+// MEM_LAB_BRIDGE_TOKEN_FILE). With no explicit token the client discovers
+// runs/bridge-<plugin>-<port>.token written by the bridge at startup.
+import { readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveClientToken } from './lab_auth.mjs';
+
 const baseUrl = process.argv[2];
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error('Pass the disposable loopback bridge URL');
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl || '')) throw Error('Pass the disposable loopback bridge URL');
+const opts = { token: '', tokenFile: '' };
+for (let i = 3; i < process.argv.length; i++) {
+  const a = process.argv[i];
+  if (a === '--token') opts.token = process.argv[++i] || '';
+  else if (a === '--token-file') opts.tokenFile = process.argv[++i] || '';
+  else throw Error('Unknown option: ' + a);
+}
+const here = dirname(fileURLToPath(import.meta.url));
+const port = new URL(baseUrl).port;
+const defaults = [join(here, 'runs', `bridge-${port}.token`)];
+try {
+  for (const name of readdirSync(join(here, 'runs'))) {
+    if (name.startsWith('bridge-') && name.endsWith(`-${port}.token`)) defaults.push(join(here, 'runs', name));
+  }
+} catch {}
+const tokenInfo = resolveClientToken({
+  token: opts.token, tokenFile: opts.tokenFile, envToken: 'MEM_LAB_BRIDGE_TOKEN', envTokenFile: 'MEM_LAB_BRIDGE_TOKEN_FILE',
+  defaultFiles: defaults, service: 'dsh-mem-bridge',
+});
+if (!tokenInfo) {
+  console.error('Missing bridge token: pass --token-file <mem-lab/runs/bridge-<plugin>-<port>.token>, or set MEM_LAB_BRIDGE_TOKEN / MEM_LAB_BRIDGE_TOKEN_FILE.');
+  process.exit(2);
+}
+const authHeaders = { Authorization: `Bearer ${tokenInfo.token}` };
+async function getJson(path) {
+  const r = await fetch(`${baseUrl}${path}`, { headers: authHeaders });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`${path} HTTP ${r.status}: ${text}`);
+  return JSON.parse(text);
+}
 async function post(path, body) {
   const r = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...authHeaders, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const text = await r.text();
@@ -17,7 +56,7 @@ async function post(path, body) {
   }
   return data;
 }
-const health0 = await (await fetch(`${baseUrl}/health`)).json();
+const health0 = await getJson('/health');
 if (!health0.ok || health0.boundary_ok === false) throw Error('Initial health check failed');
 console.log('HEALTH_BEFORE:', JSON.stringify(health0));
 await post('/reset', { namespace: 'smoke-ns-1' });
@@ -62,6 +101,6 @@ const retAfterReset = await post('/retrieve', {
 });
 console.log('RET_ALICE_AFTER_RESET:', JSON.stringify(retAfterReset));
 
-const health1 = await (await fetch(`${baseUrl}/health`)).json();
+const health1 = await getJson('/health');
 if (!health1.ok || health1.boundary_ok === false) throw Error('Final health check failed');
 console.log('HEALTH_AFTER:', JSON.stringify(health1));

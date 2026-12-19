@@ -250,8 +250,9 @@ def test_s07_release_requires_green_ci_and_version_gate():
 
 def test_s07_ci_verdict():
     exp = check_package.ci_expected_jobs(str(ROOT))
-    assert len(exp) == 8
-    assert {"Docker 隔离镜像构建校验", "记忆基准全量回归", "记忆基准跨平台严格验收"} <= set(exp)
+    # MT-F1：新增 mem-bench 十模块矩阵与双平台严格合并两个 job，发版门禁必须一并覆盖
+    assert len(exp) == 8 and "Docker 隔离镜像构建校验" in exp
+    assert "mem-bench 十模块回归" in exp and "mem-bench 双平台严格合并" in exp
     sha = "a" * 40
     jobs_ok = [{"name": n + (" (3.9)" if i == 0 else ""), "conclusion": "success"} for i, n in enumerate(exp)]
     run = {"id": 1, "head_sha": sha, "status": "completed", "conclusion": "success", "run_number": 3}
@@ -259,7 +260,7 @@ def test_s07_ci_verdict():
     assert not check_package.ci_verdict(exp, [], {}, sha)[0]
     assert not check_package.ci_verdict(exp, [dict(run, conclusion="failure")], {1: jobs_ok}, sha)[0]
     assert not check_package.ci_verdict(exp, [run], {1: jobs_ok[:-1]}, sha)[0]
-    no_merge = [j for j in jobs_ok if j["name"] != "记忆基准跨平台严格验收"]
+    no_merge = [j for j in jobs_ok if j["name"] != "mem-bench 双平台严格合并"]
     assert not check_package.ci_verdict(exp, [run], {1: no_merge}, sha)[0]
     skipped = [dict(j, conclusion="skipped") if j["name"].startswith("Docker") else j for j in jobs_ok]
     assert not check_package.ci_verdict(exp, [run], {1: skipped}, sha)[0]
@@ -268,15 +269,15 @@ def test_s07_ci_verdict():
 
 def test_s07_memory_ci_requires_both_platforms_and_full_coverage():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    check, merge = jobs["mem-bench-check"], jobs["mem-bench-merge"]
+    check, merge = jobs["mem-bench"], jobs["mem-bench-merge"]
     assert check["runs-on"] == "${{ matrix.os }}"
     assert {label.split("-")[0] for label in check["strategy"]["matrix"]["os"]} >= {"ubuntu", "windows"}
-    assert merge["needs"] == "mem-bench-check"
+    assert merge["needs"] == "mem-bench"
     assert not any(job.get("continue-on-error") for job in (check, merge))
     commands = "\n".join(step.get("run", "") for step in merge["steps"])
     assert "check-modules --merge" in commands and "--require-all" in commands
-    for platform in ("Windows", "Linux"):
-        assert f"mem-bench-modules-{platform}/modules.json" in commands
+    for platform in ("ubuntu", "windows"):
+        assert f"downloads/{platform}/modules.json" in commands
 
 
 def _pkg_copy(tmp_path):
@@ -346,7 +347,7 @@ def test_s09_sign_test_aggregates_repeats_by_item(tmp_path):
     paired_runs(tmp_path, 3, reps=5, flip={0})
     p = report(tmp_path)[0]["paired"][0]
     assert (p["mcnemar_b"], p["mcnemar_c"]) == (0, 1)
-    assert p["mcnemar_unit"] == "item" and p["mcnemar_p"] == 1.0
+    assert p["mcnemar_unit"] == "cluster" and p["mcnemar_p"] == 1.0
     assert analyze.sign_test_by_item([(1.0, 0.0)] * 6 + [(0.4, 0.4)]) == (6, 0, analyze.mcnemar_exact(6, 0))
 
 
@@ -620,4 +621,4 @@ def test_html_reads_wrapped_scorecard_and_new_headers():
                                                                  "adjust_label": scorecard.ADJUST_LABEL["none"]})
     payload = json.loads(re.search(r'id="report-data" type="application/json">(.*?)</script>', page, re.S).group(1))
     assert set(payload["scorecard"]["axes"]) == {"std", "ptc"}
-    assert "按题符号检验 b/c, p" in page and "样本不足" in page and "评分卡多重比较" in page
+    assert "按独立簇符号检验 b/c, p" in page and "样本不足" in page and "评分卡多重比较" in page

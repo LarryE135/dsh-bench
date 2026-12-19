@@ -16,7 +16,7 @@
 用法：python leakcheck.py [--tasks ../tasks]      # 扫全部题目的提示词与工作目录（不含运行时环境）
       bench.py 每次启动 DSH 前还会对该次运行的工作目录、环境变量、命令行再扫一遍，命中就跳过该次并报错。
 """
-import argparse, hashlib, json, os, re, sys, zipfile
+import argparse, hashlib, json, os, re, stat, sys, zipfile
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -72,6 +72,134 @@ TEXT_EXT = {".txt", ".md", ".py", ".js", ".mjs", ".cjs", ".json", ".csv", ".tsv"
             ".log", ".ics", ".html", ".xml", ".sh", ".ps1", ".bat", ".ts", ".java", ".go", ".rs", ".c", ".cpp", ".h", ""}
 ALLOW_PATH = os.path.join(HERE, "leak_allow.json")
 
+# 审计 RT-02：所有对 agent 可写树/外部套件的遍历都必须走同一个安全遍历器。
+# 不跟随符号链接/junction/reparse point，realpath 校验目标仍在根内，按 (st_dev, st_ino) 防目录自环，
+# 并对文件数与读取字节数设上限（命中上限按异常记录，绝不静默忽略）。
+SAFE_SCAN_MAX_FILES = 20000
+SAFE_SCAN_MAX_BYTES = 256 * 1024 * 1024
+SAFE_SCAN_MAX_FILE_BYTES = 50_000_000
+SAFE_SCAN_MAX_DEPTH = 64
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def is_link_like(path, st=None):
+    """symlink / NTFS junction / 其它 reparse point 一律算链接（Windows 上 junction 的 S_ISLNK 可能为假）。"""
+    try:
+        st = st or os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _real_within(path, root_real):
+    try:
+        rp = os.path.realpath(path)
+        root_c, rp_c = os.path.normcase(root_real), os.path.normcase(rp)
+        return os.path.commonpath([rp_c, root_c]) == root_c
+    except (OSError, ValueError):
+        return False
+
+
+def safe_walk(root, *, max_files=None, max_bytes=None, max_depth=None, on_issue=None):
+    """安全遍历 root，产出 (dirpath, dirnames, filenames)，语义类似 os.walk(followlinks=False)。
+
+    - 链接（symlink/junction/reparse）绝不进入 dirnames/files，作为 issue('link', rel, ...) 上报；
+    - 每个目录 realpath 校验仍在 root 之内，越界/自环上报 escape/cycle 并跳过；
+    - 目录深度、文件数、文件字节总量有上限；超限上报 limit_* 并停止继续展开；
+    - 只产出普通文件（FIFO/设备等上报 special 并跳过）。
+    """
+    max_files = SAFE_SCAN_MAX_FILES if max_files is None else int(max_files)
+    max_bytes = SAFE_SCAN_MAX_BYTES if max_bytes is None else int(max_bytes)
+    max_depth = SAFE_SCAN_MAX_DEPTH if max_depth is None else int(max_depth)
+    def report(kind, rel, detail=""):
+        if on_issue is not None:
+            try:
+                on_issue(kind, rel, detail)
+            except Exception:
+                pass
+    root = os.path.abspath(root)
+    try:
+        rst = os.lstat(root)
+    except OSError as ex:
+        report("unreadable", ".", repr(ex)[:120]); return
+    if is_link_like(root, rst):
+        report("link", ".", "根目录本身是符号链接/目录联接：拒绝跟随"); return
+    if not stat.S_ISDIR(rst.st_mode):
+        report("unreadable", ".", "不是目录"); return
+    root_real = os.path.realpath(root)
+    files_seen = 0
+    bytes_seen = 0
+    limit_hit = False
+    def _key(st):
+        return (st.st_dev, st.st_ino) if st.st_ino else None
+    stack = [(root, frozenset(), 0)]
+    while stack and not limit_hit:
+        d, ancestors, depth = stack.pop()
+        rel_d = os.path.relpath(d, root).replace(os.sep, "/")
+        if rel_d == ".":
+            rel_d = ""
+        if depth > max_depth:
+            report("limit_depth", rel_d or ".", f"目录深度超过 {max_depth}：拒绝继续展开"); continue
+        try:
+            dst = os.lstat(d)
+        except OSError as ex:
+            report("unreadable", rel_d or ".", repr(ex)[:120]); continue
+        if is_link_like(d, dst) or not stat.S_ISDIR(dst.st_mode):
+            report("link", rel_d or ".", "不是真实目录：拒绝跟随"); continue
+        if not _real_within(d, root_real):
+            report("escape", rel_d or ".", "realpath 越出根目录：拒绝"); continue
+        dkey = _key(dst)
+        if dkey is not None and dkey in ancestors:
+            report("cycle", rel_d or ".", "目录自环：拒绝"); continue
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as ex:
+            report("unreadable", rel_d or ".", repr(ex)[:120]); continue
+        dirnames, filenames = [], []
+        for e in entries:
+            p = os.path.join(d, e.name)
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            try:
+                est = e.stat(follow_symlinks=False)
+            except OSError as ex:
+                report("unreadable", rel, repr(ex)[:120]); continue
+            if is_link_like(p, est):
+                report("link", rel, "符号链接/目录联接：不跟随、不读取"); continue
+            mode = est.st_mode
+            if stat.S_ISDIR(mode):
+                dirnames.append(e.name)
+            elif stat.S_ISREG(mode):
+                if files_seen + 1 > max_files:
+                    report("limit_files", rel, f"文件数超过上限 {max_files}：停止遍历"); limit_hit = True; break
+                if bytes_seen + est.st_size > max_bytes:
+                    report("limit_bytes", rel, f"文件字节总量超过上限 {max_bytes}：停止遍历"); limit_hit = True; break
+                files_seen += 1; bytes_seen += int(est.st_size)
+                filenames.append(e.name)
+            else:
+                report("special", rel, "非常规文件：跳过")
+        yield d, dirnames, filenames
+        child_anc = ancestors | ({dkey} if dkey is not None else set())
+        for name in reversed(dirnames):
+            p = os.path.join(d, name)
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            try:
+                cst = os.lstat(p)
+            except OSError as ex:
+                report("unreadable", rel, repr(ex)[:120]); continue
+            if is_link_like(p, cst):
+                report("link", rel, "符号链接/目录联接：不跟随"); continue
+            if not stat.S_ISDIR(cst.st_mode):
+                report("unreadable", rel, "不是目录"); continue
+            if not _real_within(p, root_real):
+                report("escape", rel, "realpath 越出根目录：拒绝"); continue
+            ckey = _key(cst)
+            if ckey is not None and ckey in child_anc:
+                report("cycle", rel, "目录自环：拒绝"); continue
+            stack.append((p, child_anc, depth + 1))
+
 
 def load_allow(extra_dir=None):
     base = json.load(open(ALLOW_PATH, encoding="utf-8")) if os.path.exists(ALLOW_PATH) else {}
@@ -120,12 +248,25 @@ def hits(text, where, out, ctx=30, sha=None, soft_out=None):
         del SOFT_NOTES[:-200]
 
 
-def scan_dir(wdir, out, label_root=True):
+def _scan_issue(out, kind, rel, detail):
+    term = {"link": "UNSAFE_LINK", "cycle": "UNSAFE_LINK", "escape": "UNSAFE_LINK"}.get(
+        kind, "SCAN_LIMIT" if kind.startswith("limit") else "UNREADABLE")
+    out.append({"where": f"scan:{rel}", "term": term, "context": f"{kind}: {detail}"[:160]})
+
+
+def scan_dir(wdir, out, label_root=True, *, max_files=None, max_bytes=None, max_file_bytes=None):
+    """审计 RT-02：安全遍历并扫描目录（不跟随链接；链接/越界/自环/上限计入 out，绝不静默）。"""
     if label_root:
         hits(os.path.abspath(wdir), "path:<工作目录>", out)
-    for root, dirs, files in os.walk(wdir):
-        if os.path.islink(root):
-            continue
+    max_files = SAFE_SCAN_MAX_FILES if max_files is None else int(max_files)
+    max_bytes = SAFE_SCAN_MAX_BYTES if max_bytes is None else int(max_bytes)
+    max_file_bytes = SAFE_SCAN_MAX_FILE_BYTES if max_file_bytes is None else int(max_file_bytes)
+    bytes_read = 0
+
+    def on_issue(kind, rel, detail):
+        _scan_issue(out, kind, rel, detail)
+
+    for root, dirs, files in safe_walk(wdir, max_files=max_files, max_bytes=max_bytes, on_issue=on_issue):
         for d in list(dirs):
             rel = os.path.relpath(os.path.join(root, d), wdir)
             if d == ".git":
@@ -135,19 +276,35 @@ def scan_dir(wdir, out, label_root=True):
             hits(rel, "path", out)
         for f in files:
             full = os.path.join(root, f); rel = os.path.relpath(full, wdir); hits(rel, "path", out)
+            # 每个结果再做一次 lstat/realpath 校验：扫描过程中被换成链接的目标一律拒绝读取
+            if is_link_like(full) or not _real_within(full, os.path.realpath(wdir)):
+                _scan_issue(out, "link", rel, "文件是链接或越出扫描根目录：拒绝读取"); continue
             ext = os.path.splitext(f)[1].lower()
             try:
+                size = os.lstat(full).st_size
+                if size > max_file_bytes:
+                    _scan_issue(out, "limit_bytes", rel, f"单文件 {size} 字节超过上限 {max_file_bytes}"); continue
+                if bytes_read + size > max_bytes:
+                    _scan_issue(out, "limit_bytes", rel, f"扫描字节总量超过上限 {max_bytes}"); break
                 if ext in (".xlsx", ".xlsm", ".docx", ".pptx"):
                     with zipfile.ZipFile(full) as z:
                         for n in z.namelist():
+                            info = z.getinfo(n)
+                            if info.file_size > max_file_bytes:
+                                _scan_issue(out, "limit_bytes", rel + "!" + n, "压缩包成员过大：拒绝读取"); continue
+                            if bytes_read + info.file_size > max_bytes:
+                                _scan_issue(out, "limit_bytes", rel + "!" + n, "扫描字节总量超过上限"); break
                             if n.endswith((".xml", ".rels")):
-                                hits(z.read(n).decode("utf-8", "replace"), f"file:{rel}!{n}", out)
-                elif ext in TEXT_EXT and os.path.getsize(full) < 50_000_000:
+                                data = z.read(n); bytes_read += len(data)
+                                hits(data.decode("utf-8", "replace"), f"file:{rel}!{n}", out)
+                elif ext in TEXT_EXT:
                     raw = open(full, "rb").read()
+                    bytes_read += len(raw)
                     hits(raw.decode("utf-8", "replace"), "file:" + rel, out,
                          sha=hashlib.sha256(raw).hexdigest())
             except zipfile.BadZipFile:  # 扩展名是 docx/xlsx 但其实不是压缩包：按纯文本查
-                hits(open(full, "rb").read().decode("utf-8", "replace"), f"file:{rel}", out)
+                raw = open(full, "rb").read(); bytes_read += len(raw)
+                hits(raw.decode("utf-8", "replace"), f"file:{rel}", out)
             except Exception as ex:
                 out.append({"where": f"file:{rel}", "term": "UNREADABLE", "context": repr(ex)[:120]})
 

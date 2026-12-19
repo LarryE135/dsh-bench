@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_S = 5
 
 def user_session(gamma, cache=None):
     """window gamma beta alpha invoice queue index window order delta token account."""

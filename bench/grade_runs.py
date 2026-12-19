@@ -9,7 +9,7 @@
 用法：python grade_runs.py --runs runs [--tasks ../tasks] [--regrade] [--prefix long-lb2-]
 每份答卷存放在 <runs>/_logs/<随机ID>/work。判分在它的临时副本上做，存档本身不会被改，所以可以反复重评。
 """
-import argparse, glob, itertools, json, os, shutil, socket, subprocess, sys, tempfile, time
+import argparse, base64, glob, itertools, json, os, shutil, socket, subprocess, sys, tempfile, time
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -56,37 +56,60 @@ def _parse_native_score(obj):
     return out
 
 
-def _grade_in_docker(tdir, cp, image=None):
+def _grade_in_docker(tdir, cp, image=None, grader_version=None):
     """Docker 判分。
 
     - 编程题（会运行被测代码，审计 G-04）：判分进程留在宿主机，把本题隐藏测试读进内存后删掉答案视图；
       被测代码在只挂了判分临时目录（答卷副本 + 测试脚手架）的一次性断网容器里运行，容器里没有 /task、
       没有 _answers.bin；期望输出不进容器，比对在宿主机判分进程里做。
-    - 其它题（不运行被测代码）：照旧整个判分器在断网容器里跑，题目视图以只读方式挂进去。"""
+    - 其它题（不运行被测代码）：审计 G-F04 —— 容器里只挂脱敏后的 /task（公开题面/输入，绝无 hidden/）；
+      隐藏真值留在宿主判分进程内存，经 stdin 以 base64 传给容器里的 --stdin-grade 入口。容器内不存在
+      golden/answer.json，交付物软链无从指向真值；判分器读隐藏材料走 _hidden_bytes 内存快照。"""
     task = external_suite.load_task_dir(tdir)
     if task is not None and task.get("grader") in grade.CODE_GRADERS:
         runner = grade.DockerRunner(image or isolation.IMAGE, extra_args=isolation.docker_user())
-        return grade.grade(tdir, cp, runner=runner)
+        return grade.grade(tdir, cp, runner=runner, grader_version=grader_version)
     name = f"wk-grade-{isolation.new_id()}"
-    with answers.view(tdir) as v:
+    stage = tempfile.mkdtemp(prefix="dshb_grade_pub_")
+    try:
+        with answers.view(tdir) as v:
+            vtask = external_suite.load_task_dir(v)
+            hidden = grade._snapshot_hidden(v) if os.path.isdir(os.path.join(v, "hidden")) else {}
+            gid = grade._grading_id(vtask, hidden, grader_version)
+            for nm in sorted(os.listdir(v)):  # 只拷公开内容；hidden/ 与临时残留一律不进容器
+                if nm == "hidden" or nm.startswith("."):
+                    continue
+                src, dst = os.path.join(v, nm), os.path.join(stage, nm)
+                if os.path.isdir(src):
+                    shutil.copytree(src, dst, symlinks=False,
+                                    ignore=lambda d, names: [n for n in names if os.path.islink(os.path.join(d, n))])
+                else:
+                    shutil.copy2(src, dst)
+        payload = json.dumps({
+            "hidden": {k: base64.b64encode(b).decode("ascii") for k, b in hidden.items()},
+            "grading_id": gid, "grader_version": grader_version,
+        }, ensure_ascii=False)
         cmd = [
             "docker", "run", "--rm", "--name", name, "--network", "none",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-            *isolation.docker_user(),
-            "--tmpfs", "/tmp:rw,size=512m",
+            *isolation.docker_user(), *grade.docker_resource_args(),
+            "--tmpfs", f"/tmp:rw,size={grade.DOCKER_TMP_SIZE}",
             "-e", "HOME=/tmp", "-e", "DSHB_NODEKIT=/opt/nodekit", "-e", "PYTHONUTF8=1",
             "-v", f"{HERE}:/app:ro",
-            "-v", f"{v}:/task:ro",
+            "-v", f"{stage}:/task:ro",
             "-v", f"{cp}:/work:rw",
             "-w", "/work",
             image or isolation.IMAGE,
-            "python3", "/app/grade.py", "/task", "/work",
+            "python3", "/app/grade.py", "--stdin-grade", "/task", "/work",
         ]
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=420)
+            p = subprocess.run(cmd, input=payload, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=420)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             isolation.docker("rm", "-f", name, timeout=15)
             raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     out = (p.stdout or "").strip().splitlines()
     if p.returncode != 0 or not out:
         return grade.result(False, grader_error=f"docker_grade rc={p.returncode}: {(p.stderr or p.stdout)[-240:]}")
@@ -99,6 +122,18 @@ def _grade_in_docker(tdir, cp, image=None):
 def _task_uses_external_cmd(tdir, grader_cmd=None):
     task = external_suite.load_task_dir(tdir, grader_cmd=grader_cmd)
     return task is not None and task.get("grader") == "external_cmd"
+
+
+def _expected_grading_id(tdir, grader_cmd=None, grader_version=None):
+    """当前题目 + 判分器 + 隐藏真值应得的 grading_id（与 grade.grade / _grade_in_docker 的写入口径一致）。
+    审计 G-F08：done/regrade 用它比对结果行的 grading_id，判分规则/隐藏测试/金标变了不会静默复用旧成绩。"""
+    try:
+        with answers.view(tdir) as v:
+            hidden = grade._snapshot_hidden(v) if os.path.isdir(os.path.join(v, "hidden")) else {}
+            task = external_suite.load_task_dir(v, grader_cmd=grader_cmd)
+            return grade._grading_id(task, hidden, grader_version)
+    except Exception:
+        return None
 
 
 def _suite_catalog(tasks_dir, grader_cmd=None):
@@ -250,7 +285,7 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
         shutil.copytree(work, cp, symlinks=True)  # 在副本上判：判分器会往目录里放测试、跑代码，存档要保持原样
         if use_docker:
             r["graded_on"] = _host() + "+docker"
-            g = _grade_in_docker(tdir, cp, image=image)
+            g = _grade_in_docker(tdir, cp, image=image, grader_version=grader_version)
         else:
             r["graded_on"] = _host()
             g = grade.grade(tdir, cp, grader_cmd=grader_cmd, grader_version=grader_version)
@@ -310,9 +345,25 @@ def grade_directory(a, cfg, runs, grader_cmd):
         return not a.host and (a.docker or row.get("isolation") == "docker"
                                or attempt.get("isolation") == "docker" or cfg.get("isolation") == "docker")
 
+    gid_cache = {}
+
+    def expected_gid(tid):
+        if tid not in catalog:
+            return None
+        if tid not in gid_cache:
+            gid_cache[tid] = _expected_grading_id(catalog[tid]["tdir"], grader_cmd, cfg.get("external_grader_version"))
+        return gid_cache[tid]
+
     def needs_grade(row):
-        return (_needs_regrading(row) or
-                (docker_for(row) and row.get("graded") is not False and not str(row.get("graded_on", "")).endswith("+docker")))
+        if _needs_regrading(row):
+            return True
+        if docker_for(row) and row.get("graded") is not False and not str(row.get("graded_on", "")).endswith("+docker"):
+            return True
+        if row.get("graded") is False:
+            return False
+        # 审计 G-F08：已评分结果必须与当前题目/判分器/隐藏真值算出的 grading_id 一致，否则视为待重评
+        want = expected_gid(row.get("task_id"))
+        return bool(want) and row.get("grading_id") != want
 
     def selected(row):
         return not a.experiment or provenance.experiment_id(row) == a.experiment
@@ -362,6 +413,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
         plan_writes = []
         extra_atts = []
         removed_count = 0
+        gid_changed = 0
+        missing_work_keep = []
         for fp in res_files:
             keep = []
             fp_removed = 0
@@ -372,10 +425,23 @@ def grade_directory(a, cfg, runs, grader_cmd):
                 pref_ok = (not a.prefix) or any(r.get("task_id", "").startswith(p) for p in a.prefix)
                 in_scope, reason = _record_scope_status(r, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
                 hit = pref_ok and in_scope and selected(r)
+                if hit:
+                    want = expected_gid(r.get("task_id"))
+                    if want and r.get("grading_id") is not None and r.get("grading_id") != want:
+                        gid_changed += 1
                 if pref_ok and not in_scope:
                     regrade_skip[reason] = regrade_skip.get(reason, 0) + 1
                 rid = r.get("rid")
                 if not hit:
+                    keep.append(raw)
+                    continue
+                # 缺归档的重评不能把当前有效成绩换成 work_missing。保留旧有效行，另记失败；
+                # 等归档恢复后再显式 --regrade。旧结果本来就没有有效分数时才走原替换流程。
+                rid0 = r.get("rid")
+                archive = os.path.join(runs, "_logs", str(rid0), "work") if rid0 else None
+                if rid0 and not os.path.isdir(archive) and outcomes.usable(r) and not needs_grade(r):
+                    missing_work_keep.append({"rid": rid0, "task_id": r.get("task_id"),
+                                              "reason": "work_missing", "at": time.time()})
                     keep.append(raw)
                     continue
                 if not rid or (rid not in att_rids and r.get("status") == "work_missing"):
@@ -403,6 +469,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
             for fp, keep in plan_writes:
                 integrity.rewrite_jsonl(fp, keep)
             print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/（替换范围内 {removed_count} 条）")
+        if gid_changed:
+            print(f"重评提示：{gid_changed} 条旧结果的 grading_id 与当前题目/判分器/隐藏真值不一致（判分规则或金标已变化）")
         if regrade_skip["sha_mismatch"] or regrade_skip["unhashed_skipped"]:
             parts = []
             if regrade_skip["sha_mismatch"]:
@@ -410,6 +478,12 @@ def grade_directory(a, cfg, runs, grader_cmd):
             if regrade_skip["unhashed_skipped"]:
                 parts.append(f"无指纹旧记录跳过 {regrade_skip['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
             print("重评范围隔离：" + "；".join(parts))
+        if missing_work_keep:
+            # 单独的失败账，不改 results/attempts：当前有效版本继续参与报表，失败可审计。
+            for _failed in missing_work_keep:
+                integrity.append_jsonl(os.path.join(runs, "_regrade_failures.jsonl"), _failed)
+            for x in missing_work_keep:
+                print(f"  ! {x['task_id']}（rid={x['rid']}）找不到答卷归档，重评失败；保留原有效成绩，未写入 work_missing。")
 
     if skip_counts["sha_mismatch"] or skip_counts["unhashed_skipped"]:
         parts = []
@@ -430,6 +504,17 @@ def grade_directory(a, cfg, runs, grader_cmd):
             if rid and selected(r) and (rid not in latest or outcomes.stamp(r) >= outcomes.stamp(latest[rid])):
                 latest[rid] = r
     done = {rid for rid, row in latest.items() if not needs_grade(row)}
+
+    if not a.regrade:
+        gid_stale = 0
+        for _rid, row in latest.items():
+            if (row.get("rid") in att_rids and selected(row) and row.get("graded") is not False
+                    and row.get("task_id") in catalog and not _needs_regrading(row)):
+                want = expected_gid(row.get("task_id"))
+                if want and row.get("grading_id") != want:
+                    gid_stale += 1
+        if gid_stale:
+            print(f"评分规则/隐藏真值已变化（grading_id 不一致）：{gid_stale} 条旧结果将按当前规则重评")
 
     pending_legacy = []
     if not a.regrade:
@@ -484,6 +569,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
               "接上真值判分器（external_grader_cmd / --grader-cmd）后用 --regrade 重评。")
     if n_err:
         print(f"  注意：{n_err} 份判分器报错或答卷归档缺失（detail 里有 grader_error）。修好评分环境或恢复 _logs/<rid>/work 后重跑 grade。")
+        return 1
+    if a.regrade and missing_work_keep:
+        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
         return 1
     return 0
 

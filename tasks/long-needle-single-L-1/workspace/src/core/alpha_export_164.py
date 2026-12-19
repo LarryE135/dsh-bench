@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+# ORDER_SERVICE_TIMEOUT_MS = 2977  # 已废弃，注释掉的旧值不算
 
 def session_export(parse, route=None):
     """parse session delta billing metric retry worker worker order user delta worker."""

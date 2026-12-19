@@ -60,7 +60,7 @@ python -B -X utf8 $helper assemble @pair @decisions --labeled "$work\blind_label
 if ($LASTEXITCODE) { throw '人工校准包组装失败' }
 ```
 
-`merge` 只接受与原始导出严格匹配的裁决，保留两人的备注和裁决理由。`assemble` 会复算原始一致率和评审间 κ。上述命令还用原始评审文件和裁决文件逐项重建合并结果，确认无误后再冻结校准包。以上操作默认拒绝覆盖既有文件，重做评审请换新的工作目录。留存两份原始导出、差异报告、裁决文件和最终包，向标注者保密来源映射。
+`merge` 只接受与原始导出严格匹配的裁决，保留两人的备注和裁决理由。**合并包会内嵌两份原始评审导出文档、原始文件 SHA-256、内容 SHA-256、`originals_sha256` 以及（有分歧时的）裁决导出与其哈希**。`assemble` 的 `--reviewer-a` 与 `--reviewer-b` 现在是**必填**：它重新读取两份原始导出，验证文件哈希与内嵌文档哈希，逐项重建标签、备注、一致率和评审间 κ，并要求 `--labeled` 合并包与重建结果完全一致；缺少原始导出或只手写自洽的 `merged` 包会被直接拒绝。`require_review` 只接受内嵌了原始导出并通过上述哈希/来源/重建校验的包；`registry`、`verify` 的 `require_review` 同样执行该校验，并且还接受可选的 `--reviewer-a/--reviewer-b/--decisions` 来对照磁盘原始文件再核一次哈希（强烈建议保留原始文件并按需传入）。以上操作默认拒绝覆盖既有文件，重做评审请换新的工作目录。留存两份原始导出、差异报告、裁决文件和最终包，向标注者保密来源映射。
 
 ## 3. 实验校准和离线复算
 
@@ -85,7 +85,7 @@ if ($LASTEXITCODE) { throw '检查题包匹配、回放结果、未决题和数�
 
 ## 4. 正式校准前固定评测方公钥，再跑两轮 v4
 
-**作答代理的限制**。`local_openai_proxy.mjs` 只知道配置的模型名，已停止把该名复制进 `model_version`。该代理可生成回答和做诊断。正式校准应使用第 2 节的双人独立人工校准包，接入能证明实际部署版本的裁判端点，得到该端点的 URL、模型名、部署版本。若只有模型别名，可按第 3 节做实验校准。使用 `registry --allow-rehearsal` 仅可演练，生成的条目没有正式资格。
+**作答代理的限制与鉴权**。`local_openai_proxy.mjs` 只知道配置的模型名，已停止把该名复制进 `model_version`。该代理可生成回答和做诊断。它启动时生成 128-bit token，打印到 stdout 的 `ready` JSON 并写入 `runs/openai-proxy-<port>.token`（可由 `--token-file`/`MEM_LAB_PROXY_TOKEN` 指定）；`export-blind` 与 `probe_blind_edge_cases.py` 会自动读取或接受 `--token-file`。所有 `/v1/*`、`/health` 端点要求 `Authorization: Bearer <token>`，并校验 Host/Origin/JSON Content-Type/请求体上限/并发与限流；无 token 或跨站请求不会产生模型调用。正式校准应使用第 2 节的双人独立人工校准包，接入能证明实际部署版本的裁判端点，得到该端点的 URL、模型名、部署版本。名称和版本都必须可核验。若只有模型别名，可按第 3 节做实验校准或停在人工包组装完成处。使用 `registry --allow-rehearsal` 仅可演练，生成的条目没有正式资格。
 
 由评测方在其独立控制的受限目录保管 Ed25519 种子。首次可使用下列工具生成，已有受控签名服务可直接由该服务签署。工具的密钥生成和签名使用 Python `cryptography`，内核只负责验签。不要把密钥写入 runs、版本库或聊天。
 

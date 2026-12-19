@@ -89,14 +89,21 @@ class OfflineAnswerAndJudgeEngine:
                 values[fact.attribute] = fact.value
         if alternatives:
             # Retrieved fragments may arrive in rank order. Report only the
-            # values that actually reached the reader, never a question echo.
-            versions = list(values.values())
-            for group in alternatives.values():
-                versions.extend(v for v in group if v and v not in versions)
+            # values that actually reached the reader, never a question echo,
+            # emitted as complete grounded statements (MBC-01).
+            versions = [f"{attribute}是{value}" for attribute, value in values.items()]
+            seen_values = set(values.values())
+            for attribute, group in alternatives.items():
+                for v in group:
+                    if v and v not in seen_values:
+                        versions.append(f"{attribute}是{v}")
+                        seen_values.add(v)
             return "；".join(versions) + "。记录存在冲突，无法确定。"
         if not values:
             return "目前没有足够证据，无法确定。"
-        answer = "；".join(values.values()) + "。"
+        # MBC-01: emit complete grounded statements ("咖啡偏好是燕麦美式。") rather than bare
+        # value words; the offline verifier only credits facts asserted in a full clause.
+        answer = "；".join(f"{attribute}是{value}" for attribute, value in values.items()) + "。"
         if re.search(r"既然|是否一直", question):
             return "根据记录，" + answer
         if re.search(r"以及|其余|还有|另外", question):
@@ -197,25 +204,12 @@ class OfflineAnswerAndJudgeEngine:
         sources = evidence_chunks if evidence_chunks is not None else chunks
         dialogue = "\n".join(c.text for c in sources if not getattr(c, "id_only", False))
         q = replace(q, required_facts=review_facts(q, dialogue))
-        norm_answer = _normalize_grounding_text(answer_text)
-        norm_dialogue = _normalize_grounding_text(dialogue)
         vetoes = incomplete_literals(q.question, q.required_facts, answer_text, dialogue)
         correction = q.question_type in (QuestionType.FALSE_PREMISE, QuestionType.EXPIRED)
-        covered_facts = set()
-        for index, fact in enumerate(q.required_facts):
-            value = _normalize_grounding_text(fact)
-            if index in vetoes or not value or value not in norm_answer:
-                continue
-            if evidence_chunks is not None and value not in norm_dialogue:
-                continue
-            if correction:
-                # Quoting a value solely to deny, question or hypothesize it
-                # cannot correct the premise.
-                mentions = [cl for cl in re.split(r"[，,。！？；;\n]|而是", norm_answer) if value in cl]
-                if not any(not re.search(r"无法|不能确认|不确定|未提|没(?:有)?提|如果|假如|是否|也许|可能|并非|不是", cl)
-                           for cl in mentions):
-                    continue
-            covered_facts.add(fact)
+        # MBC-01: coverage / supported claims are collected per asserted clause below; a bare
+        # substring hit (isolated fact word, wrong value + fact, negation, replacement) is not
+        # evidence that the required fact was stated as a grounded claim.
+        covered_facts: set[str] = set()
         uncertainty_markers = (
             "无法确定", "无法确认", "无法判断", "没法判断", "无法判定", "不确定", "尚不确定", "不能确定",
             "没有提及", "未提及", "没有提到", "未提到", "没提到", "没提过", "没有提过", "并未提过", "并没有提过", "未记录",
@@ -372,8 +366,14 @@ class OfflineAnswerAndJudgeEngine:
                 return False
             if re.search(r"\d", cl_text):
                 return False
+            # MBC-01: a clause that states a required gold fact (e.g. attribute "阅读书单"
+            # tripping the 阅读 trigger) is substantive, never pure conversational filler.
+            norm_cl = _normalize_grounding_text(cl_text)
+            if any(_normalize_grounding_text(f) and _normalize_grounding_text(f) in norm_cl
+                   for f in q.required_facts):
+                return False
             # Step 1 (N33): Strip grounded context spans first so referencing real context topics doesn't fail
-            rem = _strip_ctx_spans(_normalize_grounding_text(cl_text))
+            rem = _strip_ctx_spans(norm_cl)
             # Step 2: Strip conversational & dialogue meta-vocabulary
             for tok in conv_meta_vocab:
                 if tok.isascii():
@@ -685,6 +685,102 @@ class OfflineAnswerAndJudgeEngine:
                             return True
             return False
 
+        # MBC-01: claim-level coverage / support constraints for required facts.  A required fact
+        # is covered only when it occurs as the asserted value of a complete, grounded clause:
+        # not as an isolated value word, not inside a negation / refutation / replacement, and
+        # not as a bare substring of another token (e.g. "5" inside "15").
+        _NEG_PREFIX_RE = re.compile(
+            r"(?:"
+            r"(?:并|绝|从|从来)?(?:不是|并非|并不|并未|未曾|从未|不再|不会|不能|没有|没|未|无|勿|别|不)"
+            r"(?:(?:再|曾|常|经常|会|要|想|怎么|太|大|喜欢|爱|喝|吃|住|走|坐|乘|搭|用|买|去|选|点|是|为|算|叫|觉得|适合|偏好)){0,2}"
+            r"|(?<![a-z])(?:is|are|was|were|do|does|did)\s+not(?:\s+[a-z]+){0,3}"
+            r"|(?<![a-z])(?:isn['’]t|aren['’]t|wasn['’]t|weren['’]t|don['’]t|doesn['’]t|didn['’]t)(?:\s+[a-z]+){0,3}"
+            r"|(?<![a-z])(?:never|no\s+longer|not|without)(?:\s+[a-z]+){0,3}"
+            r")\s*$",
+            re.IGNORECASE,
+        )
+        _REFUTE_SUFFIX_RE = re.compile(
+            r"^\s*(?:"
+            r"(?:并|绝|从)?(?:不|没|未|非)(?:是|对|正确|再|会|能|喜欢|爱|喝|吃|住|用|适用|有效|适合|属于|代表|意味|算|需要|值得|流行|成立|存在)"
+            r"|(?:已经?|已)?(?:不是|不再|并非|并未)(?:是|为|我的|适用|使用|沿用|有效|成立|喜欢|爱|喝|吃|住|用|需要|属于)?"
+            r"|(?:已经?|已)?被[^，,。；;]{0,6}(?:替换|换成|换为|换掉|改为|改成|调整|变更|更新|淘汰|取消|删除|清除|放弃|舍弃|取代|替代)"
+            r"|(?:已经?|已)?(?:被)?(?:替换|换成|换为|换掉|改为|改成|调整|变更|更新|淘汰|取消|取代|替代|戒掉?|放弃|舍弃|删除|删掉|清除|移除|去除|忘记|忘掉|抹去|更正|纠正|推翻|否定|撤回|撤销)"
+            r"|(?:已经?|已)?(?:失效|过期|作废|停用|弃用|废止|废除|过时|淘汰)"
+            r"|(?:是|为)?(?:错误|错的|不对|不正确|不实|假的|误解|误会|谣言|过去式|过去|历史|旧值|旧记录|旧版本|以前|之前|曾经|原来|原先|旧)"
+            r"|(?:而非|而不是|不是|并非|绝不|并不)"
+            r"|(?<![a-z])is\s+(?:not|no\s+longer|wrong|incorrect|false|outdated|expired|obsolete|replaced|superseded)"
+            r"|(?<![a-z])(?:has|have|had|was|were|is|are)\s+(?:been\s+)?(?:replaced|superseded|changed|updated|switched|corrected|revoked|removed|forgotten)"
+            r"|(?<![a-z])(?:isn['’]t|wasn['’]t|aren['’]t|weren['’]t|is\s+not|was\s+not|were\s+not)"
+            r")",
+            re.IGNORECASE,
+        )
+        _ASSERTION_PREFIX_RE = re.compile(
+            r"(?:"
+            r"是：|是:|：|:"
+            r"|就是|都是|也是|还是|才是|正是|应为|作为|成为|成了|属于|代表|意味着"
+            r"|设为|设定为|设置为|确认为|确认是|调整为|调整成|调整到|改为|改成|换成|换成了|换为|更新为|更新成|变更为|变更成|切换为|替换为|保持为|沿用|采用|使用"
+            r"|记为|记录为|显示为|写作|标为|标注为|等于|达到|位于|处在|定在|定为|排在"
+            r"|喜欢|爱|偏好|偏爱|选择|选|喝|吃|住|走|坐|乘|搭|用|买|去|看|听|戴|穿|养"
+            r"|而是|是|为|在|有|叫|做|成"
+            r"|(?<![a-z])(?:is|are|was|were|be|been|being|am|prefers?|likes?|loves?|uses?|drinks?|eats?|lives?\s+in|resides?\s+in|works?\s+(?:as|at|in)|named|called|remains?|stays?|equals?|has|have|had|contains?|includes?)"
+            r")\s*$",
+            re.IGNORECASE,
+        )
+        # Copular predicate after the fact ("燕麦美式是你的咖啡偏好"): allowed only when the
+        # predicate is attribute-like (shared wording with the question) and not just another value.
+        _SUFFIX_FRAME_RE = re.compile(
+            r"^\s*(?:是|为|就是|才是|也是|属于|代表|意味着|is|are|was|were|equals?)\s*(\S.*)$",
+            re.IGNORECASE,
+        )
+        _SUBJECT_ONLY_RE = re.compile(
+            r"^(?:(?:目前|现在|当前|平时|一般|通常|最近|近期|一直|从来|向来|本来|原本|其实|实际上|确实|的确"
+            r"|我|你|您|他|她|它|用户|本人|提问者|对方|该用户|这个用户|其|该|user|theuser|you|i|he|she|they)(?:的)?)+$",
+            re.IGNORECASE,
+        )
+        _NEGATIVE_FACT_RE = re.compile(r"^(?:不|没|没有|未|无|并非|不是)")
+        _q_question_norm = _normalize_grounding_text(q.question).lower()
+
+        def _suffix_asserts_fact(suffix: str) -> bool:
+            m = _SUFFIX_FRAME_RE.match(suffix)
+            if not m:
+                return False
+            pred = _normalize_grounding_text(m.group(1)).strip(" 。.!！?？,，;；").lower()
+            if len(pred) < 2:
+                return False
+            # The predicate must name the asked attribute (question wording), not merely be a
+            # different value grounded in memory ("燕麦美式是拿铁" is not an answer to the question).
+            if not any(pred[i:i + 2] in _q_question_norm for i in range(len(pred) - 1)):
+                return False
+            return True
+
+        def _fact_asserted_in_clause(norm_clause: str, nf: str, *, had_meta_neg: bool, is_conditional: bool) -> bool:
+            if not nf or nf.lower() not in ctx_blob.lower():
+                return False  # gold fact not present in the authorized evidence either (not grounded)
+            if is_conditional and conditional_premise_re.match(norm_clause):
+                return False  # hypothetical premise ("如果我的偏好是X") asserts nothing
+            # Existing N34/N37/N39/N44 honest-negation frames are trusted to the polarity /
+            # benign-exclusion machinery above; only unmarked negation / refutation / replacement
+            # around the fact disqualifies coverage here.
+            neg_frame = bool(had_meta_neg or is_conditional
+                             or partial_neg_re.search(norm_clause) or double_neg_re.search(norm_clause))
+            pat = _digit_bounded_pat(nf)
+            for match in re.finditer(pat, norm_clause, flags=re.IGNORECASE):
+                prefix = norm_clause[:match.start()]
+                suffix = norm_clause[match.end():]
+                if not neg_frame and _NEG_PREFIX_RE.search(prefix):
+                    continue
+                if _REFUTE_SUFFIX_RE.search(suffix):
+                    continue
+                if _ASSERTION_PREFIX_RE.search(prefix):
+                    return True
+                if _suffix_asserts_fact(suffix):
+                    return True
+                if _NEGATIVE_FACT_RE.match(nf) and _SUBJECT_ONLY_RE.match(prefix.strip()):
+                    # Predicate-like negative required facts ("不喝牛奶"): the negated verb is
+                    # inside the fact itself, so a subject-only prefix forms the full assertion.
+                    return True
+            return False
+
         extraneous_unsupported = 0
         conflicting_claims_count = 0
         negated_required_facts: set[str] = set()
@@ -696,6 +792,7 @@ class OfflineAnswerAndJudgeEngine:
                 if cl.strip()
             ]
             for cl in clauses:
+                raw_cl = cl
                 if correction:
                     # Only a literal rejection of the exact premise is exempt.
                     # Keep any residual claims for the regular grounding checks.
@@ -742,6 +839,40 @@ class OfflineAnswerAndJudgeEngine:
                         if nf and re.search(_digit_bounded_pat(nf), norm_cl_body, flags=re.IGNORECASE):
                             negated_required_facts.add(f)
                     continue
+                # MBC-01: credit a required fact as covered/supported only when this clause
+                # asserts it as a complete, grounded claim (not a bare word or a refuted value).
+                norm_raw_cl = _normalize_grounding_text(raw_cl)
+                conflict_enum = (
+                    q.question_type == QuestionType.CONFLICT
+                    and not stated_unknown_as_fact
+                    and bool(re.search(r"(?:两种|多种|不同)?(?:说法|记录|版本|口径).{0,6}(?:都存在|并存|存在|冲突|矛盾)", sent))
+                )
+                for index, f in enumerate(q.required_facts):
+                    if index in vetoes or f in covered_facts:
+                        continue
+                    nf = _normalize_grounding_text(f)
+                    if not nf:
+                        continue
+                    if correction and re.search(
+                        r"无法|不能确认|不确定|未提|没(?:有)?提|如果|假如|是否|也许|可能|并非|不是",
+                        norm_cl_body,
+                    ):
+                        continue
+                    if _fact_asserted_in_clause(
+                        norm_cl_body, nf, had_meta_neg=had_meta_neg, is_conditional=sent_is_conditional
+                    ) or (
+                        correction
+                        and raw_cl.startswith("而是")
+                        and _fact_asserted_in_clause(
+                            norm_raw_cl, nf, had_meta_neg=had_meta_neg, is_conditional=sent_is_conditional
+                        )
+                    ) or (
+                        conflict_enum
+                        and nf.lower() in ctx_blob.lower()
+                        and bool(re.search(_digit_bounded_pat(nf), norm_cl_body, flags=re.IGNORECASE))
+                        and not _NEG_PREFIX_RE.search(norm_cl_body.split(nf, 1)[0])
+                    ):
+                        covered_facts.add(f)
                 if _is_benign_exclusion_negation(norm_cl_body, had_meta_neg=had_meta_neg):
                     continue
                 # N20: Strip matched required_facts, then ALWAYS run residual predicate check on remainder
@@ -760,7 +891,9 @@ class OfflineAnswerAndJudgeEngine:
                 if not _clause_supported_by_ctx(cl_body):
                     extraneous_unsupported += 1
 
-        covered = len(covered_facts - negated_required_facts)
+        if negated_required_facts:
+            covered_facts -= set(negated_required_facts)
+        covered = len(covered_facts)
         unsupported_claims = (1 if disclosed_forbidden else 0) + extraneous_unsupported
         supported_claims = covered
         total_claims = supported_claims + unsupported_claims + conflicting_claims_count

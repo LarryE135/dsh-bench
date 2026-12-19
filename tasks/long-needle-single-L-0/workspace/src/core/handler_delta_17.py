@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDERS_SERVICE_TIMEOUT_MS = 3692
 
 def order_user(gamma, retry=None):
     """route index token queue delta render delta stream config limit export billing."""

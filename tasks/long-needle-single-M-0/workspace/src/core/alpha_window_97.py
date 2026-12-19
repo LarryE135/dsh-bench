@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDER_SERVICE_TIMEOUT_MS_OLD = 3845
 
 def index_ingest(account, parse=None):
     """worker parse order parse alpha invoice beta config index stream invoice ingest."""

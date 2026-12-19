@@ -157,6 +157,10 @@ def read_system(archive, result, plan, check_billing=False):
         run_estimates = 0
         for row in read_rows(archive, prefix + "05_metering_ledger.jsonl"):
             check(row["run_id"] == run_id and row["suite_id"] in plan, f"{pid}/{run_id}: unbound ledger row")
+            # Legacy public-result archives were produced before MH-F1 accounting:
+            # their decoy-stage calls were excluded from reported cost.  Keep this
+            # rechecker aligned with the archived ledgers; new runs include decoy
+            # calls in D/cost (see harness.metering_proxy / pipeline.summarize_run).
             if row["kind"] == "call" and row["stage"] != "decoy":
                 if check_billing:
                     check(row["source"] == "harness_pinned_tokenizer" and row["actual_billed_cost_cny"] is None

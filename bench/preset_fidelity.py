@@ -50,6 +50,19 @@ EQUIV = {
     "tool-executor-native": "tool-executor-native/ptc 开关",
 }
 
+# 审计 RT-06：双向比对时，合成配置里允许出现但预设不会显式列出的行。
+# 1) EQUIV 的落地行：system-prompt 由 persona 翻译而来；tool-executor-*/tool-presentation 由工具面等价翻译而来。
+EQUIV_DUMP_ROWS = {"system-prompt", "tool-executor-native", "tool-executor-ptc", "tool-presentation"}
+# 2) runner 路由/持久化层必然注入的 headless 基础行（这些行不是预设的一部分，启用不算漂移）。
+#    每项都必须写明理由；新增条目要随 DSH 版本复核（放行表直到到期仍受上面的 until 约束）。
+BASE_DUMP_ROWS = {
+    "llm-deepseek": "runner 路由层：官方 DeepSeek 适配器指向记账代理",
+    "llm-pi-ai": "runner 路由层：OpenAI/Anthropic 兼容适配器指向记账代理",
+    "agent-default-model": "runner 路由层：固定 provider/model/reasoningEffort",
+    "session-persistence-jsonl": "runner 路由层：会话日志写到本次运行专属目录",
+    "storage-json": "runner 路由层：存储写到本次运行专属目录",
+}
+
 # 放行表外置到按 DSH 版本分节的数据文件（审计 R-20，下游#8）；见 bench/fidelity_allow.yml 开头的说明
 ALLOW_FILE = os.path.join(HERE, "fidelity_allow.yml")
 _VER_RX = re.compile(r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b")
@@ -59,13 +72,33 @@ class PolicyError(Exception):
     pass
 
 
+_SEMVER_RX = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$")
+
+
+def semver_key(v):
+    """把 X.Y.Z[-pre] 转成可比较的 key（semver：预发布 < 正式；数字段按数值比较）。非法返回 None。"""
+    m = _SEMVER_RX.match(str(v or "").strip())
+    if not m:
+        return None
+    pre = m.group(4)
+    if pre is None:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 1, ())
+    parts = []
+    for p in pre.split("."):
+        parts.append((0, int(p)) if p.isdigit() else (1, p))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, tuple(parts))
+
+
 def version_of(text):
     m = _VER_RX.search(str(text or ""))
     return m.group(1) if m else None
 
 
 def load_policy(path=ALLOW_FILE, dsh_version=None, latest=False):
-    """按 DSH 版本选一节放行表。找不到对应节、或某条放行没写理由 → PolicyError（调用方 fail-closed）。"""
+    """按 DSH 版本选一节放行表。找不到对应节、某条放行没写理由、或 until 缺失/非法/已到期 → PolicyError（fail-closed）。
+
+    审计 RT-06/MT-F4：`until` 是复核版本上限（DSH 版本命名空间，exclusive）。每条 allow/absent_allow 必须同时有非空
+    reason 与合法 until；当前 DSH 版本 >= until 即到期（必须复核后更新/删除）。"""
     import fnmatch
     try:
         doc = yaml.safe_load(open(path, encoding="utf-8"))
@@ -74,10 +107,10 @@ def load_policy(path=ALLOW_FILE, dsh_version=None, latest=False):
     sections = (doc or {}).get("sections") or []
     if not sections:
         raise PolicyError(f"放行表 {path} 里没有任何 sections")
+    ver = version_of(dsh_version) if dsh_version else None
     if latest:
         sec = sections[-1]
     else:
-        ver = version_of(dsh_version)
         if not ver:
             raise PolicyError(f"认不出 DSH 版本（{dsh_version!r}），无法选放行表的节：拒绝判定")
         sec = next((x for x in sections if any(fnmatch.fnmatchcase(ver, pat) for pat in (x.get("versions") or []))), None)
@@ -89,6 +122,15 @@ def load_policy(path=ALLOW_FILE, dsh_version=None, latest=False):
         for rid, ent in (sec.get(table) or {}).items():
             if not isinstance(ent, dict) or not str(ent.get("reason") or "").strip():
                 raise PolicyError(f"放行表 {sec.get('id')} 的 {table}.{rid} 没写理由（reason）")
+            until_raw = ent.get("until")
+            until = str(until_raw).strip() if isinstance(until_raw, str) else ""
+            ukey = semver_key(until)
+            if not until or ukey is None:
+                raise PolicyError(f"放行表 {sec.get('id')} 的 {table}.{rid} 没写合法的复核版本上限 until（需要 X.Y.Z，例如 0.3.0；当前={until_raw!r}）")
+            if ver:
+                vkey = semver_key(ver)
+                if vkey is not None and vkey >= ukey:
+                    raise PolicyError(f"放行表 {sec.get('id')} 的 {table}.{rid} 已到期（until={until}，当前 DSH {ver}）：必须复核后更新 until 或删除该条放行")
     return {"id": sec.get("id"), "allow": dict(sec.get("allow") or {}), "absent_allow": dict(sec.get("absent_allow") or {}),
             "web_only": set(sec.get("web_only") or []),
             "factory_persona_prefix": sec.get("factory_persona_prefix") or "You are a coding agent powered by the {{model}} model."}
@@ -205,7 +247,7 @@ def find_preset_file(preset_id, cfg=None, arm=None):
     审计 R-09：只在**这一臂自己的 profile** 的 node_modules 下找（cfg.dsh_home + 该臂 profile），
     不再写死 ~/.dsh 与 ~/.local/share/wh、也不取第一个 glob 命中——那可能拿别的 profile 里另一版插件的预设来比。
     同一 profile 里找到多份同名预设 → 拒绝判定。"""
-    import glob
+    import leakcheck
     if not cfg or not arm:
         return None
     import isolation
@@ -214,7 +256,16 @@ def find_preset_file(preset_id, cfg=None, arm=None):
     except (SystemExit, KeyError):
         return None
     base = os.path.join(isolation.dsh_home(cfg), "profiles", prof, "node_modules")
-    hits = sorted(set(glob.glob(os.path.join(glob.escape(base), "**", "presets", preset_id + ".patch.yml"), recursive=True)))
+    # 审计 RT-02：不用递归 glob（会跟随目录链接）；安全遍历，不跟随链接/junction、realpath 校验、带上限
+    hits = []
+    target = preset_id + ".patch.yml"
+    if os.path.isdir(base) and not leakcheck.is_link_like(base):
+        for d, _dirs, files in leakcheck.safe_walk(base):
+            if os.path.basename(d) == "presets" and target in files:
+                p = os.path.join(d, target)
+                if not leakcheck.is_link_like(p):
+                    hits.append(p)
+    hits = sorted(set(hits))
     if len(hits) > 1:
         raise SystemExit(f"profile {prof} 里有 {len(hits)} 份 {preset_id}.patch.yml，无法确定用哪一份：" + "；".join(hits[:3]))
     return hits[0] if hits else None
@@ -276,11 +327,16 @@ def _row_cfg(r):
 
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None):
     drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
-    buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": []}
+    buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
     web_only = WEB_ONLY if web_only is None else set(web_only)
     persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
-    ptc_checked = False
+    # 审计 RT-06：工具面检查无条件执行——预设没有显式工具面行时按“原生执行器”期望值比对，不能跳过。
+    want_ptc, got_ptc = preset_wants_ptc(prows), ptc_on(dump_text)
+    if want_ptc == got_ptc:
+        buckets["aligned"].append(("tool-presentation", "工具面已切 PTC" if got_ptc else "工具面是原生执行器（与预设一致）"))
+    else:
+        buckets["mismatch"].append(("tool-presentation", "预设要求 PTC，实际不是" if want_ptc else "预设是原生执行器，实际切成了 PTC"))
 
     def judge(rid, diffs):
         if not diffs:
@@ -306,13 +362,6 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                     ("persona", EQUIV["persona"] + ("（prefix 与出厂默认相同，dump 省略）" if ok and prefix else "")
                      if ok else "personaSuffix/prefix 与预设不一致"))
                 continue
-            if not ptc_checked:
-                ptc_checked = True
-                want, got = preset_wants_ptc(prows), ptc_on(dump_text)
-                if want == got:
-                    buckets["aligned"].append(("tool-presentation", "工具面已切 PTC" if got else "工具面是原生执行器（与预设一致）"))
-                else:
-                    buckets["mismatch"].append(("tool-presentation", "预设要求 PTC，实际不是" if want else "预设是原生执行器，实际切成了 PTC"))
             # PTC/原生执行器自己的参数（原来从来不比）
             if rid in ("tool-executor-ptc", "tool-executor-native") and _row_cfg(pr):
                 dr = drows.get(rid)
@@ -341,6 +390,26 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         elif isinstance(pdis, tuple):
             pass  # 两边是同一个认不出的 !!js 表达式：算一致
         judge(rid, diffs + config_diffs(_row_cfg(pr), _row_cfg(dr)))
+    # 审计 RT-06：双向比对——合成配置里多出预设没有的行不能静默通过。
+    # 已停用的多出行只记录（extra-disabled）；启用着的、且不在 EQUIV/runner 基础行白名单里的行判 mismatch。
+    if "persona" not in prows:
+        sp = (drows.get("system-prompt") or {}).get("config") or {}
+        bad_persona = []
+        suffix = sp.get("personaSuffix")
+        if isinstance(suffix, str) and suffix.strip():
+            bad_persona.append("合成配置带非空 personaSuffix，但预设没有 persona 行")
+        prefix = sp.get("personaPrefix")
+        if isinstance(prefix, str) and prefix.strip() and prefix.strip() != persona_prefix.strip():
+            bad_persona.append("合成配置 personaPrefix 与出厂默认不同，但预设没有 persona 行")
+        if bad_persona:
+            buckets["mismatch"].append(("persona", "；".join(bad_persona)))
+    for rid, dr in drows.items():
+        if rid in prows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
+            continue
+        if eff_disabled(dr.get("disabled"), is_win) is True:
+            buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
+            continue
+        buckets["mismatch"].append((rid, "合成配置多出预设没有的启用行（headless base/覆盖层带来的配置漂移）"))
     return buckets
 
 
@@ -389,7 +458,8 @@ def main():
     lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}",
              f"# DSH {version_of(ver)}；放行表 {os.path.basename(a.allow_file)} 节 {policy['id']}", ""]
     for name, title in (("mismatch", "✘ MISMATCH（必须修，否则不许开跑）"), ("allowed", "! 已知差异（写明理由）"),
-                        ("translated", "→ 等价翻译"), ("absent-in-headless", "· headless 口径缺失"), ("aligned", "✔ 一致")):
+                        ("translated", "→ 等价翻译"), ("absent-in-headless", "· headless 口径缺失"),
+                        ("extra-disabled", "· 额外但已停用的行（记录备查）"), ("aligned", "✔ 一致")):
         if not buckets[name]:
             continue
         lines.append(f"== {title}：{len(buckets[name])}")

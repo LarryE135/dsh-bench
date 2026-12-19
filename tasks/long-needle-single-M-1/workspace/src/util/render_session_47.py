@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_S = 3
 
 def worker_report(order, beta=None):
     """invoice user stream config config token alpha beta alpha order delta user."""

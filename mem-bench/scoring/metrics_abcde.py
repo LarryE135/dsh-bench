@@ -360,6 +360,9 @@ def _validate_retrieval_sample(s: RetrievalSample) -> None:
     """v0.2.2 (S-09): reject inputs that could push precision above 1 or be read two ways."""
     if s.injected_tokens_count < 0:
         raise ValueError(f"{s.qid}: injected_tokens_count < 0")
+    # MBC-02: over-budget candidate tokens stay in the precision denominator and must be a count.
+    if type(s.over_budget_tokens) is not int or s.over_budget_tokens < 0:
+        raise ValueError(f"{s.qid}: over_budget_tokens must be a non-negative int")
     if s.budget_tokens is not None and (isinstance(s.budget_tokens, bool) or not isinstance(s.budget_tokens, int)
                                         or s.budget_tokens < 0):
         raise ValueError(f"{s.qid}: budget_tokens must be a non-negative int")
@@ -427,13 +430,18 @@ def compute_score_b(
             elif s.token_spans is not None and s.support_spans is not None:
                 toks = s.token_spans
                 if s.budget_tokens is not None:
-                    # v0.2.3 (R-03): only the first ``budget_tokens`` injected tokens can support;
-                    # the rest stay in the denominator (DEVIATIONS.md §6).
+                    # v0.2.3 (R-03): only the first ``budget_tokens`` injected tokens can support.
+                    # MBC-02: the over-budget tail logged by the tap stays in the denominator below.
                     toks = sorted(toks, key=lambda t: (t.start_char, t.end_char))[: max(0, s.budget_tokens)]
                 sup_toks = count_dedup_supporting_tokens(toks, s.support_spans, req_set)
             else:
                 sup_toks = 0
-            prec = Fraction(sup_toks, s.injected_tokens_count)
+            # MBC-02 / DEVIATIONS.md §6.2: the precision denominator is EVERY candidate token in the
+            # injected text: the reader-visible in-budget prefix (``injected_tokens_count``) plus the
+            # over-budget tail the context tap logged as ``over_budget_tokens``.  Only the prefix can
+            # support or hit, so padding past the budget keeps diluting precision instead of vanishing.
+            denominator = s.injected_tokens_count + s.over_budget_tokens
+            prec = Fraction(sup_toks, denominator)
 
         cov_samples.append((s.stratum_id, s.fact_group_id, cov))
         full_samples.append((s.stratum_id, s.fact_group_id, full))

@@ -87,6 +87,18 @@ def _estimate(value):
     return value
 
 
+def _nearest_rank(per_thousand: int, iterations: int) -> int:
+    """1-based nearest-rank order statistic for percentile p = per_thousand / 1000 (MBC-06).
+
+    ``ceil(p * N)`` is evaluated in exact integer arithmetic.  ``round`` (banker's rounding)
+    returned one rank too low for e.g. N=100 low tail (2 instead of 3) and N=101/103 high tail,
+    while floating-point ``ceil(0.975 * N)`` can overshoot when p*N is an integer that is not
+    representable in binary.  The formal 10,000-iteration ranks (250 / 9,750) are unchanged.
+    """
+    rank = (per_thousand * iterations + 999) // 1000
+    return max(1, min(iterations, rank))
+
+
 def stratified_cluster_bootstrap(
     strata_groups: Dict[str, Sequence[str]],
     estimator_fn: Callable,
@@ -103,8 +115,8 @@ def stratified_cluster_bootstrap(
     compact UTF-8 JSON lines [b, stratum_id, indices] in iteration then stratum order.
     """
     strata = _validate_plan(strata_groups, iterations)
-    low = ci_low_rank_1based if ci_low_rank_1based is not None else max(1, round(.025 * iterations))
-    high = ci_high_rank_1based if ci_high_rank_1based is not None else min(iterations, round(.975 * iterations))
+    low = ci_low_rank_1based if ci_low_rank_1based is not None else _nearest_rank(25, iterations)
+    high = ci_high_rank_1based if ci_high_rank_1based is not None else _nearest_rank(975, iterations)
     if not 1 <= low <= high <= iterations:
         raise ValueError("Invalid bootstrap order statistics")
     names = ("scalar",) if metric_names is None else tuple(metric_names)
@@ -163,8 +175,8 @@ def paired_bootstrap_compare(
     seed_prefix: str = "20261206",
 ) -> PairedBootstrapResult:
     """§3.3 Paired comparison using IDENTICAL fact groups and IDENTICAL SHA-256 resampling indices."""
-    low_rank = max(1, int(round(0.025 * iterations)))
-    high_rank = min(iterations, int(round(0.975 * iterations)))
+    low_rank = _nearest_rank(25, iterations)
+    high_rank = _nearest_rank(975, iterations)
 
     sorted_strata = _validate_plan(strata_groups, iterations)
     commitment = hashlib.sha256()

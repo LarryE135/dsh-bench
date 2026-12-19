@@ -19,6 +19,7 @@ import html
 import json
 import math
 import os
+import re
 import sys
 
 for _s in (sys.stdout, sys.stderr):
@@ -826,7 +827,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     pairedHost.appendChild(buildTable(
       "paired-tbl",
       `与基准臂 ${BASE} 的配对统计比较`,
-      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按题符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时配对题", "耗时比", "估计功效(近似)"],
+      ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按独立簇符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时配对题", "耗时比", "估计功效(近似)"],
       pRows
     ));
   } else {
@@ -1389,11 +1390,24 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
 
 def render_html(report_data, scorecard_data=None, title="DSH-Bench 交互式评测报告"):
-    """将 analyze.py 的结构化数据与可选 scorecard 数据渲染为单文件 HTML 字符串。"""
+    """将 analyze.py 的结构化数据与可选 scorecard 数据渲染为单文件 HTML 字符串。
+
+    占位符只在原始模板上扫描一次（按分片拼接），替换产物不再参与后续替换（审计 S-F2）：
+    title 或载荷里出现字面量 ``__DATA_JSON__`` / ``__TITLE__`` 时原样保留，不会互相注入。"""
     payload = {"report": report_data, "scorecard": normalize_scorecard(scorecard_data)}
-    out = HTML_TEMPLATE.replace("__TITLE__", html.escape(title, quote=True))
-    out = out.replace("__DATA_JSON__", _safe_json_script(payload))
-    return out
+    values = {
+        "__TITLE__": html.escape(str(title), quote=True),
+        "__DATA_JSON__": _safe_json_script(payload),
+    }
+    # re.split 带捕获组：偶数下标是模板原文，奇数下标是恰好出现一次的占位符。
+    parts = _PLACEHOLDER_RE.split(HTML_TEMPLATE)
+    tokens = parts[1::2]
+    if tokens.count("__TITLE__") != 1 or tokens.count("__DATA_JSON__") != 1:
+        raise ValueError("HTML 模板必须各含恰好一个 __TITLE__ 与 __DATA_JSON__ 占位符")
+    return "".join(part if i % 2 == 0 else values[part] for i, part in enumerate(parts))
+
+
+_PLACEHOLDER_RE = re.compile(r"(__TITLE__|__DATA_JSON__)")
 
 
 def main():

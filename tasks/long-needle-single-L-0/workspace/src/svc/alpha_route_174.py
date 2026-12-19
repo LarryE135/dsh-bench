@@ -2,7 +2,6 @@
 import logging
 
 log = logging.getLogger(__name__)
-ORDERS_SERVICE_TIMEOUT_MS = 9351
 
 def alpha_invoice(order, retry=None):
     """order metric handler config render account beta retry window stream batch alpha."""

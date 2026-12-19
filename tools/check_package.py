@@ -3,13 +3,17 @@
 
 查这些事：
   1. 压缩包里每个非 ASCII 文件名都置了 UTF-8 标志位（0x800）——否则解压出来就是乱码，
-     office-self-organize 这种按精确路径比对的题会两个臂一起全错；
+     office-self-organize 这种按精确路径比对的题会两个臂一起全错；且不得混入明文 hidden/、runs/、
+     密钥/私钥或环境文件（审计 MT-F2）；
   2. 每道题的 hidden/ 都在 _answers.bin 里（缺了就是“判分器必崩”，会被当成坏题剔除）；
   3. manifest 与实际题目目录一致（题数、role）；
   4. 每道题的题面都能渲染、模板变量都填上了；
   5. 版本一致：README 的「版本：」行、下载示例里的 dsh-bench-vX.Y.Z、标题 vX.Y 与 CHANGELOG 顶部条目都和 VERSION 一致（下游 #7）；
   6. 第三方许可证全文（LICENSES/）都在，打成 zip 后也都在（审计 S-23）；
-  7. README / THIRD-PARTY-DATA 里的题量口径与实际题目一致（随包 170 = 候选池 160 + 插件压测 10，+ C-Eval 8 = 178，下游 #14）。
+  7. README / THIRD-PARTY-DATA / docs/design.md 里的题量口径与实际题目一致（随包 170 = 候选池 160 + 插件压测 10，
+     + C-Eval 8 = 178；自建 64 = 54 v1 + 10 插件压测，主测 31，下游 #14）；
+  8. bench/fidelity_allow.yml 的每条放行（allow / absent_allow）都必须写 reason 与 until，until 是合法版本号且未过期
+     （审计 MT-F4；运行时 bench/preset_fidelity.py 还会按实际 DSH 版本复查到期）。
 
 另有发版门禁：python tools/check_package.py --require-ci-green <提交> --repo <owner/repo>
   核对该提交上 ci.yml 已有一次全部 job 成功的运行（release.yml 调用，门禁不弱于 CI）。
@@ -28,16 +32,38 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 
 
+_ZIP_FORBIDDEN_DIRS = {"hidden", "runs", "runs_pre", "runs_smoke", "raw", "baselines", "private", "secret", "secrets",
+                       ".git", "__pycache__", "node_modules", ".venv", "venv"}
+_ZIP_SENSITIVE_RX = re.compile(r"(^|/)(?:id_rsa|id_ed25519|id_dsa|id_ecdsa)(?:\.pub)?$|\.(?:key|pem|p12|pfx|jks)$", re.I)
+
+
 def check_zip(path):
+    """发布 zip 的硬性体检：UTF-8 标志位 + 不得混入明文 hidden/、运行产物、密钥/私钥或环境文件（审计 MT-F2）。"""
     bad = []
     z = zipfile.ZipFile(path)
     infos = z.infolist()
     nonascii = [i for i in infos if any(ord(c) > 127 for c in i.filename)]
-    for i in nonascii:
-        if not (i.flag_bits & 0x800):
-            bad.append(f"未置 UTF-8 标志位：{i.filename!r}")
-    utf8_ok = len(nonascii) - len(bad)
+    flag_bad = [i for i in nonascii if not (i.flag_bits & 0x800)]
+    for i in flag_bad:
+        bad.append(f"未置 UTF-8 标志位：{i.filename!r}")
+    utf8_ok = len(nonascii) - len(flag_bad)
     print(f"  zip 条目 {len(infos)}，非 ASCII 名 {len(nonascii)}，其中标志位正确 {utf8_ok}")
+    forbidden = []
+    for i in infos:
+        name = i.filename
+        parts = [p.lower() for p in name.rstrip("/").split("/")]
+        dirs = parts[:-1] if not name.endswith("/") else parts
+        base = parts[-1]
+        if any(p in _ZIP_FORBIDDEN_DIRS for p in dirs):
+            forbidden.append(name)
+        elif base == ".env" or (base.startswith(".env.") and not base.endswith(".example")):
+            forbidden.append(name)
+        elif _ZIP_SENSITIVE_RX.search(name):
+            forbidden.append(name)
+    for name in forbidden[:20]:
+        bad.append(f"压缩包含不应发布的条目：{name!r}（明文隐藏数据 / 运行产物 / 密钥或私钥 / 环境变量文件）")
+    if forbidden:
+        print(f"  禁止条目 {len(forbidden)} 个，例如 {forbidden[:3]}")
     return bad
 
 
@@ -55,7 +81,7 @@ def _read(pkg, rel):
 
 def check_versions(pkg, release=False):
     """README / CHANGELOG 与 VERSION 一致（下游 #7）。release=True（发版时）还要求 CHANGELOG 顶部就是该版本，
-    不能还是 Unreleased。"""
+    不能还是 Unreleased。CHANGELOG 读不到、没有任何「## 」标题或没有任何带版本号的标题都是错误（审计 MT-F6）。"""
     bad = []
     try:
         ver = _read(pkg, "VERSION").strip()
@@ -75,14 +101,24 @@ def check_versions(pkg, release=False):
     if t and not (ver == t.group(1) or ver.startswith(t.group(1) + ".")):
         bad.append(f"README.md 标题版本 v{t.group(1)} 与 VERSION {ver} 不一致")
     try:
-        heads = re.findall(r"^## +v?(\S+)", _read(pkg, "CHANGELOG.md"), re.M)
-        if release and heads and heads[0].lower().startswith("unreleased"):
-            bad.append(f"CHANGELOG.md 顶部还是 Unreleased：发 {ver} 前先把它改成「## {ver}」")
-        versioned = next((h for h in heads if re.match(r"\d", h)), None)
-        if versioned and versioned != ver:
-            bad.append(f"CHANGELOG.md 最新版本条目是 {versioned}，VERSION 是 {ver}")
-    except OSError:
-        pass
+        changelog = _read(pkg, "CHANGELOG.md")
+    except OSError as ex:
+        bad.append(f"读不到 CHANGELOG.md：{ex}")
+    else:
+        heads = re.findall(r"^## +v?(\S+)", changelog, re.M)
+        if not heads:
+            bad.append("CHANGELOG.md 没有任何「## 版本」标题（发版前必须写好该版本的变更记录）")
+        else:
+            versioned = next((h for h in heads if re.match(r"\d", h)), None)
+            if versioned is None:
+                bad.append("CHANGELOG.md 没有任何带版本号的「## X.Y.Z」标题（发版前必须写好该版本的变更记录）")
+            elif versioned != ver:
+                bad.append(f"CHANGELOG.md 最新版本条目是 {versioned}，VERSION 是 {ver}")
+            if release:
+                if heads[0].lower().startswith("unreleased"):
+                    bad.append(f"CHANGELOG.md 顶部还是 Unreleased：发 {ver} 前先把它改成「## {ver}」")
+                elif heads[0] != ver:
+                    bad.append(f"CHANGELOG.md 顶部条目是「## {heads[0]}」，发版时顶部必须是「## {ver}」")
     return bad
 
 
@@ -117,12 +153,35 @@ def task_counts(pkg):
     except (OSError, ValueError):
         withheld = 0
     own = sum("CC0" in (r.get("license") or "") for r in rows)
+    own_suite = sum(r.get("role") == "suite" and "CC0" in (r.get("license") or "") for r in rows)
+    own_main = sum(r.get("role") == "main" and "CC0" in (r.get("license") or "") for r in rows)
     return {"shipped": shipped, "pool": pool, "suite": shipped - pool, "withheld": withheld, "full": shipped + withheld,
-            "self": own, "third_party": shipped + withheld - own}
+            "self": own, "third_party": shipped + withheld - own,
+            "self_main": own_main, "self_v1": own - own_suite, "self_plugin": own_suite}
+
+
+def _self_count_errors(rel, text, c):
+    """文档里凡是写「自建 N 道/题」「自建全量 N」「N 道 v1」「N 道插件压测」的 N 都必须与 manifest 一致。"""
+    bad = []
+    checks = [
+        (r"(?<![\d.])(\d+)\s*道自建", c["self"], "自建总题数"),
+        (r"自建\s*(\d+)\s*(?:道|题)", c["self"], "自建总题数"),
+        (r"自建[^。\n]{0,12}?全量\s*(\d+)", c["self"], "自建全量"),
+        (r"自建[^。\n]{0,12}?共\s*(\d+)", c["self"], "自建总题数"),
+        (r"(?<![\d.])(\d+)\s*道\s*v1", c["self_v1"], "自建 v1 题数"),
+        (r"(?<![\d.])(\d+)\s*道插件压测", c["suite"], "插件压测题数"),
+    ]
+    for rx, want, label in checks:
+        for n in sorted({int(x) for x in re.findall(rx, text)} - {want}):
+            bad.append(f"{rel} 写的{label}是 {n}，实际是 {want}（自建 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']}；"
+                       f"主测自建 {c['self_main']}）")
+    return bad
 
 
 def check_counts(pkg):
-    """题量口径（下游 #14 / 审计 S-18）：README 与 THIRD-PARTY-DATA 里出现的「N 道」只能是这几个数。"""
+    """题量口径（下游 #14 / 审计 S-18、MT-F3）：README / THIRD-PARTY-DATA / docs/design.md 里的
+    三位数「N 道」与自建题口径必须与 manifest 一致；design.md 的许可表必须把自建写成
+    主测 N + 全量 M = v1 + 插件压测。"""
     bad = []
     try:
         c = task_counts(pkg)
@@ -141,6 +200,116 @@ def check_counts(pkg):
         for need in sorted(required):
             if str(need) not in text:
                 bad.append(f"{rel} 没有写到 {need} 这个口径数（随包 {c['shipped']} / 候选池 {c['pool']} / 完整 {c['full']}）")
+        bad += _self_count_errors(rel, text, c)
+        # 表格式「自建（…） | 64 |」也要与自建总数一致
+        for m in re.finditer(r"^\|[^|\n]*自建[^|\n]*\|\s*(\d+)\s*\|", text, re.M):
+            if int(m.group(1)) != c["self"]:
+                bad.append(f"{rel} 自建题表格写的是 {m.group(1)}，实际是 {c['self']}（v1 {c['self_v1']} + 插件压测 {c['self_plugin']}）")
+    try:
+        design = _read(pkg, "docs/design.md")
+    except OSError as ex:
+        bad.append(f"读不到 docs/design.md：{ex}")
+    else:
+        bad += _self_count_errors("docs/design.md", design, c)
+        row = next((ln for ln in design.splitlines() if re.match(r"^\|\s*自建题\s*\|", ln)), None)
+        if row is None:
+            bad.append("docs/design.md 的许可表缺少「| 自建题 |」一行")
+        else:
+            nums = {int(x) for x in re.findall(r"(?<![A-Za-z0-9.])(\d+)(?![A-Za-z0-9.])", row)}
+            allowed_self = {c["self_main"], c["self"], c["self_v1"], c["self_plugin"]}
+            if nums - allowed_self:
+                bad.append(f"docs/design.md 的自建题一行写了 {sorted(nums - allowed_self)}，与口径不符"
+                           f"（主测自建 {c['self_main']} / 全量 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']}）")
+            for need, label in ((c["self_main"], "主测自建题数"), (c["self"], "自建全量"),
+                                (c["self_v1"], "自建 v1 题数"), (c["self_plugin"], "插件压测题数")):
+                if need not in nums:
+                    bad.append(f"docs/design.md 的自建题一行没有写到{label} {need}")
+    return bad
+
+
+_UNTIL_RX = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+
+
+def _fnmatch(name, pattern):
+    import fnmatch
+    return fnmatch.fnmatchcase(str(name), str(pattern))
+
+
+def _version_key(text):
+    """把 X.Y.Z[-pre] 变成可比较的键：预发布版本小于同号正式版。返回 None 表示不是合法版本号。"""
+    m = _UNTIL_RX.match(str(text or "").strip())
+    if not m:
+        return None
+    major, minor, patch, pre = m.groups()
+    if pre is None:
+        return (int(major), int(minor), int(patch), 1, ())
+    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.-]", pre) if p)
+    return (int(major), int(minor), int(patch), 0, parts)
+
+
+def check_fidelity_allow(pkg, dsh_version=None):
+    """审计 MT-F4：预设保真放行表每条 allow / absent_allow 必须写 reason 和 until；until 必须是 X.Y.Z 版本号，
+    DSH 版本命名空间（不是包 VERSION）。过期判定以实际 DSH 版本为准（运行时 load_policy 负责）；
+    这里只在显式给定 dsh_version 时按同一语义（current >= until 即到期）复查，不拿包 VERSION 比较。"""
+    bad = []
+    path = os.path.join(pkg, "bench", "fidelity_allow.yml")
+    try:
+        import yaml
+    except ImportError:
+        return ["缺少 PyYAML，无法校验 bench/fidelity_allow.yml（pip install -r requirements.txt）"]
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+    except OSError as ex:
+        return [f"读不到 bench/fidelity_allow.yml：{ex}"]
+    except yaml.YAMLError as ex:
+        return [f"bench/fidelity_allow.yml 不是合法 YAML：{ex}"]
+    sections = (doc or {}).get("sections") if isinstance(doc, dict) else None
+    if not isinstance(sections, list) or not sections:
+        return ["bench/fidelity_allow.yml 里没有任何 sections"]
+    seen_ids = set()
+    current = _version_key(dsh_version) if dsh_version is not None else None
+    for i, sec in enumerate(sections):
+        if not isinstance(sec, dict):
+            bad.append(f"fidelity_allow.yml sections[{i}] 不是映射")
+            continue
+        sid = str(sec.get("id") or f"sections[{i}]")
+        if not str(sec.get("id") or "").strip():
+            bad.append(f"fidelity_allow.yml sections[{i}] 缺少 id")
+        elif sid in seen_ids:
+            bad.append(f"fidelity_allow.yml 的节 id 重复：{sid}")
+        seen_ids.add(sid)
+        versions = sec.get("versions")
+        if not isinstance(versions, list) or not versions or not all(isinstance(v, str) and v.strip() for v in versions):
+            bad.append(f"fidelity_allow.yml 节 {sid} 缺少非空的 versions 列表")
+            versions = []
+        # dsh_version 与这一节无关时不按它判过期，由运行时 load_policy 负责选节
+        check_sec = current is not None and any(_fnmatch(str(dsh_version), v) for v in versions)
+        for table in ("allow", "absent_allow"):
+            entries = sec.get(table)
+            if entries is None:
+                continue
+            if not isinstance(entries, dict):
+                bad.append(f"fidelity_allow.yml 节 {sid} 的 {table} 不是映射")
+                continue
+            for rid, ent in sorted(entries.items()):
+                where = f"放行表 {sid} 的 {table}.{rid}"
+                if not isinstance(ent, dict):
+                    bad.append(f"{where} 必须是带 reason 与 until 的映射")
+                    continue
+                if not str(ent.get("reason") or "").strip():
+                    bad.append(f"{where} 没写理由（reason）")
+                until = ent.get("until")
+                if until is None or (isinstance(until, str) and not until.strip()):
+                    bad.append(f"{where} 没写复核/到期版本（until）")
+                    continue
+                ukey = _version_key(until)
+                if ukey is None:
+                    bad.append(f"{where} 的 until={until!r} 不是合法版本号（应为 X.Y.Z，可带 -pre）")
+                    continue
+                if check_sec and current >= ukey:
+                    bad.append(f"{where} 的 until={until} 已过期：当前 DSH {dsh_version} 已到复核版本"
+                               "（until 是复核版本上限，当前版本 >= until 即到期，须复核并更新放行表）")
     return bad
 
 
@@ -190,11 +359,12 @@ def require_ci_green(pkg, sha, repo, token, api="https://api.github.com"):
     return ci_verdict(ci_expected_jobs(pkg), runs, jobs, sha)
 
 
-def check_pkg(pkg, z=None):
+def check_pkg(pkg, z=None, release=False):
     bad = []
-    bad += check_versions(pkg)
+    bad += check_versions(pkg, release=release)
     bad += check_licenses(pkg, z)
     bad += check_counts(pkg)
+    bad += check_fidelity_allow(pkg)
     sys.path.insert(0, os.path.join(pkg, "bench"))
     import answers, prompting
     tasks = os.path.join(pkg, "tasks")
@@ -284,7 +454,7 @@ def main():
     bad = []
     if z is not None:
         bad += check_zip(a.zip)
-    bad += check_pkg(a.pkg, z)
+    bad += check_pkg(a.pkg, z, release=a.release)
     for b in bad[:20]:
         print("  ✘ " + b)
     print("打包体检：" + ("通过" if not bad else f"{len(bad)} 个问题"))

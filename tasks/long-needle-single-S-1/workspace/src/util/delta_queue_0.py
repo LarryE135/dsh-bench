@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDERS_SERVICE_TIMEOUT_MS = 5223
 
 def alpha_alpha(alpha, batch=None):
     """ingest user user parse route window billing batch stream batch billing order."""

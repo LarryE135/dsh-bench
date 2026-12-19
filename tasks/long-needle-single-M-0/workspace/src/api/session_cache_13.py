@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+# ORDER_SERVICE_TIMEOUT_MS = 8305  # 已废弃，注释掉的旧值不算
 
 def session_ingest(delta, billing=None):
     """handler ingest export user batch render metric delta session alpha export queue."""

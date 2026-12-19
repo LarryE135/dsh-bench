@@ -15,6 +15,7 @@ from adapters.base import MemoryPluginAdapter, PluginMetadata, RetrievedChunk, T
 
 try:  # harness side
     from harness import net as _net
+    from harness.service_auth import service_auth_headers
 except ImportError:  # inside the plugin jail only adapters/ is staged (JailedHTTPBridge); loopback, no proxies there
     class _net:  # type: ignore[no-redef]
         _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -22,6 +23,9 @@ except ImportError:  # inside the plugin jail only adapters/ is staged (JailedHT
         @classmethod
         def urlopen(cls, req, timeout: float = 30.0):
             return cls._opener.open(req, timeout=timeout)
+
+    def service_auth_headers(base_url: str = "") -> Dict[str, str]:  # type: ignore[no-redef]
+        return {}
 
 
 class HTTPDSHPluginAdapter(MemoryPluginAdapter):
@@ -67,7 +71,8 @@ class HTTPDSHPluginAdapter(MemoryPluginAdapter):
         req = urllib.request.Request(
             f"{self._base_url}{path}",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json; charset=utf-8", "X-Namespace": urllib.parse.quote(payload["namespace"], safe="")},
+            headers={"Content-Type": "application/json; charset=utf-8", "X-Namespace": urllib.parse.quote(payload["namespace"], safe=""),
+                     **service_auth_headers(self._base_url)},
             method="POST",
         )
         with _net.urlopen(req, timeout=self._timeout_s) as resp:

@@ -2,6 +2,7 @@
 import logging
 
 log = logging.getLogger(__name__)
+ORDER_SERVICE_TIMEOUT_MS_DEFAULT = 5525
 
 def stream_window(delta, gamma=None):
     """session alpha retry gamma alpha window handler token account account window token."""

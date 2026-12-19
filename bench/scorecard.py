@@ -16,7 +16,9 @@
      难度加权时 w_i = 0.5 + (1 − p_i)，p_i 是标准臂预跑时该题答对率（与报告同一口径过滤，且题目指纹要对得上）——
      简单题权重 0.5（仍计分，作防退化底座），最难题 1.5。
   3. 轴分区间：在轴内对“题”做 bootstrap（2000 次），取 --conf 水平的分位。
-  4. 维度分 = 该维度下各轴分的等权平均；综合分 = 4 个内置维度分的等权平均（各 25%，不按题数加权）。
+  4. 维度分 = 该维度下各轴分的等权平均；综合分 = 本次有题的内置维度分的等权平均（不按题数加权）。
+     完整 v1-core 覆盖 4 个内置维度时每维各 25%；某批题只覆盖部分内置维度时，只在有题的维度间等权
+     （例如 plugin-stress 只有「编程」「日常办公」两维时各 50%），没有题的维度不参与、也不按 0 计。
      --suite-dir 挂载的外部套件单列一行，不并入综合分（只有外部套件、没有内置维度时，综合分就是外部套件分）。
   5. 相对标准：Δ轴分 = A(k,臂) − A(k,标准)，用“配对” bootstrap（同一批题同时重抽）给题级区间，另给按独立题簇重抽的簇级区间；
      --adjust holm/bonferroni 时给出校正后的 p 值（H0：Δ=0），区间放宽到 Bonferroni 水平；默认不校正并在报告中标明。
@@ -135,7 +137,8 @@ def _flip_p(groups, sa, sb, weights):
 
 def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin=5.0, clusters=None, external=False):
     """scores: arm -> {task_or_(task,sha): s}；返回轴分/区间/Δ/维度分/综合分。
-    综合分只由 4 个内置维度等权平均；外部套件单列在 external，不并入综合分（审计 S-16）。
+    综合分只由本次有题的内置维度等权平均（完整四维时各 25%；只覆盖部分维度时按实际有题的维度等权，不按题数加权）；
+    外部套件单列在 external，不并入综合分（审计 S-16）。
     Δ 区间默认 conf 水平、不校正；adjust=holm/bonferroni 时区间放宽到 Bonferroni 水平 1−(1−conf)/(轴数×候选臂数)，
     并给出校正后的 p 值（独立簇双侧符号翻转检验）。"""
     rng = random.Random(SEED)
@@ -267,10 +270,15 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
     others = [a for a in arms if a != base and a in res["delta"]]; h = 0.8 / max(len(others), 1)
     for j, arm in enumerate(others):
         ys = [i + (j - (len(others) - 1) / 2) * h for i in range(len(axes))]
-        d = [res["delta"][arm][a][0] for a in axes]
-        lo = [res["delta"][arm][a][0] - res["delta"][arm][a][1][0] for a in axes]
-        hi = [res["delta"][arm][a][1][1] - res["delta"][arm][a][0] for a in axes]
-        bx.errorbar(d, ys, xerr=[lo, hi], fmt="o", color=colors.get(arm), capsize=3, ms=5, lw=1.4, label=arm)
+        labelled = False
+        for a, y in zip(axes, ys):
+            val, ci = res["delta"][arm][a]
+            if ci and all(isinstance(x, (int, float)) and math.isfinite(x) for x in ci):
+                bx.errorbar([val], [y], xerr=[[val - ci[0]], [ci[1] - val]], fmt="o", color=colors.get(arm),
+                            capsize=3, ms=5, lw=1.4, label=(None if labelled else arm))
+            else:
+                bx.plot([val], [y], "o", color=colors.get(arm), ms=5, label=(None if labelled else arm))
+            labelled = True
     bx.axvline(0, color="#444", lw=1); bx.axvline(-margin, color="#d62728", lw=1, ls=":", label=f"非劣效界限 −{margin:g}（仅参考，主终点见报告）")
     bx.set_yticks(range(len(axes))); bx.set_yticklabels(axes); bx.set_ylim(len(axes) - 0.5, -0.5)
     bx.set_xlabel(f"相对「{base}」的分差（分，点 = 估计值，横线 = {dconf:.1%} 区间；{ADJUST_LABEL.get(adj.get('method', 'none'))}）")
@@ -282,7 +290,10 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
             _cur = _an.CUR
         except Exception:
             _cur = ""
-        txt = "   ".join(f"{a}: 费用×{cost[a]['cost_ratio']:.2f}  性价比 {cost[a]['value_index']:.2f}" for a in others if a in cost) + "　（单位 %s；费用比只算两臂都记到账的题，漏记不计）" % _cur
+        txt = "   ".join(
+            f"{a}: 费用×{cost[a]['cost_ratio']:.2f}  性价比 "
+            + (f"{cost[a]['value_index']:.2f}" if cost[a].get("value_index") is not None else "-")
+            for a in others if a in cost) + "　（单位 %s；费用比只算两臂都记到账的题，漏记不计）" % _cur
         fig.text(0.5, 0.015, txt, ha="center", fontsize=9, color="#333")
     fig.suptitle(title, fontsize=14, y=0.99)
     fig.tight_layout(rect=(0, 0.04, 1, 0.96)); fig.savefig(out_png); plt.close(fig)
@@ -309,7 +320,9 @@ def table_md(res, base, cost=None):
     if cost:
         label = "标准" if base == "std" else base
         L.append(f"| 费用比（÷{label}） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
-        L.append("| 性价比指数 | | " + " | ".join(f"{cost[a]['value_index']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
+        L.append("| 性价比指数 | | " + " | ".join(
+            (f"{cost[a]['value_index']:.2f}" if cost[a].get("value_index") is not None else "-") if a in cost
+            else ("1.00" if a == base else "-") for a in arms) + " |")
     adj = res.get("adjust") or {}
     if res.get("delta_info"):
         method = adj.get("method", "none")
@@ -324,9 +337,13 @@ def table_md(res, base, cost=None):
                 it = info.get(a)
                 if not it:
                     continue
-                cc = it["cluster_ci"]
-                L.append(f"| {a} | {arm} | {it['delta']:+.1f} | [{it['ci'][0]:+.1f}, {it['ci'][1]:+.1f}] | "
-                         + (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc else "簇不足") + f" | {it['p']:.5g} | {it['p_adj']:.5g} |")
+                cc = it["cluster_ci"]; ci = it["ci"]
+                ci_txt = (f"[{ci[0]:+.1f}, {ci[1]:+.1f}]" if ci and all(math.isfinite(x) for x in ci)
+                          else "不可估计（遍次未对齐）")
+                cc_txt = (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc and all(math.isfinite(x) for x in cc) else "不可估计")
+                p_txt = f"{it['p']:.5g}" if it.get("p") is not None else "-"
+                pa_txt = f"{it['p_adj']:.5g}" if it.get("p_adj") is not None else "-"
+                L.append(f"| {a} | {arm} | {it['delta']:+.1f} | {ci_txt} | {cc_txt} | {p_txt} | {pa_txt} |")
     L.append("")
     L.append(f"> {READING_NOTE}")
     return "\n".join(L) + "\n"
@@ -394,6 +411,7 @@ def main():
     external = False
     cost_ratio = {}
     covered_items = {}
+    misaligned_arms = set()
     notes = []
     if a.demo:
         recs, cost_ratio = demo_data()
@@ -447,6 +465,10 @@ def main():
             common_set = shared.intersection(common)
             aligned, _ = analyze.complete_repeats(common_set, A, B, config, arm, a.base, requested,
                                                   a.baseline, excluded)
+            if len(aligned) != len(common_set):
+                misaligned_arms.add(arm)
+                notes.append(f"{arm} 与 {a.base} 有 {len(common_set) - len(aligned)}/{len(common_set)} 道共同题的遍次未对齐或未按计划完成；"
+                             "评分卡仍列出观测分差，但该臂的区间、p 值与性价比不作配对推断。")
             ccom = analyze.billed_items(aligned, A, B)
             if len(ccom) < len(common_set):
                 notes.append(f"{arm} 与 {a.base} 的费用比较仅含遍次对齐且各遍记账完整的 {len(ccom)}/{len(common_set)} 题。")
@@ -480,9 +502,14 @@ def main():
         for n in notes:
             print(f"  {n}")
         return 1
+    for arm in misaligned_arms:
+        for info in (res.get("delta_info") or {}).get(arm, {}).values():
+            info.update({"ci": None, "cluster_ci": None, "p": None, "p_adj": None, "paired_inference": False})
+        for _ax, (d, _ci) in list((res.get("delta") or {}).get(arm, {}).items()):
+            res["delta"][arm][_ax] = (d, None)
     cost = {}
     for arm, cr in cost_ratio.items():
-        if cr is None or cr <= 0 or a.base not in scores:
+        if cr is None or cr < 0 or a.base not in scores:
             continue
         paired_scores = res["overall"]
         if arm in covered_items:
@@ -490,9 +517,13 @@ def main():
             subset = {name: {key: scores[name][key] for key in items} for name in (arm, a.base)}
             paired_scores = compute(subset, weights, a.base, n_boot=1, conf=a.conf, margin=a.margin,
                                     clusters=clusters, external=external)["overall"]
-        if paired_scores[a.base] > 0:
-            cost[arm] = {"cost_ratio": cr, "value_index": paired_scores[arm] / paired_scores[a.base] / cr,
-                         "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
+        base_score = paired_scores[a.base]
+        value_index = (paired_scores[arm] / base_score / cr) if (base_score > 0 and cr > 0) else None
+        cost[arm] = {"cost_ratio": cr, "value_index": value_index,
+                     "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
+        if value_index is None:
+            why = "配对基准得分为 0" if base_score <= 0 else "候选费用为 0"
+            notes.append(f"{arm} 的费用比 {cr:.2f} 可计算并保留；性价比指数因{why}不可定义，显示为 -。")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     title = "DSH-Bench 多维能力评分卡" + ("（模拟数据示例，非真实结果）" if a.demo else "")
     try:  # matplotlib 是可选依赖：没装也要出 md/json，不能让报告整份失败
