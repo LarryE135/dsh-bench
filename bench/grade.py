@@ -850,12 +850,19 @@ def _hidden_json(tdir, rel):
 def _run_with_rerun(sess, argv, cwd, stdin, limit, **kw):
     """跑一次；墙钟超时就单独重跑一次（墙钟上限放宽到 limit×3），按 CPU 时间判定（下游 #1）。
     返回 (结果, 超时信息或 None)。超时信息写进 detail：是否超时、用时、时限、重跑结果。"""
-    r = sess.run(argv, cwd, stdin=stdin, timeout=limit, **kw)
+    def run(timeout):
+        r = sess.run(argv, cwd, stdin=stdin, timeout=timeout, **kw)
+        if r.get("launch_error"):
+            # 解释器没有启动，不能把环境故障记为答卷错误或超时。
+            raise RuntimeError(r.get("err") or "grader process launch failed")
+        return r
+
+    r = run(limit)
     if not r.get("timeout"):
         return r, None
     info = {"first_wall_s": r.get("wall"), "first_cpu_s": r.get("cpu"), "limit_s": limit,
             "first_cpu_unreliable": bool(r.get("cpu_unreliable"))}
-    r2 = sess.run(argv, cwd, stdin=stdin, timeout=round(limit * RERUN_WALL_FACTOR, 3), **kw)
+    r2 = run(round(limit * RERUN_WALL_FACTOR, 3))
     info.update(rerun_wall_s=r2.get("wall"), rerun_cpu_s=r2.get("cpu"), rerun_timeout=bool(r2.get("timeout")),
                 rerun_cpu_unreliable=bool(r2.get("cpu_unreliable")))
     # 审计 G-F03：只有能可靠统计整棵进程树（含后代）的 CPU 且未超限才放行；cpu=None / 不可靠 / 有残留后代
@@ -3482,10 +3489,14 @@ def g_ssb_cells(task, tdir, rdir):
         return result(False, reason=f"交付文件不可信：{why}", untrusted_deliverable=why)
     # 金标准从隐藏快照（内存）读，不落盘、不进容器文件系统（审计 G-F04）
     wg = openpyxl.load_workbook(io.BytesIO(_hidden_bytes(tdir, f"golden.{ext}")), data_only=True)
-    wo = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
     inp = os.path.join(tdir, "workspace", f"input.{ext}")
     wi = openpyxl.load_workbook(inp, data_only=True) if os.path.isfile(inp) else None
-    uncomputed = _formula_without_cache(raw, wo)
+    # 仅把答卷解析失败算作答错。题库或金标准损坏仍须报判分器故障。
+    try:
+        wo = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+        uncomputed = _formula_without_cache(raw, wo)
+    except Exception as ex:
+        return result(False, reason=f"invalid output workbook: {type(ex).__name__}")
     bad, total, changed, relevant = [], 0, 0, 0
     for sh, rng in _ranges(task["answer_position"], task.get("answer_sheet") or wg.sheetnames[0]):
         if sh not in wo.sheetnames:
@@ -3521,13 +3532,20 @@ def _exp(tdir):
     return json.loads(_hidden_bytes(tdir, "expected.json").decode("utf-8"))
 
 
-def _csv(p):
-    t = read(p)
-    return None if t is None else [r for r in csv.reader(t.splitlines()) if any(c.strip() for c in r)]
+def _csv(rdir, filename):
+    raw, _ = _deliverable_bytes(rdir, filename, limit=4 << 20)
+    if raw is None:
+        return None
+    try:
+        # splitlines 会把引号内的换行吞掉，使两行内容意外拼成正确答案。
+        stream = io.StringIO(decode_text(raw), newline="")
+        return [r for r in csv.reader(stream, strict=True) if any(c.strip() for c in r)]
+    except csv.Error:
+        return None
 
 
 def g_csv_rows(task, tdir, rdir):
-    e = _exp(tdir); rows = _csv(os.path.join(rdir, e["file"]))
+    e = _exp(tdir); rows = _csv(rdir, e["file"])
     if not rows:
         return result(False, reason="missing/empty " + e["file"])
     hdr = [c.strip() for c in rows[0]]; body = [[c.strip() for c in r] for r in rows[1:]]
@@ -3655,6 +3673,12 @@ def g_config(task, tdir, rdir):
     return result(got == e["ini"], hit, diffs=diffs[:5], extra=extra_keys[:5])
 
 
+def _rounded_value(value, expected, places):
+    # 只容忍写入 XLSX 和求和的浮点误差，不能放过题面要求的末位差异。
+    return (type(value) in (int, float)
+            and math.isclose(value, round(expected, places), rel_tol=0, abs_tol=1e-8))
+
+
 def g_budget(task, tdir, rdir):
     import openpyxl
     e = _exp(tdir)
@@ -3662,20 +3686,21 @@ def g_budget(task, tdir, rdir):
     if raw is None:
         return result(False, reason=("no output file" if why == "missing" else f"交付文件不可信：{why}"))
     try:
-        ws = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)[e["sheet"]]
+        # 题面要求数值，带缓存结果的公式也不是数值交付。
+        ws = openpyxl.load_workbook(io.BytesIO(raw), data_only=False)[e["sheet"]]
     except Exception as ex:
         return result(False, reason=str(ex)[:100])
     tot = {(c, m): v for c, m, v in e["tot"]}; errs, n = [], 0
     def chk(r, c, want):
         nonlocal n; n += 1; v = ws.cell(r, c).value
-        if not isinstance(v, (int, float)) or abs(v - want) > 0.011:
-            errs.append((r, c, v, round(want, 2)))
+        if not _rounded_value(v, want, 2):
+            errs.append((r, c, str(v)[:100], round(want, 2)))
     def label(row, col, expected):
         nonlocal n
         n += 1
         value = ws.cell(row, col).value
         if value != expected:
-            errs.append((row, col, value, expected))
+            errs.append((row, col, str(value)[:100], expected))
     for col, title in enumerate(["类别", *[f"{m}月" for m in range(1, 7)], "合计"], 1):
         label(1, col, title)
     for i, cat in enumerate(e["cats"]):
@@ -3691,25 +3716,48 @@ def g_budget(task, tdir, rdir):
     return result(not errs, 1 - len(errs) / n, errs=errs[:5])
 
 
+def _answer_object(rdir, filename):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        for key in obj:
+            key.encode("utf-8")  # 诊断会写入 UTF-8 账本，拒绝孤立的代理码位。
+        return obj
+
+    def finite(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("non-finite JSON number")
+        return value
+
+    raw, why = _deliverable_bytes(rdir, filename, limit=4 << 20)
+    if raw is None:
+        raise ValueError(why)
+    obj = json.loads(decode_text(raw), object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
+    if not isinstance(obj, dict):
+        raise ValueError("top-level JSON is not an object")
+    return obj
+
+
 def g_json_eq(task, tdir, rdir):
     e = _exp(tdir)
     try:
-        got = json.loads(read(os.path.join(rdir, e["file"])))
-    except Exception as ex:
+        got = _answer_object(rdir, e["file"])
+    except (ValueError, TypeError, RecursionError) as ex:
         return result(False, reason=str(ex)[:100])
-    keys = list(e["json"]); hit = sum(got.get(k) == e["json"][k] for k in keys) / len(keys)
-    return result(hit == 1, hit, got=got)
+    keys = list(e["json"])
+    wrong = [k for k in keys if k not in got or not _json_eq(got[k], e["json"][k])]
+    return result(not wrong, 1 - len(wrong) / max(len(keys), 1), wrong=wrong[:5])
 
 
 def g_json_strict(task, tdir, rdir):
     """严格 JSON 等价判分：拒绝多余顶层键并区分 bool 与 int（用于新批次套件）。"""
     e = _exp(tdir)
     try:
-        got = json.loads(read(os.path.join(rdir, e["file"])))
-    except Exception as ex:
+        got = _answer_object(rdir, e["file"])
+    except (ValueError, TypeError, RecursionError) as ex:
         return result(False, reason=str(ex)[:100])
-    if not isinstance(got, dict):
-        return result(False, reason="top-level JSON is not an object")
     exp = e["json"]
     keys = list(exp)
     hit = sum(_json_eq(got.get(k), exp[k]) for k in keys if k in got) / max(len(keys), 1)
@@ -3721,14 +3769,16 @@ def g_json_strict(task, tdir, rdir):
 
 
 def g_units(task, tdir, rdir):
-    e = _exp(tdir); rows = _csv(os.path.join(rdir, e["file"]))
+    e = _exp(tdir); rows = _csv(rdir, e["file"])
     if not rows:
         return result(False, reason="missing")
     ok_hdr = [c.strip() for c in rows[0]] == ["sku", "weight_kg", "price_per_kg"]; good = 0
     for want, got in zip(e["units"], rows[1:]):
         try:
-            good += got[0].strip() == want[0] and abs(float(got[1]) - want[1]) <= 0.0011 and abs(float(got[2]) - want[2]) <= 0.011
-        except Exception:
+            good += (len(got) == 3 and got[0].strip() == want[0]
+                     and _rounded_value(float(got[1]), want[1], 3)
+                     and _rounded_value(float(got[2]), want[2], 2))
+        except ValueError:
             pass
     return result(ok_hdr and good == len(e["units"]) == len(rows) - 1, good / len(e["units"]),
                   header_ok=ok_hdr, n_exp=len(e["units"]), n_got=len(rows) - 1)
@@ -3795,10 +3845,10 @@ def g_chain(task, tdir, rdir):
     texts = list(got.values()) + [read(os.path.join(rdir, f)) or "" for f in ("REPORT.md", "progress.log", "table.csv", "config.json")]
     checks["newline_end"] = all(v.endswith("\n") for v in texts if v)
     try:
-        checks["config"] = json.loads(read(os.path.join(rdir, "config.json"))) == e["config"]
-    except Exception:
+        checks["config"] = _json_eq(_answer_object(rdir, "config.json"), e["config"])
+    except (ValueError, TypeError, RecursionError):
         checks["config"] = False
-    tb = _csv(os.path.join(rdir, "table.csv")) or []
+    tb = _csv(rdir, "table.csv") or []
     checks["table"] = [[c.strip() for c in r] for r in tb] == e["table"]
     rep = [l.strip() for l in (read(os.path.join(rdir, "REPORT.md"), "") or "").splitlines() if l.strip()]
     checks["passcode_first_line"] = bool(rep) and rep[0] == e["report"][0]

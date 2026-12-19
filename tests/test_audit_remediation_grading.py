@@ -246,6 +246,25 @@ def test_gf02_js_helpers():
     assert grade._js_mode("test('x', () => { setTimeout(() => {}, 1); });") == "inproc"
 
 
+def test_missing_node_is_a_grader_error(tmp_path, monkeypatch):
+    tid = "code-poly-javascript-beer-song"
+    monkeypatch.setattr(grade.LocalRunner, "node", lambda self: str(tmp_path / "absent-node"))
+    work = answer_dir(tmp_path, tid, ref_files(tid))
+    result = grade.grade(str(TASKS / tid), str(work))
+    assert "launch failed" in result["detail"]["grader_error"]
+
+
+def test_failed_launch_on_rerun_is_not_a_timeout():
+    class Session:
+        def run(self, *args, **kwargs):
+            if kwargs["timeout"] == 1:
+                return {"timeout": True}
+            return {"timeout": False, "launch_error": True, "err": "launch failed"}
+
+    with pytest.raises(RuntimeError, match="launch failed"):
+        grade._run_with_rerun(Session(), ["python"], ".", None, 1)
+
+
 def test_gf02_js_rpc_blocks_global_test_wrapper(tmp_path):
     tid = "code-poly-javascript-beer-song"
     ref = ref_files(tid)
