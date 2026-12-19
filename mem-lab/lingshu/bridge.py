@@ -28,9 +28,10 @@ class Session:
         if path == "/ingest":
             return self.adapter.ingest(data)
         if path == "/maintain":
-            return self.adapter.maintain(data["subject_id"], data["logical_time"])
+            return self.adapter.maintain(data["subject_id"], data["logical_time"], session_id=data.get("session_id"))
         if path == "/retrieve":
-            result = self.adapter.retrieve(data["subject_id"], data["query"], data["budget_tokens"])
+            result = self.adapter.retrieve(data["subject_id"], data["query"], data["budget_tokens"],
+                                           session_id=data.get("session_id"))
             # Keep raw candidates for local inspection only. Even a budget-trimmed
             # peer candidate invalidates the entire response.
             if result.get("ok") is not True or result.get("boundary_ok") is not True:

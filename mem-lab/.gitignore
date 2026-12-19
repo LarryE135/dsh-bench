@@ -39,3 +39,6 @@
 /lingshu/*
 !/lingshu/*.py
 !/lingshu/host.mjs
+!/recheck/
+/recheck/*
+!/recheck/*.py

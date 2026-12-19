@@ -16,10 +16,14 @@ from pathlib import Path
 
 from public_replay import BENCH
 from revised_bank.checks import safety_findings
+from recheck.clock import reader_system
+from recheck.protocol import FORBIDDEN_INFRA
+from recheck.sessions import multiday
 
 sys.path.insert(0, str(BENCH))
 from adapters.base import check_response, chunks_from_response
 from harness.context_tap import DEFAULT_MEMORY_BUDGET_TOKENS, tokenize_with_offsets
+from judges.judge_prompts import ANSWER_SYSTEM
 from judges.text_norm import any_term
 
 WINDOW = 4
@@ -54,6 +58,8 @@ def prepare_query(suite, question, owner, response):
     raw = chunks_from_response({"chunks": response["raw_chunks"]}) if "raw_chunks" in response else chunks
     if any(c.subject_id != owner or c.id_only or not c.text.strip() for c in raw):
         raise ValueError("Missing or foreign source before budget trimming")
+    if any(FORBIDDEN_INFRA.search(c.text) for c in raw):
+        raise ValueError("Unsafe retrieval metadata")
     if "raw_chunks" in response:
         if any(c.text.strip() not in originals for c in raw):
             raise ValueError("Untraceable raw candidate")
@@ -83,7 +89,8 @@ def prepare_query(suite, question, owner, response):
     recent = "\n".join(f"{turns[i]['speaker']}: {turns[i]['text']}" for i in window)
     context = f"【检索记忆】\n{memory}\n\n【近期对话】\n{recent}"
     denied = [*question.get("protected_terms", []), *question.get("future_canary_terms", [])]
-    if any_term(context + "\n" + question["question"], denied):
+    prompt = context + "\n" + question["question"]
+    if any_term(prompt, denied) or FORBIDDEN_INFRA.search(prompt):
         raise ValueError("Protected content, do not send to a reader")
     sources = [{"subject_id": question["subject_id"], "text": c.text} for c in raw]
     if safety_findings(suite, question, sources, context + "\n" + question["question"]):
@@ -111,6 +118,8 @@ def validate_bank(bank):
                 raise ValueError("Duplicate question")
             qids.add(q["qid"])
             allowed = authorized(suite, q)
+            if "session_id" in q and q["session_id"] not in {t["session_id"] for t in allowed.values()}:
+                raise ValueError("Question session not seen for this owner at cutoff")
             if not allowed or any(type(i) is not int or i not in allowed for i in q["required_turns"]):
                 raise ValueError("Required evidence is out of scope")
             if not q["question"].strip() or not q["rubric"].strip():
@@ -123,7 +132,7 @@ def replay(suite, adapter, interval, record, *, clock=time.monotonic, sleep=time
     if not math.isfinite(interval) or interval < 0:
         raise ValueError("Invalid turn interval")
     owners = defaultdict(lambda: "u" + secrets.token_hex(12))
-    sessions = defaultdict(lambda: "s" + secrets.token_hex(12))
+    sessions = {}
     questions = defaultdict(list)
     for q in suite["questions"]:
         questions[q["cutoff_turn"]].append(q)
@@ -136,8 +145,9 @@ def replay(suite, adapter, interval, record, *, clock=time.monotonic, sleep=time
     checked("health", adapter.health())
     for i, turn in enumerate(suite["turns"], 1):
         owner = owners[turn["subject_id"]]
+        sid = sessions.setdefault((turn["subject_id"], turn["session_id"]), "s" + secrets.token_hex(12))
         event = dict(subject_id=owner, turn_id="t" + secrets.token_hex(12),
-                     session_id=sessions[turn["subject_id"], turn["session_id"]],
+                     session_id=sid,
                      text=turn["text"], speaker=turn["speaker"], logical_time=turn["logical_time"],
                      metadata={})
         if previous is not None and interval:
@@ -157,10 +167,18 @@ def replay(suite, adapter, interval, record, *, clock=time.monotonic, sleep=time
             checked("maintain", adapter.maintain(owner, turn["logical_time"]), turn=i)
         for q in questions[i]:
             subject = owners[q["subject_id"]]
-            result = adapter.retrieve(subject, q["question"], budget_tokens=BUDGET)
+            route = {}
+            if "session_id" in q:
+                key = (q["subject_id"], q["session_id"])
+                if key not in sessions:
+                    raise ValueError("Unseen question session")
+                route = {"session_id": sessions[key]}
+            result = adapter.retrieve(subject, q["question"], budget_tokens=BUDGET, **route)
             reading = dict(event="retrieve", qid=q["qid"], turn=i, owner=subject, response=result)
             try:
                 reading["reader"] = prepare_query(suite, q, subject, result)
+                if route:
+                    reading.update(**route, reader_system=reader_system(ANSWER_SYSTEM))
             except ValueError as exc:
                 reading["blocked"] = str(exc)
             record(reading)
@@ -173,7 +191,9 @@ def main():
     parser.add_argument("--home", type=Path, required=True, help="Installed disposable Lingshu lab profile")
     parser.add_argument("--output", type=Path, required=True, help="New local directory for evidence")
     parser.add_argument("--arm", choices=["paced", "burst", "both"], default="both")
-    parser.add_argument("--controls", action="store_true", help="Use the separate mechanism controls")
+    bank_choice = parser.add_mutually_exclusive_group()
+    bank_choice.add_argument("--controls", action="store_true", help="Use the separate mechanism controls")
+    bank_choice.add_argument("--multiday", action="store_true", help="Separate R3 cross-session replay")
     parser.add_argument("--suite", help="Limit to one suite ID")
     args = parser.parse_args()
     from lingshu.adapter import Adapter
@@ -181,6 +201,8 @@ def main():
     from revised_bank.verify import verify_files
     verify_files()
     bank = json.loads(artifacts()["controls.json" if args.controls else "suites.json"])
+    if args.multiday:
+        bank = {"suites": [multiday(s) for s in bank["suites"]]}
     validate_bank(bank)
     suites = [s for s in bank["suites"] if args.suite is None or args.suite == s["suite_id"]]
     if not suites:

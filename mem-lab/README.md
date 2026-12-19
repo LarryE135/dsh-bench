@@ -13,6 +13,40 @@ python -m pip install "cryptography>=40"
 python -B -X utf8 -m unittest -v test_formal_readiness test_lab
 ```
 
+## R3 跨会话复查
+
+从 R2 核心题生成 12 套、65 题的跨会话对照。原话、问题、所需证据及查询截止点保持一致。每位用户每四轮切换会话并推进逻辑日期。导出时校验每条必要证据均属于本人、更早的会话和更早的逻辑日。实际回放无需等待数天，无法测量自然时间流逝带来的衰减。
+
+导出、校验与单元测试无需安装插件或取得旧实验数据。导出需要一个尚不存在的文件名。
+
+```powershell
+python -B -X utf8 -m recheck --output multiday.json
+python -B -X utf8 -m recheck --check multiday.json
+python -B -X utf8 -m unittest -v recheck.test_protocol
+```
+
+按下文配置灵枢实验环境后，可用以下命令单测第一套。检索显式指定已出现的本人会话。日志中的 `reader_system` 用于提示作答模型区分记录时钟与用户陈述的时间。原始候选及最终输入都会接受检查。本命令不向作答模型发送请求。
+
+```powershell
+python -B -X utf8 paired_recheck.py --multiday --arm paced --suite multi_r2_01 --home homes/pilot-lingshu --output runs/r3-lingshu
+```
+
+### 复验本地 2026-12-19 实验
+
+下列步骤仅适用于持有原始实验目录的评测方。设置 `DSH_MEM_LAB` 指向隔离实验目录，要求保留 `runs/r2-all-20261219`、`runs/memory-recheck-20261219`、`runs/r3-review-20261219`、对应工具和原路径。使用 Node.js 24 和启用断言的 Python。首次准备会在 R3 目录生成独立桥接文件。复验时校验来源、版本与摘要，保留 R2 封存内容。
+
+```powershell
+python -B -X utf8 -m recheck.live prepare
+python -B -X utf8 -m recheck.audit
+python -B -X utf8 -m recheck.verify_live
+python -B -X utf8 -m recheck.summary
+```
+
+- [历史复验](recheck/audit.py) 按原始词元顺序分别截取 256 和 1024 词元，再处理元数据。保留同一用户最近四轮。先核对完整候选集和 [ReMe 分片归属](recheck/notes.py)，再检查作答输入。结果表将必要事实值覆盖和完整原话覆盖分列。
+- [实机回放](recheck/live.py) 依赖原实验插件安装、隔离存储和对应的模型服务。每个主体均使用新实例。例如 `python -B -X utf8 -m recheck.live neo4j xs01 --attempt local1` 会创建独立尝试，可能产生模型费用。[复验清单](recheck/verify_live.py) 固定读取 57 组原始 `a1` 运行。Mnemon 的 61 会话单次写入探针由 `python -B -X utf8 -m recheck.probe` 单独生成，已有目录会拒绝重跑。
+- `direct` 表示按提问会话查询一次。`assisted` 仅用于 Fish、ROFM、Suzu，按当前会话及本人已出现的历史会话逐个检索、逐轮交错合并。补查会增加请求量，不计入直接检索结果。专用实例的隔离不能证明插件原生的共享租户隔离。
+- [作答复验](recheck/reader.py) 默认只核验已有回执。批次 `archive` 使用一般时间提示，`clock` 保持同一用户输入并明确禁止复述记录时钟，`replay` 在实机样本使用相同的严格规则。仅显式追加 `--execute` 才会向原作答服务补发缺失的诊断请求。汇总不执行盲评，不能据此改写正式分数。
+
 ## 灵枢回放与修订题库 R2
 
 这是公开题的工程复查。旧版 50 题和历史分数保持原样。R2 按 12 套回放共 241 条消息、65 道问题。按共享事实合并成 49 组，每组先求题位通过率，再等权平均。另 8 套 50 题只做机制对照。四条撤回后的追问不计入正向检索覆盖，单独核对撤回前的命中、指令回执、原始候选、作答输入和回答。无关记录应继续可读。拒答和空召回都不能单独证明删除。两名用户的各自票签和授权日程提供双向阳性对照。
