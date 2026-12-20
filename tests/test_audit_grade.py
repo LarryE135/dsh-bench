@@ -448,6 +448,83 @@ def test_g22_frac_only_counts_cells_that_should_change(tmp_path):
     assert judge(tid, d)["pass"] is True
 
 
+def test_broken_submission_is_not_a_grader_fault(tmp_path, monkeypatch):
+    tid = "office-ssb-37462"
+    d = answer_dir(tmp_path, tid, {"output.xlsx": b""})
+    score = judge(tid, d)
+    assert not score["pass"] and "grader_error" not in score["detail"]
+    monkeypatch.setattr(grade, "_hidden_bytes", lambda *args: b"")
+    assert "grader_error" in judge(tid, d)["detail"]
+
+
+@pytest.mark.parametrize("body", ["[]", "true", "null", '{"a": NaN}', '{"a": 1e400}', '{"a":1,"a":2}'])
+def test_malformed_json_is_an_ordinary_wrong_answer(tmp_path, body):
+    tid = "office-self-logs-0"
+    score = judge(tid, answer_dir(tmp_path, tid, {"answers.json": body}))
+    assert not score["pass"] and "grader_error" not in score["detail"]
+    json.dumps(score, allow_nan=False)
+
+
+@pytest.mark.parametrize("grader", [grade.g_json_eq, grade.g_json_strict])
+def test_json_must_be_complete_and_have_unambiguous_keys(tmp_path, monkeypatch, grader):
+    spec = {"file": "answers.json", "json": {"n": 1}}
+    monkeypatch.setattr(grade, "_exp", lambda _: spec)
+    path = tmp_path / spec["file"]
+    for body in ('{"n":false,"n":1}', '{"n":true}', '{"n":1,"\\ud800":2}',
+                 '{"n":1}'.ljust(4 << 20) + '[]'):
+        path.write_text(body, encoding="utf-8")
+        score = grader({}, tmp_path, tmp_path)
+        json.dumps(score, ensure_ascii=False).encode("utf-8")
+        assert not score["pass"]
+    path.write_text('{"n":1,"extra":2}', encoding="utf-8")
+    assert grader({}, tmp_path, tmp_path)["pass"] is (grader is grade.g_json_eq)
+
+
+def test_invalid_csv_fields_cannot_crash_grading_or_join_lines(tmp_path, monkeypatch):
+    spec = {"file": "out.csv", "header": ["id"], "rows": [["abcd"]]}
+    monkeypatch.setattr(grade, "_exp", lambda _: spec)
+    for value in ('"ab\ncd"', '"abcd', "x" * 200000):
+        (tmp_path / spec["file"]).write_text("id\n" + value, encoding="utf-8")
+        assert not grade.g_csv_rows({}, tmp_path, tmp_path)["pass"]
+
+
+def test_budget_precision_and_serializable_cell_errors(tmp_path, monkeypatch):
+    import datetime
+    import openpyxl
+    spec = {"file": "budget.xlsx", "sheet": "Summary", "cats": ["A"], "tot": [["A", 1, 1.0]]}
+    monkeypatch.setattr(grade, "_exp", lambda _: spec)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    ws.append(["类别", *[f"{m}月" for m in range(1, 7)], "合计"])
+    for label in ("A", "合计"):
+        ws.append([label, 1, 0, 0, 0, 0, 0, 1])
+    def assess():
+        wb.save(tmp_path / "budget.xlsx")
+        score = grade.g_budget({}, tmp_path, tmp_path)
+        json.dumps(score, allow_nan=False)
+        assert "grader_error" not in score["detail"]
+        return score["pass"]
+    ws["B2"] = 1.000000000001
+    assert assess()
+    for value in (1.01, 0.99, True, datetime.date(2026, 1, 1), datetime.time(1, 30)):
+        ws["B2"] = value
+        assert not assess()
+    ws["A1"] = datetime.date(2026, 1, 1)
+    assert not assess()
+
+
+@pytest.mark.parametrize("row,ok", [
+    ("1.000,10.00", True), ("1.001,10.00", False), ("1.000,10.01", False),
+    ("0.999,9.99", False), ("1.000,10.00,extra", False), ("nan,10.00", False),
+])
+def test_units_require_rounded_values_and_three_columns(tmp_path, monkeypatch, row, ok):
+    spec = {"file": "products.csv", "units": [["X", 1.0004, 10.004]]}
+    monkeypatch.setattr(grade, "_exp", lambda _: spec)
+    (tmp_path / spec["file"]).write_text("sku,weight_kg,price_per_kg\nX," + row, encoding="utf-8")
+    assert grade.g_units({}, tmp_path, tmp_path)["pass"] is ok
+
+
 # ------------------------------------------------------------------ G-05 / G-06 / G-19：自建题
 
 

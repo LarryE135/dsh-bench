@@ -113,6 +113,21 @@ class Planning(TestCase):
 
 
 class Inputs(TestCase):
+    def test_inconsistent_receipts_and_policy_outcomes(self):
+        op = Operation(1, "owner", "ingest", {})
+        for status in ("ACCEPT", "DEFER", "DUPLICATE"):
+            row = dict(ok=status != "DEFER", reason="policy", status=status, written=status == "ACCEPT",
+                       warmup_ok=True, recent_ok=True)
+            self.assertEqual(check_receipt("lingshu", "xs01", op, row), status.lower())
+            for extra in (dict(written=not row["written"]), dict(success=False), dict(pending=1),
+                          dict(recent_ok=0), dict(warmup_ok=None), dict(boundary_ok=False)):
+                with self.assertRaises(ValueError):
+                    check_receipt("lingshu", "xs01", op, dict(row, **extra))
+        for kind in ("reset", "ingest", "maintain", "retrieve"):
+            for extra in (dict(status="FAILED"), dict(success=False), dict(pending=1)):
+                with self.assertRaises(ValueError):
+                    check_receipt("meow", "xs01", Operation(1, "u", kind, {}), dict(ok=True, chunks=[], **extra))
+
     def test_batched_ingest_not_a_read(self):
         buffered = dict(ok=True, pending=2, chunks=[])
         for p in ("openviking", "hindsight"):

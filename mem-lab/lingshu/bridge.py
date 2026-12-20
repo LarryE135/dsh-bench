@@ -5,6 +5,7 @@ import secrets
 import sys
 import threading
 
+from lab_auth import ServiceAuth
 from .adapter import Adapter
 
 
@@ -12,6 +13,11 @@ class Session:
     def __init__(self, adapter):
         self.adapter = adapter
         self.namespace = None
+
+    def health(self):
+        state = self.adapter.health()
+        return {"ok": state.get("ok") is True and state.get("boundary_ok", True) is True,
+                "plugin": "lingshu", "liveLlm": False, "stats": state.get("bridgeStats", {})}
 
     def request(self, path, data):
         ns = data["namespace"]
@@ -48,27 +54,44 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, result, status=200):
+    def reply(self, result, status=200, headers=None):
         body = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
-        if self.path != "/health" or "Origin" in self.headers:
-            return self.reply({"ok": False}, 404)
-        self.reply(self.server.session.adapter.health())
-
-    def do_POST(self):
+    def dispatch(self):
+        auth = self.server.auth
+        rejected = auth.admit(self.headers)
+        if rejected:
+            status, reason, headers = rejected
+            return self.reply({"ok": False, "error": reason}, status, headers)
         try:
-            if ("Origin" in self.headers or self.headers.get_content_type() != "application/json"
-                    or self.headers.get("Transfer-Encoding")):
+            if self.command == "GET":
+                if self.path != "/health":
+                    return self.reply({"ok": False}, 404)
+                return self.reply(self.server.session.health())
+            return self.handle_post()
+        finally:
+            auth.release()
+
+    do_GET = do_POST = dispatch
+
+    def handle_post(self):
+        if self.headers.get_content_type() != "application/json":
+            return self.reply({"ok": False, "error": "json_required"}, 415)
+        try:
+            if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
                 raise ValueError()
             size = int(self.headers["Content-Length"] or 0)
-            if not 2 <= size <= 2097152:
+            if size > self.server.auth.max_body_bytes:
+                return self.reply({"ok": False, "error": "body_too_large"}, 413)
+            if size < 2:
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
@@ -80,9 +103,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(home, port, mode):
+    settings = json.loads(sys.stdin.buffer.readline())
+    token_file = settings.pop("token_file")
     with Adapter(home, mode=mode) as adapter, HTTPServer(("127.0.0.1", int(port)), Handler) as server:
+        server.auth = ServiceAuth(port=server.server_port, **settings)
         server.session = Session(adapter)
-        if not adapter.health()["ok"]:
+        if not server.session.health()["ok"]:
             raise RuntimeError("Could not initialize the isolated Lingshu host")
         # The Node launcher owns the write end. Do not leave a listener behind.
         def watch_parent():
@@ -91,7 +117,7 @@ def serve(home, port, mode):
 
         threading.Thread(target=watch_parent, daemon=True).start()
         print(json.dumps(dict(ready=True, url=f"http://127.0.0.1:{server.server_port}", plugin="lingshu",
-                              home=home, liveLlm=False, nonce=secrets.token_hex(4))), flush=True)
+                              token_file=token_file, liveLlm=False, nonce=secrets.token_hex(4))), flush=True)
         server.serve_forever(poll_interval=0.1)
 
 

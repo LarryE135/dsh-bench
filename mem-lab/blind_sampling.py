@@ -13,7 +13,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from public_replay import BENCH, SUITES, load_suites, read_json, read_retrievals
+from public_replay import BENCH, SUITES, load_suites, read_json, read_retrievals, retrieval_failed
 
 LAB = Path(__file__).resolve().parent
 RUNS = Path(os.environ.get('DSH_MEM_LAB_RUNS') or LAB / 'runs').expanduser().resolve()
@@ -134,13 +134,13 @@ def run_rows(name, suites):
     rows = {}
     for records in read_retrievals(candidates[0] / 'run_1', suites).values():
         for row in records:
-            if row.get('failure_type'):
+            if retrieval_failed(row):
                 raise ValueError(f'{name}: failed retrieval {row["qid"]}')
             rows[row['qid']] = row
     return rows
 
 
-def replay_context(turns, row):
+def replay_context(turns, row, subject_id):
     """Only send verbatim, complete public lines found in the *injected* budget.
     Preserve order and the original recent window. Drop truncated text and wrappers.
     Never fall back to candidate_text, which can include over-budget content.
@@ -150,14 +150,26 @@ def replay_context(turns, row):
     if not row['reader_context'].startswith(header):
         raise ValueError(f'{row["qid"]}: unexpected reader format')
     window = row['reader_context'][len(header):]
-    by_id = {t['turn_id']: t for t in turns}
+    by_id = {t['turn_id']: t for t in turns if t['subject_id'] == subject_id}
+    if not subject_id or any(k not in by_id for k in row['recent_turn_ids']):
+        raise ValueError(f'{row["qid"]}: unauthorized recent dialogue')
     recent = [by_id[k] for k in row['recent_turn_ids']]
     if window != '\n'.join(f"{t['speaker']}: {t['text']}" for t in recent):
         raise ValueError(f'{row["qid"]}: recent window does not match the public replay')
-    sentences = {t['text'] for t in turns}
-    matches = sorted((m.start(), line) for line in sentences
-                     for m in re.finditer(re.escape(line), injected))
-    cleaned = '\n'.join(line for _, line in matches)
+    # Match each span once, longest first at a shared start. Check ownership before
+    # discarding wrappers so a foreign line cannot be reduced to an authorized suffix.
+    authorized = {t['text'] for t in by_id.values()}
+    sentences = sorted({t['text'] for t in turns if t['text']}, key=lambda s: (-len(s), s))
+    parts, end = [], 0
+    if sentences:
+        for match in re.finditer('|'.join(map(re.escape, sentences)), injected):
+            if match.group() not in authorized:
+                raise ValueError(f'{row["qid"]}: unauthorized retrieved dialogue')
+            if parts and match.start() > end:
+                parts.append('\n')
+            parts.append(match.group())
+            end = match.end()
+    cleaned = ''.join(parts)
     result = f'【检索记忆】\n{cleaned}\n\n【近期对话】\n{window}'
     check_blind(result)
     return result
@@ -179,7 +191,7 @@ def samples(seed):
     for n, (qid, name) in enumerate(pairs, 1):
         rel, suite, q = questions[qid]
         row = rows[name][qid]
-        context = replay_context(suite['turns'][:q['cutoff_turn']], row)
+        context = replay_context(suite['turns'][:q['cutoff_turn']], row, q['subject_id'])
         # cli.py calibrate-judge interprets retrieved_context as its sole raw evidence block.
         evidence = BenchmarkPipeline._raw_evidence_for(suite, q['subject_id'], q['cutoff_turn'])
         if not evidence or row['recent_turn_ids'] != [t.chunk_id for t in evidence[-suite.get('recent_window_turns', 4):]]:

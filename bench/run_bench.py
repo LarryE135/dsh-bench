@@ -41,10 +41,7 @@ GATE = None  # bench.py 注入的熔断/并发控制器（有 wait() 与 paused_
 
 def gate_wait():
     if GATE is not None:
-        try:
-            GATE.wait()
-        except Exception:
-            pass
+        return GATE.wait()
 
 
 def gate_done():
@@ -404,11 +401,6 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
         rtid = r.get("task_id")
         if rtid not in want_sha:
             continue
-        # 只复用本次槽实际排程的 (题, 遍次)。排程外旧格的冲突/未知状态单列诊断，不阻止当前格。
-        rrep = r.get("rep")
-        if type(rrep) is not int or (rtid, rrep) not in planned:
-            out_of_scope += 1
-            continue
         rsha = r.get("task_sha")
         if rsha:
             if rsha != want_sha[rtid]:
@@ -422,6 +414,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 log(f"  ! 续跑核对：{rtid} 存在无指纹的旧记录（跨外部套件/不同题源），将按当前题目重跑")
             continue
         key = (rtid, outcomes.checked_rep(r))
+        if key not in planned:
+            out_of_scope += 1
+            continue
         latest[key] = outcomes.resume_record(latest.get(key), r)
     # 补评不是重新作答；inline 也不能为修复判分故障再次抽样。
     done = {k for k, r in latest.items() if outcomes.completed(r) or r.get("status") == "work_missing"}
@@ -503,9 +498,9 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
                     while True:
                         q0 = time.monotonic()
-                        gate_wait()  # 熔断期间在这里排队，不白白烧运行
+                        permitted = gate_wait()  # 熔断期间在这里排队，不白白烧运行
                         queue_s += time.monotonic() - q0
-                        if (stop is not None and stop.is_set()) or (halt is not None and halt.is_set()):
+                        if permitted is False or (stop is not None and stop.is_set()) or (halt is not None and halt.is_set()):
                             status = "interrupted"
                             break
                         if docker:
@@ -537,6 +532,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             prov_msg = ptext
                             break
                         retried += 1
+                        gate_done()  # 退避和重建工作目录期间允许其它槽作答，重试前重新申请许可。
                         wait_s = backoff[min(retried - 1, len(backoff) - 1)] * (0.8 + 0.4 * random.random())
                         prov_code = prov_code_of(ptext)
                         log(f"  ! [{arm_name} r{rep}] {tid:40s} 供应商不可用（{prov_code or '?'}），{wait_s:.0f}s 后第 {retried}/{max_retry} 次重试")
@@ -546,13 +542,19 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         if stop is not None and stop.is_set():
                             status = "interrupted"
                             break
-                        isolation.unlink_node_modules(wdir)
+                        if isolation.is_link_like(sdir) or isolation.is_link_like(os.path.dirname(wdir)):
+                            raise OSError("重试时运行目录异常")
                         isolation.safe_remove_tree(wdir)
+                        if os.path.lexists(wdir):
+                            raise OSError("重试时无法清空工作目录")
+                        for name in ("s", "t"):
+                            state = os.path.join(sdir, name)
+                            isolation.safe_remove_tree(state)
+                            os.mkdir(state)  # 残留旧会话或存储时停止，禁止带入下一次作答。
                         kit = stage_workspace(t, tdir, wdir, docker, cfg) or kit
                         for _p in (ev_path, err_path):
                             try: open(_p, "w").close()
                             except OSError: pass
-                        gate_done()   # 重试会重新 gate_wait：不先还许可，每次供应商重试都永久泄漏一个并发位
                 if not dry_run and not leaks:
                     tag(proxy_port, None)
                 isolation.unlink_node_modules(wdir)  # 先摘掉预装库的链接，判分器自己会挂

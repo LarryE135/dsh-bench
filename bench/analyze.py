@@ -189,7 +189,7 @@ def task_version(r):
 
 def usage_token_counts(u):
     """返回计价用的 token 分类。请求必须同时包含完整输入和输出字段。"""
-    if not isinstance(u, dict):
+    if not isinstance(u, dict) or u.get("usage_decode_error"):
         return None
     # OpenAI / DeepSeek 协议：completion_tokens + (prompt_cache_hit/miss_tokens 或 prompt_tokens)
     if _nonnegative_number(u.get("completion_tokens")):
@@ -696,10 +696,16 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     req_seq = defaultdict(list)  # tag -> [(ts, prompt_tok)]
     api_intervals = defaultdict(list)  # tag -> [(start, end)]，同一 tag 的 API 区间取并集
     served = defaultdict(set)  # 每个 tag 的成功请求服务端模型名
+    accounting_errors = set()
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
+        marker = p.endswith(".errors.jsonl")
         for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
             if not u.get("tag") or u["tag"] in ambiguous:
                 continue
+            if marker or "log_write_failed" in u:
+                accounting_errors.add(u["tag"])
+            if marker:
+                continue  # 失败标记不是第二个上游请求。补写的明细仍保留，待人工核对。
             m = use[u["tag"]]
             dur = u.get("dur_s")
             m["requests"] += 1
@@ -787,7 +793,10 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             # 代理没记到完整 token（含 2xx 缺输出/输入字段）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比与成本图剔除
             r["served_models"] = sorted(served.get(tag, ()))
             r["usage"] = reprice_usage(u, price) if u else {}
-            r["usage_missing"] = (u is None) or (u.get("usage_ok_requests", 0) == 0) or (u.get("usage_missing_requests", 0) > 0)
+            if tag in accounting_errors:
+                r["usage_log_error"] = True
+            r["usage_missing"] = (tag in accounting_errors or u is None or u.get("usage_ok_requests", 0) == 0
+                                  or u.get("usage_missing_requests", 0) > 0)
             # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
             ev = r.get("events")
             if (not isinstance(ev, dict) or "event_read_errors" not in ev or ev["event_read_errors"]) and r.get("rid"):
@@ -822,6 +831,21 @@ def per_item(recs, key):
 CONF = 0.95
 
 
+def percentile_interval(values, conf):
+    """双侧最近秩分位。样本数少时，上界可以落在最大值。"""
+    vals = sorted(values)
+    if not vals:
+        return float("nan"), float("nan")
+    q = (1 - conf) / 2
+
+    def pick(p):
+        # 消除 0.025 * 10000 等恰好落在整数秩上的浮点舍入误差。
+        rank = math.ceil(round(p * len(vals), 10))
+        return vals[max(0, min(len(vals), rank) - 1)]
+
+    return pick(q), pick(1 - q)
+
+
 def bootstrap(items, stat, n=10000, seed=20261103, conf=None):
     rng = random.Random(seed); vals = []
     for _ in range(n):
@@ -830,10 +854,7 @@ def bootstrap(items, stat, n=10000, seed=20261103, conf=None):
             vals.append(stat(s))
         except ZeroDivisionError:
             pass
-    if not vals:
-        return float('nan'), float('nan')  # 例如没有 token 记录（代理没开）
-    q = (1 - (CONF if conf is None else conf)) / 2
-    vals.sort(); return vals[int(q * len(vals))], vals[int((1 - q) * len(vals)) - 1]
+    return percentile_interval(vals, CONF if conf is None else conf)
 
 
 def bootstrap_clusters(clusters, n=10000, seed=20261103, conf=None):
@@ -853,10 +874,7 @@ def bootstrap_clusters(clusters, n=10000, seed=20261103, conf=None):
             sd += d_c; cnt += n_c
         if cnt:
             vals.append(sd / cnt * 100.0)
-    if not vals:
-        return float("nan"), float("nan")
-    q = (1 - (CONF if conf is None else conf)) / 2
-    vals.sort(); return vals[int(q * len(vals))], vals[int((1 - q) * len(vals)) - 1]
+    return percentile_interval(vals, CONF if conf is None else conf)
 
 
 def bootstrap_ratio(items, numerator, denominator, n=10000, seed=20261103, conf=None):
@@ -879,14 +897,9 @@ def bootstrap_ratio(items, numerator, denominator, n=10000, seed=20261103, conf=
             "zero_over_zero": zero_over_zero, "finite_support": sorted(set(finite))}
     if zero_over_zero or not finite:
         return float("nan"), float("nan"), info
-    vals = sorted(finite) + [float("inf")] * pos_over_zero
-    q = (1 - (CONF if conf is None else conf)) / 2
-
-    def pick(p):
-        # 最近秩分位：ceil(p*N)-1；对 4 个重抽的 97.5% 上界取最大值而不是倒数第二小。
-        return vals[max(0, min(len(vals) - 1, int(math.ceil(p * len(vals))) - 1))]
-
-    return pick(q), pick(1 - q), info
+    vals = finite + [float("inf")] * pos_over_zero
+    lo, hi = percentile_interval(vals, CONF if conf is None else conf)
+    return lo, hi, info
 
 
 def pct(vals, p):

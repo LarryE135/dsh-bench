@@ -9,6 +9,7 @@ import time
 
 from .lab import archive as a, BASE, OUT, run, fixture, runtime, persist
 from .sessions import bridge_source, merge_reads
+from .retest import Operation, check_receipt
 
 LOCAL = ("fish", "rofm", "suzu")
 PLUGINS = (*LOCAL, "neo4j", "mnemon", "meow")
@@ -68,15 +69,13 @@ def replay(plugin, key, attempt):
         res = calls[owner](op, **inputs)
         a.log(folder / "audit.jsonl", dict(w=owner, op=op, i=index, input=inputs, out=res,
                                           start=t-t0, seconds=time.monotonic()-t))
-        if res.get("ok") is False or res.get("error") or res.get("pending"):
-            raise RuntimeError(f"Unsuccessful {op} at turn {index}, see audit log")
+        check_receipt(plugin, key, Operation(index, owner, op, args), res)
         return res
 
     with ExitStack() as stack:
         for j, owner in enumerate(sorted(data["owners"].values())):
             calls[owner] = stack.enter_context(run.plug(plugin, folder / "instances" / f"p{j}"))
-            if not send(owner, "reset", 0).get("ok"):
-                raise ValueError("Reset unavailable")
+            send(owner, "reset", 0)
             seen[owner] = []
         for i, turn in enumerate(data["events"], 1):
             owner, sid = turn["subject_id"], turn["session_id"]

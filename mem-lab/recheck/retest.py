@@ -9,7 +9,7 @@ from revised_bank.checks import authorized
 from .clock import CLOCK_RULE
 from .notes import authenticate_page
 from .protocol import BUDGETS, project
-from .sessions import confirmed, merge_reads, reader_window
+from .sessions import confirmed, lingshu_write_confirmed, merge_reads, reader_window
 
 
 ASSISTED = ("fish", "rofm", "suzu")
@@ -146,13 +146,9 @@ def check_receipt(plugin, key, op, out):
                 and out == {"ok": False, "reason": "not kept (secret)"}):
             return "policy_refusal"
         if plugin == "lingshu":
-            status = out.get("status")
-            if (status not in ("DEFER", "DUPLICATE", "ACCEPT") or not out.get("reason")
-                    or out.get("written") is not (status == "ACCEPT")
-                    or out.get("ok") is not (status != "DEFER") or out.get("error")
-                    or not out.get("warmup_ok") or not out.get("recent_ok")):
+            if not lingshu_write_confirmed(out):
                 raise ValueError("Invalid Lingshu write receipt")
-            return status.lower()
+            return out["status"].lower()
         if plugin in ENGINES:
             # These engines batch on write. Pending evidence on read remains forbidden.
             if type(out.get("pending")) is not int or out["pending"] < 1:

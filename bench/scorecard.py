@@ -86,9 +86,8 @@ def wmean(items, s, w):
 
 
 def _quantiles(v, conf):
-    v = sorted(v)
-    lo = (1 - conf) / 2
-    return v[int(lo * len(v))], v[int((1 - lo) * len(v)) - 1]
+    from analyze import percentile_interval
+    return percentile_interval(v, conf)
 
 
 def adjust_pvalues(pvals, method):
@@ -518,10 +517,11 @@ def main():
             paired_scores = compute(subset, weights, a.base, n_boot=1, conf=a.conf, margin=a.margin,
                                     clusters=clusters, external=external)["overall"]
         base_score = paired_scores[a.base]
-        value_index = (paired_scores[arm] / base_score / cr) if (base_score > 0 and cr > 0) else None
+        value_index = (paired_scores[arm] / base_score / cr) if (
+            arm not in misaligned_arms and base_score > 0 and cr > 0) else None
         cost[arm] = {"cost_ratio": cr, "value_index": value_index,
                      "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
-        if value_index is None:
+        if value_index is None and arm not in misaligned_arms:
             why = "配对基准得分为 0" if base_score <= 0 else "候选费用为 0"
             notes.append(f"{arm} 的费用比 {cr:.2f} 可计算并保留；性价比指数因{why}不可定义，显示为 -。")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)

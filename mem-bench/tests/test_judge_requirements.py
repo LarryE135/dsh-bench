@@ -158,6 +158,18 @@ class EvidenceRequirements(unittest.TestCase):
 
 
 class StrictCorrections(unittest.TestCase):
+    def test_invalid_counts_cannot_receive_a_score_or_pass(self):
+        for changes in (dict(total_verifiable_claims=0), dict(supported_claims=True),
+                        dict(unsupported_claims=-1), dict(conflicting_claims=1),
+                        dict(required_info_total=1.0), dict(required_info_covered=2)):
+            s = AnswerSample("q", "r", "g", "s", QT.ANSWERABLE, required_info_total=1, required_info_covered=1,
+                             total_verifiable_claims=1, supported_claims=1)
+            for key, value in changes.items():
+                setattr(s, key, value)
+            for check in (verdict, dual_impl.d_strict, lambda a: compute_score_c([a]), lambda a: recheck(asdict(a))):
+                with self.subTest(changes=changes, check=check), self.assertRaises(ValueError):
+                    check(s)
+
     def test_known_corrections_and_conflict_coverage_across_scorers(self):
         for kind in (QT.FALSE_PREMISE, QT.EXPIRED, QT.CONFLICT):
             for required, covered, supported, uncertain, done, correction_ok, conflict_ok in (

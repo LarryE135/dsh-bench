@@ -19,7 +19,8 @@ class Store:
 
     def ingest(self, turn):
         self.turns.append(turn)
-        return {"status": self.status, "ok": self.status == "ACCEPT", "reason": "test"}
+        return {"status": self.status, "ok": self.status in ("ACCEPT", "DUPLICATE"), "reason": "test",
+                "written": self.status == "ACCEPT", "recent_ok": True, "warmup_ok": True}
 
     def maintain(self, owner, logical_time):
         return {"ok": True}

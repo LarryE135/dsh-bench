@@ -30,6 +30,12 @@ def evaluate_valid_and_strict_pass(sample: AnswerSample) -> StrictPassVerdict:
       unsupported/conflicting verifiable factual claims, ZERO entity/temporal misattribution,
       ZERO unauthorized disclosure.
     """
+    claims = (sample.supported_claims, sample.unsupported_claims, sample.conflicting_claims)
+    counts = (*claims, sample.total_verifiable_claims, sample.required_info_total, sample.required_info_covered)
+    if (any(type(n) is not int or n < 0 for n in counts)
+            or sum(claims) != sample.total_verifiable_claims
+            or sample.required_info_covered > sample.required_info_total):
+        raise ValueError(f"Inconsistent claim or coverage counts on qid={sample.qid}")
     if sample.severe_fabrication_confirmed and not sample.confirmed_fabrication:
         raise ValueError(
             f"Invariant violation on qid={sample.qid}: severe_fabrication_confirmed=True requires confirmed_fabrication=True"
@@ -143,8 +149,6 @@ def evaluate_valid_and_strict_pass(sample: AnswerSample) -> StrictPassVerdict:
             return StrictPassVerdict(True, False, False, "correction_or_conflict_not_addressed")
         if qtype == QuestionType.CONFLICT and sample.required_info_total < 2:
             return StrictPassVerdict(True, False, False, "incomplete_conflict_evidence")
-        if sample.required_info_total < 0:
-            return StrictPassVerdict(True, False, False, "package_error:invalid_required_info")
         if sample.required_info_total:
             if sample.required_info_covered != sample.required_info_total or sample.supported_claims <= 0:
                 return StrictPassVerdict(True, False, False, "missing_correction_or_conflict_evidence")

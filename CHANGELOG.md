@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **2026-12-20 评测可靠性审计**。修复办公题末位误判、损坏答卷与判分环境故障混淆、断点续跑重复请求、重试状态残留、记账失败重复计数及配对区间问题。记忆评测保留失败路径上的跨主体证据，校验逐题判词与报告归因。实验室回放核对证据归属、检索结果与写入回执，灵枢桥沿用统一的访问校验。比较新旧结果前请对所有实验臂统一重评。见[审计记录与复验范围](docs/audit-2026-12-20.md)。
+
 - **记忆插件深度复测、流程修复与重测预检（`mem-lab`）**：修复灵枢回放隔离、写入回执与主库读取，新增 R2 修订题库与配对回放器（`revised_bank/`、`lingshu/`、`paired_recheck.py`）；在 `recheck/` 中修复密钥边界正则、ReMe 分片归属核验、跨会话路由与近期窗口边界、批处理引擎查询前提交校验、记录时钟指令及 256/1024 双档预算对照，并建立 1,036 组重测预检与离线验收工具；同步归档 [2026-12-19 阶段性脱敏报告与汇总数据](mem-lab/reports/2026-12-19/README.md) 并更新 [阶段性结论](mem-lab/RESULTS.zh-CN.md)。
 
 - **PR #7 跨平台 CI 复验修复（2026-12-17）**：`bench/usage_proxy.py` 记账失败时先用 `_fatal_pending` 阻断新上游请求，错误标记关闭落盘后再发布 `fatal=True`，消除 Linux 上读到 `fatal=True` 但标记仍空的竞态；`tests/test_audit_remediation_meta.py` 与 `mem-bench/harness/lab_cli.py` 改用 `open(..., newline=...)` 兼容 Python 3.9；mem-bench CI/release 的 Ubuntu 24.04 job 在运行前按需执行 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`，使 R-01/R-02 namespace jail 用例在 GitHub runner 真实执行，并在失败时上传 `modules.json` 与模块 `.log`；Linux 网络命名空间测试在缺少非特权 userns 时显式 skip（真实 jail 安装失败仍抛错）。GitHub Actions run `49961098411`（head `759e38b`）全部 10 项检查通过：mem-bench Ubuntu 559 pass/1 skip、Windows 548 pass/12 skip、双平台严格合并通过；根 pytest 3.12 695 pass/9 skip、3.9 693 pass/11 skip。详见 `docs/audit-remediation-v1.3.1.md` 第 4.2 节。

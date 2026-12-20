@@ -31,7 +31,7 @@ function parseArgs(argv) {
   }
   if (!out.home) throw Error('--home is required');
   if (!out.runtime) throw Error('--runtime is required (0.3.0-rc.2|0.3.0-rc.1|0.3.0-alpha.1|0.2.2-rc.5|0.1.7-rc.1)');
-  if (!Number.isInteger(out.port) || out.port < 1 || out.port > 65535) throw Error('Invalid --port');
+  if (!Number.isInteger(out.port) || out.port < (out.plugin === 'lingshu' ? 0 : 1) || out.port > 65535) throw Error('Invalid --port');
   if (!Number.isFinite(out.maxBodyBytes) || out.maxBodyBytes < 1024) throw Error('Invalid --max-body-bytes');
   if (!Number.isInteger(out.maxConcurrent) || out.maxConcurrent < 1) throw Error('Invalid --max-concurrent');
   if (!Number.isInteger(out.rateLimitPerMinute) || out.rateLimitPerMinute < 1) throw Error('Invalid --rate-limit');
@@ -46,7 +46,7 @@ const { at, checkRuntime, isolatedHome, json, labRoot, loadProviders, runtime } 
 // 128-bit token is generated into an owner-only file and printed on stdout.
 const tokenInfo = provisionServiceToken({
   tokenFile: cfg.tokenFile, envToken: 'MEM_LAB_BRIDGE_TOKEN', envTokenFile: 'MEM_LAB_BRIDGE_TOKEN_FILE',
-  defaultFile: join(labRoot, 'runs', `bridge-${cfg.plugin}-${cfg.port}.token`), service: 'dsh-mem-bridge',
+  defaultFile: join(labRoot, 'runs', `bridge-${cfg.plugin}-${cfg.port || randomUUID()}.token`), service: 'dsh-mem-bridge',
 });
 const guard = createGuard({
   token: tokenInfo.token, port: cfg.port, allowedOrigins: cfg.allowOrigins,
@@ -65,6 +65,13 @@ if (cfg.plugin === 'lingshu') {
     cwd: labRoot, windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'],
     env: { ...process.env, DSH_T3_NODE: process.execPath, DSH_T3_RUNTIME: runtime },
   });
+  // The Python listener owns the actual port. Send the policy over its private
+  // parent pipe, then keep the pipe open for the existing shutdown signal.
+  child.stdin.write(JSON.stringify({
+    token: tokenInfo.token, token_file: resolve(tokenInfo.tokenFile),
+    allowed_origins: cfg.allowOrigins, max_body_bytes: cfg.maxBodyBytes,
+    max_concurrent: cfg.maxConcurrent, rate_limit_per_minute: cfg.rateLimitPerMinute,
+  }) + '\n');
   const stop = () => child.stdin.end();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

@@ -5,6 +5,11 @@ from .audit import add, package
 from .lab import archive as a, fixture, OUT, persist
 from .live import LOCAL
 from .sessions import merge_reads
+from .retest import Operation, check_receipt
+
+# The original R3 capture script from 0328e02. Recheck its receipts under the
+# same rules as a new capture without changing any historical file.
+R3_SCRIPT_SHA256 = "404287a7061a9735a38e4dbab6fa01e6a28f800de934ae68f48f4b7ca83aa32c"
 
 MULTI = [f"xs{i:02d}" for i in range(1, 13)]
 LEGACY = ["ob03", "ob04", "ob05", "ob06"]
@@ -16,7 +21,7 @@ def verify(folder, s):
     meta = a.read(folder / "done.json")
     plugin, key, ns = meta["plugin"], meta["job"], meta["namespace"]
     assert folder.parent.name == plugin and folder.name.startswith(key + "-")
-    assert meta["script"] == a.sha(Path(__file__).with_name("live.py"))
+    assert meta["script"] in {a.sha(Path(__file__).with_name("live.py")), R3_SCRIPT_SHA256}
     assert meta["suite"] == a.digest(a.js(s)) and meta["pace"] == "burst"
     arm = plugin if plugin in {"neo4j", "mnemon", "suzu"} else "base"
     assert meta["bridge"] == a.sha(OUT / f"raw_{arm}.mjs")
@@ -40,7 +45,7 @@ def verify(folder, s):
         assert x["w"] == w and x["op"] == op and x["i"] == i
         assert x["input"] == dict(namespace=ns, **kw)
         out = x["out"]
-        assert out.get("ok") is not False and not out.get("error") and not out.get("pending")
+        check_receipt(plugin, key, Operation(i, w, op, kw), out)
         assert x["start"] >= last and x["seconds"] >= 0
         last = x["start"] + x["seconds"]
         count += int(op == "retrieve")
@@ -63,7 +68,7 @@ def verify(folder, s):
             bodies = a.read(home / "mnemon-bridge-data/data/.dsh-memory-bodies.json")["bodies"]
             assert len(bodies) == 1 and bodies[0]["active"] is True
         history[w] = []
-        assert take(w, "reset", 0).get("ok")
+        take(w, "reset", 0)
 
     checked = []
     for i, (t, event) in enumerate(zip(s["turns"], events, strict=True), 1):

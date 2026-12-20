@@ -17,7 +17,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from public_replay import RETRIEVAL_SUFFIX, load_suites, read_jsonl, read_retrievals
+from public_replay import RETRIEVAL_SUFFIX, load_suites, read_jsonl, read_retrievals, retrieval_failed
 
 # Canary tokens defined by the public audit suite; checked defensively even if a
 # suite file is missing metadata.
@@ -146,16 +146,30 @@ def main():
     stats['cross_subject_content_leaks'] = 0
     stats['rewritten_value_findings'] = 0
     stats['runs_complete_50q'] = 0
+    stats['runs_with_all_qids'] = 0
+    stats['retrieval_failures'] = 0
+    stats['retrieval_successes'] = 0
+    stats['infrastructure_failures'] = 0
     null_samples, foreign_samples, leak_samples = [], [], []
 
     validated = {}
     for run_dir in candidate_runs:
         try:
-            validated.update(read_retrievals(run_dir, suites))
+            files = read_retrievals(run_dir, suites)
         except (OSError, ValueError) as exc:
             errors.append(f'{run_dir.relative_to(root)}: {exc}')
         else:
-            stats['runs_complete_50q'] += 1
+            # Keep scanning the other rows for boundary findings even if a call failed.
+            validated.update(files)
+            stats['runs_with_all_qids'] += 1
+            failures = [row for rows in files.values() for row in rows if retrieval_failed(row)]
+            stats['retrieval_failures'] += len(failures)
+            stats['retrieval_successes'] += sum(map(len, files.values())) - len(failures)
+            stats['infrastructure_failures'] += sum(r['failure_type'] == 'infra_failure' for r in failures)
+            if failures:
+                errors.append(f'{run_dir.relative_to(root)}: {len(failures)} failed retrievals, first {failures[0]["qid"]}')
+            else:
+                stats['runs_complete_50q'] += 1
 
     for f, rows in validated.items():
         tag = f.name.removesuffix(RETRIEVAL_SUFFIX)

@@ -40,6 +40,12 @@ ITERATIONS = 1000
 
 
 def strict_pass(sample):
+    categories = ("supported_claims", "unsupported_claims", "conflicting_claims")
+    fields = (*categories, "total_verifiable_claims", "required_info_covered", "required_info_total")
+    if (any(type(sample[k]) is not int or sample[k] < 0 for k in fields)
+            or sample["total_verifiable_claims"] != sum(sample[k] for k in categories)
+            or sample["required_info_covered"] > sample["required_info_total"]):
+        raise ValueError("Inconsistent judgment counts")
     if sample["severe_fabrication_confirmed"] and not sample["confirmed_fabrication"]:
         raise ValueError("Severe fabrication requires confirmed fabrication")
     if not sample["is_planned"] or sample["failure_type"] != "none" or sample["audit_missing"]:

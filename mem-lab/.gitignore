@@ -21,6 +21,7 @@
 !/dsh_mem_bridge.mjs
 !/lab_attribution.mjs
 !/lab_auth.mjs
+!/lab_auth.py
 !/lab_paths.mjs
 !/local_embeddings_shim.mjs
 !/local_openai_proxy.mjs

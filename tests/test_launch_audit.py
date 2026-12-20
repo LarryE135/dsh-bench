@@ -141,6 +141,14 @@ def test_new_answer_cap_counts_pending_only(trial, capsys):
     assert dispatch(trial) != 0 and trial.calls == ['health']
 
 
+@pytest.mark.parametrize('bad_rep', [False, 0.0, '0', None, -1])
+def test_bad_repeat_cannot_trigger_a_paid_resume(trial, bad_rep):
+    trial.args.unverified = True
+    record = dict(seed(trial), rep=bad_rep)
+    (trial.out / 'attempts_x.jsonl').write_text(json.dumps(record) + '\n', encoding='utf-8')
+    assert dispatch(trial) != 0 and not trial.calls
+
+
 @pytest.mark.parametrize('step', ['smoke', 'pre', 'stage1'])
 def test_plan_is_offline_and_never_grades(trial, step, capsys):
     trial.args.unverified = True

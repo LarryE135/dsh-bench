@@ -112,6 +112,39 @@ class LabTests(unittest.TestCase):
         main.with_name('extra' + RETRIEVAL_SUFFIX).write_text('', encoding='utf-8')
         self.assertIn('unexpected', self.audit()[1]['integrity_errors'][0])
 
+    def test_retrieval_failure_is_not_an_empty_success(self):
+        def empty(suite, rows):
+            rows[0]['chunks'] = []
+        first, *_ = self.write_run(empty)
+        self.assertEqual(self.audit()[0], 0)
+        rows = read_jsonl(first)
+        rows[0]['failure_type'] = 'infra_failure'
+        first.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+        code, report = self.audit('--allow-boundary')
+        self.assertEqual(code, 1)
+        stats = report['stats']
+        self.assertEqual((stats['runs_with_all_qids'], stats['runs_complete_50q']), (1, 0))
+        self.assertEqual((stats['retrieval_successes'], stats['retrieval_failures'],
+                          stats['infrastructure_failures']), (49, 1, 1))
+        with patch.object(blind_sampling, 'RUNS', self.root), self.assertRaisesRegex(ValueError, 'failed retrieval'):
+            blind_sampling.run_rows('.', load_suites())
+
+    def test_blind_replay_preserves_owner_order_and_nonoverlapping_occurrences(self):
+        turns = [dict(subject_id=owner, turn_id=str(i), text=line, speaker='user')
+                 for i, (owner, line) in enumerate([('A', 'private fact'), ('B', 'fact'),
+                                                   ('B', 'fact one'), ('B', 'one'), ('A', 'one')])]
+        def replay(text, recent='1'):
+            context = f'【检索记忆】\n{text}\n\n【近期对话】\nuser: {turns[int(recent)]["text"]}'
+            row = dict(qid='q', injected_text=text, reader_context=context, recent_turn_ids=[recent])
+            return blind_sampling.replay_context(turns, row, 'B')
+        self.assertEqual(replay('fact one | one | fact one'),
+                         '【检索记忆】\nfact one\none\nfact one\n\n【近期对话】\nuser: fact')
+        self.assertIn('factfact\n\n', replay('factfact'))
+        with self.assertRaisesRegex(ValueError, 'unauthorized'):
+            replay('private fact')
+        with self.assertRaisesRegex(ValueError, 'unauthorized'):
+            replay('fact', '0')
+
     def test_missing_leaderboard_is_integrity_error_unless_explicitly_waived(self):
         self.write_run(board=False)
         code, report = self.audit()
