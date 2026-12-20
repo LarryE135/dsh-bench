@@ -11,7 +11,7 @@ from unittest import TestCase
 
 from paired_recheck import tokenize_with_offsets, validate_bank
 from revised_bank.checks import safety_findings
-from .controls import FOCUSED_XS, PILOT_ALTERNATIVES, TREATMENTS, control, extended, jobs, profile, selected_jobs
+from .controls import FOCUSED_XS, PILOT_ALTERNATIVES, TREATMENTS, control, extended, jobs, profile, selected_jobs, suzu_bridge
 from .diagnostics import diagnostics, paired_withdrawal, write_evidence
 from .native_receipts import verify_native
 from .panel import packets, resolve, review_item, scores, verify_votes
@@ -351,3 +351,93 @@ class Review(TestCase):
         rows[0]["cluster"] = None
         with self.assertRaises(ValueError):
             scores(rows, {})
+
+    def test_suzu_bridge_retries_with_fresh_prepared_call(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not on PATH")
+        sample = """
+const cfg = { plugin: 'suzu', liveLlm: true };
+const llmStats = { calls: 0, inputTokens: 0, outputTokens: 0, errors: 0 };
+const randomUUID = () => 'u1';
+let prepares = 0;
+const ctx = {
+  llm: {
+    prepareCall: async (route, signal) => {
+      const id = ++prepares;
+      let dispatched = false;
+      return {
+        config: { provider: route.provider, model: route.model },
+        stream: async function* () {
+          if (dispatched) throw Error('a prepared LLM call can only be dispatched once');
+          dispatched = true;
+          if (id < 3) {
+            yield { type: 'finish', usage: { inputTokens: 1, outputTokens: 0 }, reason: { kind: 'error', message: 'upstream request failed' } };
+          } else {
+            yield { type: 'text-delta', text: '{"ok":true}' };
+            yield { type: 'finish', usage: { inputTokens: 2, outputTokens: 3 }, reason: { kind: 'stop' } };
+          }
+        },
+      };
+    },
+  },
+};
+if (cfg.plugin === 'suzu' && cfg.liveLlm) {
+  const orig = ctx.llm.prepareCall.bind(ctx.llm);
+  ctx.llm.prepareCall = async (route, signal) => {
+    if (route.provider !== 'opencode-go' || route.model !== 'deepseek-v4.1-flash') throw Error('Unexpected Suzu route');
+    const call = await orig(route, signal);
+    return {...call, stream: async function* (options) {
+      const request = {...options, sessionId: options.sessionId || 'mb-suzu-'+randomUUID()};
+      for (let attempt=1; attempt<=3; attempt++) {
+        let seen = false;
+        const callNo=++llmStats.calls;
+        const start = Date.now();
+        const buffered=[];
+        for await (const chunk of call.stream(request)) {
+        if (chunk.usage && !seen) {
+          llmStats.inputTokens += chunk.usage.inputTokens || 0;
+          llmStats.outputTokens += chunk.usage.outputTokens || 0;
+          seen=true;
+        }
+        if (chunk.type==='finish') {
+          const kind=chunk.reason?.kind;
+          if(kind!=='stop')llmStats.errors++;
+          console.error('[suzu finish]',JSON.stringify({callNo, kind, ms:Date.now()-start, usage:seen,attempt}));
+        }
+        buffered.push(chunk);
+        }
+        const end=buffered.find(x=>x.type==='finish');
+        const details=JSON.stringify(end?.reason || {});
+        const retryable=end?.reason?.kind==='error' && !signal?.aborted &&
+          /upstream request failed|request timeout|timed out|ETIMEDOUT|socket hang up|fetch failed|ECONNRESET|temporarily unavailable|gateway timeout|connection reset|connection closed|network error|connection error|stream disconnected|\\b50[234]\\b/i.test(details);
+        if (retryable) {
+          console.error('[suzu-transport]', JSON.stringify({attempt,callNo,retry:attempt<3}));
+          if (attempt<3) { await new Promise(resolve => setTimeout(resolve, 2500*attempt)); continue; }
+        }
+        for (const part of buffered) yield part;
+        return;
+      }
+    }};
+  };
+}
+const rawRes = '', txt = '', agent = {};
+const stub = async () => {
+    if (!txt || /没有找到|未找到|no memories|未命中/i.test(txt)) return { chunks: [] };
+    console.error('[suzu maintain]', 1);
+};
+const prepared = await ctx.llm.prepareCall({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }, new AbortController().signal);
+const chunks = [];
+for await (const c of prepared.stream({ ...prepared.config })) chunks.push(c);
+console.log(JSON.stringify({ prepares, llmStats, finish: chunks.at(-1).reason.kind }));
+"""
+        transformed = suzu_bridge(sample).replace("1500*attempt", "10*attempt")
+        out = subprocess.check_output([node, "--input-type=module", "-e", transformed],
+                                      stderr=subprocess.PIPE, text=True)
+        res = json.loads(out.strip())
+        self.assertEqual(res["prepares"], 3)
+        self.assertEqual(res["finish"], "stop")
+        self.assertEqual(res["llmStats"]["calls"], 3)
+        self.assertEqual(res["llmStats"]["errors"], 2)

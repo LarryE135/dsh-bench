@@ -99,7 +99,26 @@ def blueprint(plugins, scope="full"):
                 treatments=treatments, slots=dict(counts), tracks={k: TRACKS[k] for k in counts})
 
 
-def prepare(root, scope="full"):
+def verify_base(base_root, base_plan, amend, *, full=False):
+    from .capture import verify_capture
+    assert a.read(base_root / "seal.json") == dict(
+        name=base_root.name, plan=a.sha(base_root / "plan.json"), schema=2)
+    assert a.sha(base_root / "plan.json") == amend["base_plan"]
+    assert a.sha(base_root / "seal.json") == amend["base_seal"]
+    assert base_plan["schema"] == 2 and base_plan["name"] == base_root.name and base_plan["seals"] == SEALS
+    if full:
+        for name, expected in base_plan["built"].items():
+            path = base_root / name
+            assert path.resolve().is_relative_to(base_root) and a.sha(path) == expected, name
+    for job_id, meta in amend["inherited"].items():
+        plugin, key = job_id.split("/", 1)
+        folder = base_root / "runs" / plugin / meta["folder"]
+        assert folder.resolve().is_relative_to(base_root) and a.sha(folder / "done.json") == meta["done_sha"], job_id
+        if full:
+            verify_capture(base_root, base_plan, folder, plugin, key, meta["attempt"], bank(key))
+
+
+def prepare(root, scope="full", *, base=None, reason=None):
     if root.exists():
         raise FileExistsError(root)
     audit_sources()
@@ -107,6 +126,35 @@ def prepare(root, scope="full"):
     spec = blueprint(plugins, scope)
     sources = source_files()
     report, experiment = regression()
+    base_root = base_plan = inherited = remaining_jobs = None
+    if base is not None:
+        from .capture import verify_capture
+        base_root = location(base)
+        if base_root == root or not (base_root / "plan.json").is_file() or not (base_root / "seal.json").is_file():
+            raise ValueError(f"Invalid base campaign: {base}")
+        base_plan = a.read(base_root / "plan.json")
+        assert a.read(base_root / "seal.json") == dict(
+            name=base_root.name, plan=a.sha(base_root / "plan.json"), schema=2)
+        assert base_plan["schema"] == 2 and base_plan["name"] == base_root.name and base_plan["seals"] == SEALS
+        assert "amendment" not in base_plan and base_plan["scope"] == scope
+        assert base_plan["hosts"] == hosts and base_plan["profiles"] == plugins
+        for key in ("fixtures", "slots", "treatments", "jobs"):
+            assert base_plan[key] == spec[key], key
+        for name, expected in base_plan["built"].items():
+            path = base_root / name
+            assert path.resolve().is_relative_to(base_root) and a.sha(path) == expected, name
+        inherited, remaining_jobs = {}, []
+        for plugin, key in base_plan["jobs"]:
+            folder = completed(base_root, plugin, key)
+            if folder is None:
+                remaining_jobs.append([plugin, key])
+                continue
+            done = a.read(folder / "done.json")
+            verify_capture(base_root, base_plan, folder, plugin, key, done["attempt"], bank(key))
+            inherited[f"{plugin}/{key}"] = dict(folder=folder.name, attempt=done["attempt"],
+                                                done_sha=a.sha(folder / "done.json"))
+        if not inherited or not remaining_jobs:
+            raise ValueError("Supplement requires both completed inherited jobs and remaining jobs")
     root.mkdir()
     built = {}
 
@@ -149,6 +197,20 @@ def prepare(root, scope="full"):
                 dispute=a.spec()["dispute"], judgment="full history and rubric + exact request + exact answer",
                 notice=dict(pairs=len(experiment), repetitions=2, excluded_from_rank=True),
                 **spec)
+    if base is not None:
+        bridge_changes = sorted(
+            k for k in (set(base_plan["built"]) | set(built))
+            if not k.startswith(("source/", "historical/")) and base_plan["built"].get(k) != built.get(k))
+        data["all_jobs"] = spec["jobs"]
+        data["jobs"] = remaining_jobs
+        data["amendment"] = dict(
+            base_name=base_root.name,
+            base_plan=a.sha(base_root / "plan.json"),
+            base_seal=a.sha(base_root / "seal.json"),
+            reason=reason or "Suzu transport retry fix supplement",
+            bridge_changes=bridge_changes,
+            inherited=inherited,
+        )
     a.save(root / "plan.json", data)
     a.save(root / "seal.json", dict(name=root.name, plan=a.sha(root / "plan.json"), schema=2))
     verify(root)
@@ -161,7 +223,19 @@ def verify(root, *, full=False):
     assert plan["schema"] == 2 and plan["name"] == root.name and plan["seals"] == SEALS
     population = a.spec()["population"]
     assert set(plan["profiles"]) == set(population)
-    assert plan["jobs"] == [list(t) for t in selected_jobs(population, plan["scope"])]
+    expected_jobs = [list(t) for t in selected_jobs(population, plan["scope"])]
+    if "amendment" in plan:
+        amend = plan["amendment"]
+        base_root = location(amend["base_name"])
+        base_plan = a.read(base_root / "plan.json")
+        assert plan["all_jobs"] == expected_jobs == base_plan["jobs"]
+        inherited_ids = set(amend["inherited"])
+        remaining_ids = {f"{p}/{k}" for p, k in plan["jobs"]}
+        expected_ids = {f"{p}/{k}" for p, k in expected_jobs}
+        assert not (inherited_ids & remaining_ids) and (inherited_ids | remaining_ids) == expected_ids
+        verify_base(base_root, base_plan, amend, full=full)
+    else:
+        assert plan["jobs"] == expected_jobs
     assert plan["reviewers"] == REVIEWERS and plan["reader"] == a.spec()["reader"]
     assert plan["baseline"] == BASELINE and plan["code"] == source_files()
     assert plan["plugin_files"] == plugin_files()
@@ -177,7 +251,11 @@ def verify(root, *, full=False):
         audit_sources()
         current = profiles()
         assert plan["hosts"] == check_hosts() and plan["profiles"] == current
-        assert all(plan[k] == v for k, v in blueprint(current, plan["scope"]).items())
+        for k, v in blueprint(current, plan["scope"]).items():
+            if k == "jobs" and "amendment" in plan:
+                assert plan["all_jobs"] == v
+            else:
+                assert plan[k] == v
         for name, body in bridges(resources()):
             assert (root / name).read_bytes() == body
         report, experiment = regression()
@@ -229,19 +307,28 @@ def main():
     parser.add_argument("action", choices=["prepare", "check", "status", "run"])
     parser.add_argument("--limit", type=int, default=1, help="Maximum new capture jobs for 'run'")
     parser.add_argument("--scope", choices=("full", "focused"), help="Only for prepare. Sealed thereafter.")
+    parser.add_argument("--base", help="Only for prepare: immutable base campaign name to inherit completed jobs from.")
+    parser.add_argument("--reason", help="Only for prepare with --base: audit reason for the supplement.")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("Expected a positive limit")
     root = location(args.name)
-    if args.scope and args.action != "prepare":
+    if (args.scope or args.base or args.reason) and args.action != "prepare":
         parser.error("A prepared campaign already has a sealed scope")
-    plan = (prepare(root, args.scope or "full") if args.action == "prepare"
+    if args.reason and not args.base:
+        parser.error("--reason requires --base")
+    plan = (prepare(root, args.scope or "full", base=args.base, reason=args.reason) if args.action == "prepare"
             else verify(root, full=args.action in ("run", "check")))
     done = progress(root, plan, validate=args.action in ("run", "check"))
     if args.action == "run":
         run(root, plan, args.limit)
         done = progress(root, plan)
-    print(root, a.sha(root / "plan.json"), f"{done}/{len(plan['jobs'])} complete", plan["slots"])
+    if "amendment" in plan:
+        inherited = len(plan["amendment"]["inherited"])
+        summary = f"{done}/{len(plan['jobs'])} supplemented (+{inherited} inherited = {done + inherited}/{len(plan['all_jobs'])} total)"
+    else:
+        summary = f"{done}/{len(plan['jobs'])} complete"
+    print(root, a.sha(root / "plan.json"), summary, plan["slots"])
 
 
 if __name__ == "__main__":

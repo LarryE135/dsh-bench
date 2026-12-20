@@ -15,15 +15,34 @@ from .retest import digest
 import respond
 
 
+def resolve_capture(root, plan, plugin, key, base_cache):
+    amend = plan.get("amendment")
+    job_id = f"{plugin}/{key}"
+    if amend and job_id in amend["inherited"]:
+        if "base" not in base_cache:
+            base_root = location(amend["base_name"])
+            assert a.sha(base_root / "plan.json") == amend["base_plan"]
+            assert a.sha(base_root / "seal.json") == amend["base_seal"]
+            base_cache["base"] = (base_root, a.read(base_root / "plan.json"))
+        base_root, base_plan = base_cache["base"]
+        meta = amend["inherited"][job_id]
+        folder = base_root / "runs" / plugin / meta["folder"]
+        assert folder.resolve().is_relative_to(base_root) and a.sha(folder / "done.json") == meta["done_sha"], job_id
+        return base_root, base_plan, folder
+    folder = completed(root, plugin, key)
+    if folder is None:
+        raise ValueError(f"Missing capture {plugin}/{key}")
+    return root, plan, folder
+
+
 def slots(root, plan):
-    for plugin, key in plan["jobs"]:
-        folder = completed(root, plugin, key)
-        if folder is None:
-            raise ValueError(f"Missing capture {plugin}/{key}")
+    base_cache = {}
+    for plugin, key in plan.get("all_jobs", plan["jobs"]):
+        cap_root, cap_plan, folder = resolve_capture(root, plan, plugin, key, base_cache)
         suite = bank(key)
         assert digest(suite) == plan["fixtures"][key]["suite"]
         done = a.read(folder / "done.json")
-        data = verify_capture(root, plan, folder, plugin, key, done["attempt"], suite)
+        data = verify_capture(cap_root, cap_plan, folder, plugin, key, done["attempt"], suite)
         assert len(data["slots"]) == plan["fixtures"][key]["slots"]
         proof = a.sha(folder / "done.json")
         for item in data["slots"]:
@@ -184,8 +203,9 @@ def report(root, base, plan, rows, answers, adjudication, notice):
         result["notice"] = [dict(row, verdict=verdicts[row["key"]]) for row in rows]
     else:
         rows = rows + a.read(base / "blocked.json")
+        all_jobs = plan.get("all_jobs", plan["jobs"])
         expected = Counter((plugin, job, q["qid"], limit)
-                           for plugin, job in plan["jobs"] if plan["fixtures"][job]["reader"]
+                           for plugin, job in all_jobs if plan["fixtures"][job]["reader"]
                            for q in bank(job)["questions"] for limit in plan["budgets"])
         actual = Counter((r["plugin"], r["job"], r["qid"], r["limit"]) for r in rows)
         if actual != expected:
@@ -199,9 +219,9 @@ def report(root, base, plan, rows, answers, adjudication, notice):
             name = f"{row['job'][:2]}/{row['plugin']}/{row['limit']}"
             counts = result["tracks"].setdefault(name, Counter())
             counts[verdicts[row["key"]] if row["request"] else "blocked"] += 1
-        measures = {}
-        for plugin, key in plan["jobs"]:
-            folder = completed(root, plugin, key)
+        measures, base_cache = {}, {}
+        for plugin, key in all_jobs:
+            _, _, folder = resolve_capture(root, plan, plugin, key, base_cache)
             data = a.read(folder / "inputs.json")
             diag = data["diagnostics"]
             if key in ("xs06", "xc06", "nh06"):
@@ -212,6 +232,17 @@ def report(root, base, plan, rows, answers, adjudication, notice):
             measures[f"{plugin}/{key}"] = dict(proof=a.sha(folder / "done.json"), **diag)
         result["withdrawal"] = {p: paired_withdrawal(measures[p+"/xs06"], measures[p+"/xc06"])
                                 for p in plan["profiles"]}
+        if "amendment" in plan:
+            amend = plan["amendment"]
+            result["amendment"] = dict(
+                base_name=amend["base_name"],
+                base_plan=amend["base_plan"],
+                base_seal=amend["base_seal"],
+                reason=amend["reason"],
+                bridge_changes=amend["bridge_changes"],
+                inherited_count=len(amend["inherited"]),
+                supplemented_jobs=plan["jobs"],
+            )
         persist(base / "diagnostics.json", measures)
         result["diagnostics"] = a.sha(base / "diagnostics.json")
     persist(base / "results.json", result)

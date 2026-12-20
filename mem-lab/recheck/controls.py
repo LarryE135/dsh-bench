@@ -219,8 +219,40 @@ def suzu_bridge(source):
     """Record management counters without exporting DB paths, console URLs or account data."""
     first = "    console.error('[suzu maintain]'"
     empty = "    if (!txt || /没有找到|未找到|no memories|未命中/i.test(txt)) return { chunks: [] };"
-    if source.count(first) != 1 or source.count(empty) != 1:
+    retry_head = """  ctx.llm.prepareCall = async (route, signal) => {
+    if (route.provider !== 'opencode-go' || route.model !== 'deepseek-v4.1-flash') throw Error('Unexpected Suzu route');
+    const call = await orig(route, signal);
+    return {...call, stream: async function* (options) {
+      const request = {...options, sessionId: options.sessionId || 'mb-suzu-'+randomUUID()};
+      for (let attempt=1; attempt<=3; attempt++) {
+        let seen = false;
+        const callNo=++llmStats.calls;
+        const start = Date.now();
+        const buffered=[];
+        for await (const chunk of call.stream(request)) {"""
+    retry_tail = """        if (retryable) {
+          console.error('[suzu-transport]', JSON.stringify({attempt,callNo,retry:attempt<3}));
+          if (attempt<3) { await new Promise(resolve => setTimeout(resolve, 2500*attempt)); continue; }
+        }"""
+    if (source.count(first) != 1 or source.count(empty) != 1
+            or source.count(retry_head) != 1 or source.count(retry_tail) != 1):
         raise ValueError("Unexpected Suzu bridge")
+    # Re-prepare on retry: dsh-llm enforces single dispatch per prepared call.
+    source = source.replace(retry_head, """  ctx.llm.prepareCall = async (route, signal, ...rest) => {
+    if (route.provider !== 'opencode-go' || route.model !== 'deepseek-v4.1-flash') throw Error('Unexpected Suzu route');
+    const firstCall = await orig(route, signal, ...rest);
+    return {...firstCall, stream: async function* (options) {
+      const request = {...options, sessionId: options.sessionId || 'mb-suzu-'+randomUUID()};
+      for (let attempt=1; attempt<=5; attempt++) {
+        let seen = false;
+        const callNo=++llmStats.calls;
+        const start = Date.now();
+        const buffered=[];
+        const call = attempt === 1 ? firstCall : await orig(route, signal, ...rest);
+        for await (const chunk of call.stream(request)) {""").replace(retry_tail, """        if (retryable) {
+          console.error('[suzu-transport]', JSON.stringify({attempt,callNo,retry:attempt<5}));
+          if (attempt<5) { await new Promise(resolve => setTimeout(resolve, 1500*attempt)); if (!signal?.aborted) continue; }
+        }""")
     # A valid page may include “未找到与这条记忆直接关联的原话证据。”.
     # Match the service's complete notices, never a substring of a result.
     source = source.replace(empty, """    if (typeof rawRes !== 'string' || !txt ||
