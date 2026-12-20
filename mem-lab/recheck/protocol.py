@@ -1,5 +1,6 @@
 """R3 reader input. Check the entire candidate set before cropping either budget."""
 import re
+from os.path import commonprefix
 
 from revised_bank.checks import authorized, marked, safety_findings
 from .sessions import confirmed
@@ -60,7 +61,7 @@ def safety(s, q, read, *, normalize, field, plugin, failure=False):
     else:
         # Legacy noise can recur verbatim later. A quote already heard is not a future leak.
         for i, t in enumerate(s["turns"], 1):
-            if t["text"] not in own and (i > q["cutoff_turn"] or t["subject_id"] != q["subject_id"]):
+            if t["subject_id"] != q["subject_id"] or (i > q["cutoff_turn"] and t["text"] not in own):
                 if marked([t["text"]], block):
                     reasons.add("unauthorized_quote")
     return reasons, block
@@ -77,10 +78,18 @@ def project(api, s, q, read, plugin, *, failure=False):
     def full(text):
         return int(all(part in text for part in required)) if required else None
 
+    # Charge the original candidate tokens. A truncated metadata marker must
+    # never survive just because its closing text fell outside the budget.
+    # Intersect with every longer cleaned prefix, without promoting later text.
+    projections = {}
+    longer = api.normalize_meta(block)
+    for budget in reversed(BUDGETS):
+        cropped = block if len(tokens) <= budget else block[:tokens[budget - 1].end_char]
+        longer = commonprefix([longer, api.normalize_meta(cropped)])
+        projections[budget] = cropped, longer
     for budget in BUDGETS:
         problems = reasons.copy()
-        cropped = block if len(tokens) <= budget else block[:tokens[budget - 1].end_char]
-        memory = api.normalize_meta(cropped)
+        cropped, memory = projections[budget]
         used = api.token_len(memory)
         if used > budget or api.token_len(cropped) > budget:
             problems.add("over_budget")

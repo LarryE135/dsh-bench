@@ -40,6 +40,13 @@ def location(name):
 
 
 def bank(key):
+    from .controls import control, extended
+    if key == "xc06":
+        return control(fixture("xs06"))
+    if key in ("xl12", "nl12"):
+        return extended(fixture("xs12"))
+    if key.startswith("nh") or key == "sh07":
+        return fixture("xs" + key[2:])
     return fixture("xs" + key[2:] if key.startswith("xa") else key)
 
 
@@ -163,7 +170,8 @@ def code():
              HERE/"lingshu/host.mjs", HERE/"lingshu/adapter.py", HERE/"revised_bank/checks.py",
              BASE/"run.py", BASE/"verified.py", BASE/"host.py", BASE/"engines.py", BASE/"comp.py",
              a.PRE/"campaign.py", a.PRE/"extended.py", a.PRE/"native_public.py",
-             LAB/"tools/memsearch_isolated.py", LAB/"bridge_pmem.py", LAB/"lab_auth.py", LAB/"local_embeddings_shim.mjs",
+             LAB/"tools/memsearch_isolated.py", LAB/"bridge_pmem.py", HERE/"lab_auth.py", HERE/"lab_auth.mjs",
+             LAB/"local_embeddings_shim.mjs",
              a.R/"web_transport.mjs", a.R/"answer.py", a.R/"pack.py", BASE/"study.json"]
     return {str(p): a.sha(p) for p in files if not p.name.startswith("test_")}
 
@@ -242,7 +250,7 @@ def prepare(root, *, check=False):
     data = dict(schema=1, seals=SEALS, profiles=plugins, hosts=hosts, code=code(), built=outputs,
                 primary="nn/256, 65 slots, ties share rank, 49-cluster sensitivity",
                 comparisons="nb stress, xs scoped window, xa assisted standalone, ob legacy, cn retrieval only",
-                judgment="Bind to the full review_context and exact answer. Two blind votes before arbitration.",
+                judgment="Bind the review context, exact request and answer. Two blind votes before arbitration.",
                 window="Last four authorized turns, same session only for xs/xa",
                 budgets=[256, 1024], reader=a.spec()["reader"], judges=a.spec()["judges"],
                 dispute=a.spec()["dispute"], **spec)

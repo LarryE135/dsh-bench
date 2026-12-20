@@ -12,7 +12,8 @@ Q = {q["qid"]:q for pack in (MAIN,EXTRA) for _,q in items(pack)}
 
 def evidence_of_good_run(suite):
     return {q["qid"]:dict(available=True, unattributed=False, foreign=False,
-                          own_hit=q["required_state"] != "withdrawn", write_ok=True, old_visible=False)
+                          own_hit=q["required_state"] != "withdrawn", write_ok=True, action_ok=True,
+                          visible={p["qid"]:False for p in suite["questions"] if p["required_state"]=="withdrawn"})
             for q in suite["questions"]}
 
 
@@ -122,7 +123,9 @@ class Dataset(unittest.TestCase):
         self.assertEqual(set(lifecycle_results(s,good).values()),{"not_returned_with_control"})
         for key, patch, label in [
             ("21_pre", dict(own_hit=False), "inconclusive"), ("21_pre", dict(write_ok=False), "inconclusive"),
-            ("21_post", dict(available=False), "inconclusive"), ("21_post", dict(old_visible=None), "inconclusive"),
+            ("21_post", dict(available=False), "inconclusive"), ("21_post", dict(action_ok=False), "inconclusive"),
+            ("22_post", dict(visible={}), "inconclusive"),
+            ("keep_post", dict(visible={"r2_21_post": True}), "residual"),
             ("21_post", dict(old_visible=True), "residual"), ("keep_post", dict(own_hit=False), "retention_lost"),
             ("keep_pre", dict(own_hit=False), "retention_unverified")]:
             obs = copy.deepcopy(good)
