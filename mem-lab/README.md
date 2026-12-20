@@ -29,7 +29,11 @@ python -B -X utf8 -m recheck.campaign retest-example-p1 check
 python -B -X utf8 -m recheck.campaign retest-example-p1 status
 ```
 
-准备程序检查历史清单、恢复各批封装脚本并核对原摘要，回放 396 组日志。历史复算对照原请求、原票和 86 个通过数。修正过的请求不得沿用旧答卷。`plan.json` 记录 445 组任务、题库、接入条件、运行时和代码摘要，`seal.json` 记录计划摘要。`check` 会重建历史复算并核验已完成的正式采集。`status` 仅校验配置并统计完成文件，不能替代完整检查。
+准备程序检查历史清单、恢复各批封装脚本并核对原摘要，回放 396 组日志。历史复算对照原请求、原票和 86 个通过数。修正过的请求不得沿用旧答卷。`plan.json` 记录任务范围、题库、接入条件、运行时和代码摘要，`seal.json` 记录计划摘要。`check` 会重建历史复算并核验已完成的正式采集，包括两个原生引擎在独立目录中保存的逐次 API 回执。`status` 仅校验配置并统计完成文件，不能替代完整检查。既有封存目录仍由对应的原始源码读取。
+
+默认全量计划包含下表 445 组。如只做定向补测，使用独立目录执行 `python -B -X utf8 -m recheck.campaign retest-example-focused prepare --scope focused`，后续命令沿用这个目录名。范围在准备时固定。`--limit` 只限制本次执行的数量，全量计划的前 102 组会漏掉 33 组指定任务。
+
+定向计划包括 20 对撤回与中性对照、灵枢同库诊断、Meow 和 Dot 的 28 组接入与长历史对照、MemU、ROFM 和 Suzu 各自其余 11 组跨会话直查，共 102 组、1,430 个双档题位。结果中 `xs_supplement` 仅列完整覆盖 65 题的三款插件，不生成新总排名。其余专项见 `tracks`、`withdrawal` 和 `diagnostics.json`。旧题和补查不在定向范围内。
 
 | 轨道 | 组数 | 双档题位数 | 计分与诊断 |
 | --- | ---: | ---: | --- |
@@ -50,7 +54,7 @@ python -B -X utf8 -m recheck.campaign retest-example-p1 status
 
 ```powershell
 python -B -X utf8 -m recheck.campaign retest-example-p1 run --limit 1
-# 全部 445 组采集并复验后才可打包
+# 所选计划内的全部任务采集并复验后才可打包
 python -B -X utf8 -m recheck.pipeline retest-example-p1 pack
 python -B -X utf8 -m recheck.pipeline retest-example-p1 send --limit 1
 # 所有作答封存后生成双评页

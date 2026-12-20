@@ -197,7 +197,8 @@ def regression():
                     hippo.append((previous, item, msg))
         if k == "xs06":
             assert projected["requests"] == cached["requests"]
-            d = diagnostics(suite, p, k, a.jl(folder / "audit.jsonl"), projected, answers)
+            d = diagnostics(suite, p, k, a.jl(folder / "audit.jsonl"), projected, answers,
+                            metadata_field=a.field)
             for target, status in d["lifecycle"].items():
                 reads = {q: r for q, r in d["reads"].items() if "visible" in r["observation"]}
                 assert len(reads) == 5

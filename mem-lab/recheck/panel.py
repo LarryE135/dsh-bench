@@ -4,6 +4,7 @@ import random
 import re
 
 from revised_bank.checks import authorized
+from .controls import FOCUSED_XS, TREATMENTS
 from .protocol import FORBIDDEN_INFRA
 from .retest import digest, review_context, review_key
 
@@ -99,14 +100,21 @@ def resolve(votes, decisions):
     return result, {k: v for k, v in conflicts.items() if k not in result}
 
 
-def scores(rows, verdicts):
-    """Publish only complete controlled xs groups. A blocked slot stays in the denominator."""
+def scores(rows, verdicts, *, scope="full"):
+    """A focused run reports three complete results and never assigns population ranks."""
+    if scope not in ("full", "focused"):
+        raise ValueError("Unknown scoring scope")
+    population = FOCUSED_XS if scope == "focused" else set(TREATMENTS)
     counts = defaultdict(Counter)
     clusters = defaultdict(lambda: defaultdict(list))
     seen = set()
     for row in rows:
         if row["job"][:2] != "xs":
             continue
+        if row["plugin"] not in population:
+            if scope == "focused" and row["plugin"] in TREATMENTS and row["job"] == "xs06":
+                continue
+            raise ValueError("Unplanned score group")
         if row.get("cluster") in (None, "") or row["limit"] not in (256, 1024):
             raise ValueError("Missing score group or unknown budget")
         group = row["limit"], row["plugin"]
@@ -115,18 +123,23 @@ def scores(rows, verdicts):
             raise ValueError("Duplicate scored question")
         seen.add(identity)
         verdict = verdicts[row["key"]] if row["request"] else "blocked"
+        if row["request"] and verdict not in ("P", "F", "V"):
+            raise ValueError("Missing or invalid verdict")
         counts[group][verdict] += 1
         clusters[group][row["cluster"]].append(int(verdict == "P"))
     output = []
     for budget in (256, 1024):
-        ranking = sorted((p for n, p in counts if n == budget), key=lambda p: (-counts[budget, p]["P"], p))
-        if len(ranking) != 20:
+        if {p for n, p in counts if n == budget} != population:
             raise ValueError("Incomplete plugin population")
+        ranking = sorted(population) if scope == "focused" else sorted(
+            population, key=lambda p: (-counts[budget, p]["P"], p))
         for p in ranking:
             c, bins = counts[budget, p], clusters[budget, p]
             if sum(c.values()) != 65 or len(bins) != 49:
                 raise ValueError("Incomplete score denominator")
-            output.append(dict(plugin=p, budget=budget, rank=1+sum(counts[budget, x]["P"] > c["P"] for x in ranking),
-                               passed=c["P"], failed=c["F"], violations=c["V"], blocked=c["blocked"],
-                               macro49=sum(sum(v)/len(v) for v in bins.values())/49))
+            record = dict(plugin=p, budget=budget, passed=c["P"], failed=c["F"], violations=c["V"],
+                          blocked=c["blocked"], macro49=sum(sum(v)/len(v) for v in bins.values())/49)
+            if scope == "full":
+                record["rank"] = 1 + sum(counts[budget, x]["P"] > c["P"] for x in ranking)
+            output.append(record)
     return output

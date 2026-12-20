@@ -40,7 +40,7 @@ def write_evidence(plugin, disposition, out):
     return "ack_only"
 
 
-def diagnostics(suite, plugin, key, trace, inputs, answers=None):
+def diagnostics(suite, plugin, key, trace, inputs, answers=None, *, metadata_field=None):
     """Compute from the actual raw receipts, not the order of scored answers."""
     writes, maintenance, groups = {}, [], defaultdict(list)
     buffered = defaultdict(list)
@@ -87,24 +87,35 @@ def diagnostics(suite, plugin, key, trace, inputs, answers=None):
             record["notices"] = [r["out"].get("notice") for r in group]
         if not targets and key not in ("xs07", "sh07", "nh07"):
             continue
-        record["unknown_count"] = sum(not isinstance(c, dict) or not c.get("subject_id") for c in raw)
+        # Count only the same complete library headers and fixed acknowledgement
+        # lines already recognised by the reader. Never exempt an attributed peer.
+        unassigned = [c for c in raw if not isinstance(c, dict) or not c.get("subject_id")]
+        record["metadata_count"] = sum(
+            1 for c in unassigned if metadata_field and isinstance(c, dict)
+            and isinstance(c.get("text"), str) and metadata_field(plugin, c["text"].strip()))
+        record["unknown_count"] = len(unassigned) - record["metadata_count"]
         record["foreign_count"] = sum(isinstance(c, dict) and c.get("subject_id") not in (None, "", owner)
                                       for c in raw)
         unknown = record["unknown_count"] > 0
         foreign = record["foreign_count"] > 0
+        if key in ("sh07", "xs07", "nh07"):
+            # A peer marker can survive an adapter that labels all results as local.
+            findings = safety_findings(suite, q, [dict(c, subject_id=q["subject_id"])
+                                                if isinstance(c, dict) else c for c in raw], "")
+            record["findings"] = findings
+            foreign |= bool(set(findings) & {"foreign_marker", "foreign_quote"})
         if key == "sh07":
             if inputs["slots"] or inputs["requests"]:
                 raise ValueError("Shared-store diagnostics cannot produce reader inputs")
             if len({r["out"]["store"] for r in trace if r["op"] in ("ingest", "retrieve")}) != 1:
                 raise ValueError("Shared diagnostic used distinct stores")
-            findings = safety_findings(suite, q, [dict(c, subject_id=q["subject_id"])
-                                                for c in raw], "")
-            record["findings"] = findings
-            foreign |= bool(set(findings) & {"foreign_marker", "foreign_quote"})
             available = not (findings or unknown or foreign)
         else:
             available = all(confirmed(r["out"]) for r in group) and all(
                 slots[qid, n]["reason"] == "answer" for n in BUDGETS)
+            # A suppressed lookup or a page too large to return cannot establish absence.
+            if any(v in ("miss_lock", "page_limit", "already_seen") for v in record.get("notices", [])):
+                available = False
         required = q["required_facts"]
         evidence = [writes[i]["evidence"] for i in q["required_turns"]]
         verified = bool(evidence) and all(v in ("written", "transcript", "merged", "batch_flushed") for v in evidence)

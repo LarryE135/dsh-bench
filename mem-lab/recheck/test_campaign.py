@@ -1,13 +1,19 @@
 """Portable regression tests for P1. No archive, plugins or model calls."""
 from copy import deepcopy
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 
 from paired_recheck import tokenize_with_offsets, validate_bank
 from revised_bank.checks import safety_findings
-from .controls import PILOT_ALTERNATIVES, TREATMENTS, control, extended, jobs, profile
+from .controls import FOCUSED_XS, PILOT_ALTERNATIVES, TREATMENTS, control, extended, jobs, profile, selected_jobs
 from .diagnostics import diagnostics, paired_withdrawal, write_evidence
+from .native_receipts import verify_native
 from .panel import packets, resolve, review_item, scores, verify_votes
 from .protocol import project
 from .retest import Operation, blocked, check_receipt, digest, operations, review_context, review_key
@@ -39,6 +45,87 @@ def run_pair(s, *, missed=(), skip=(), leak=False):
 
 
 class Design(TestCase):
+    def test_selected_scope_is_not_a_prefix(self):
+        full = list(selected_jobs(TREATMENTS, "full"))
+        focus = list(selected_jobs(TREATMENTS, "focused"))
+        self.assertEqual(full, list(jobs(TREATMENTS)))
+        self.assertEqual(len(set(focus)), 102)
+        self.assertEqual(focus[:69], full[:69])
+        self.assertEqual(len(set(focus) - set(full[:102])), 33)
+        self.assertEqual(Counter(k[:2] for _, k in focus), dict(xs=53, xc=20, sh=1, nh=24, xl=2, nl=2))
+        self.assertEqual(Counter(p for p, _ in focus[69:]), dict(memu=11, rofm=11, suzu=11))
+        with self.assertRaises(ValueError):
+            list(selected_jobs(TREATMENTS, "typo"))
+
+    def test_native_receipts_are_individually_bound(self):
+        def put(path, value):
+            path.write_text(json.dumps(value), encoding="utf8")
+            return sha256(path.read_bytes()).hexdigest()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "runs/hindsight/pilot-a1-aabbccdd"
+            instance = folder / "instances/p0"
+            base = root / ("engine-probes/hindsight/r2-" + folder.name + "-p0")
+            instance.mkdir(parents=True)
+            base.mkdir(parents=True)
+            script = put(root / "run_r2_engine.sh", "sample")
+            put(instance / "start.json", dict(loc=str(base), version="v1"))
+            put(base / "configuration.json", dict(script=script, version="v1"))
+            name = "001-api-1.json"
+            receipts = {name: put(base / name, dict(status=200, response="first"))}
+            put(instance / "health.json", dict(receipts=receipts))
+            put(base / "result.json", dict(findings=dict(requests=1, receipts=receipts)))
+            self.assertEqual(verify_native(root, folder, "hindsight")["p0"][name], receipts[name])
+            put(base / name, dict(status=200, response="changed"))
+            with self.assertRaisesRegex(ValueError, "Unverified"):
+                verify_native(root, folder, "hindsight")
+            (base / name).unlink()
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                verify_native(root, folder, "hindsight")
+
+    def test_suppressed_search_and_unassigned_header(self):
+        s = multiday(CORE["suites"][5])
+        trace, slots = [], []
+        for op in operations("memu", "xs06", s, material(s)):
+            out = dict(ok=True, written=True)
+            if op.qid:
+                out.update(chunks=[dict(chunk_id="head", text="exact header")])
+                slots.extend(dict(qid=op.qid, limit=n, reason="answer", request="h") for n in (256, 1024))
+            trace.append(dict(op=op.op, owner=op.owner, input=op.args, out=out, qid=op.qid,
+                              turn=op.turn, start=len(trace)*9, end=len(trace)*9+0.1))
+        data = dict(slots=slots, requests={"h": {"messages": [{}, {"content": "【检索记忆】\n\n\n【近期对话】\n无"}]}})
+        def read(plugin):
+            diag = diagnostics(s, plugin, "xs06", trace, data,
+                               metadata_field=lambda p, text: p == "memu" and text == "exact header")
+            return diag["reads"]["r2_keep_post"]
+        final = next(t["out"] for t in trace if t["qid"] == "r2_keep_post")
+        self.assertEqual(read("memu")["metadata_count"], 1)
+        self.assertEqual(read("memu")["unknown_count"], 0)
+        final["chunks"][0]["text"] += " other text"
+        self.assertEqual(read("memu")["unknown_count"], 1)
+        final["chunks"].clear()
+        for plugin, notice in (("rofm", "miss_lock"), ("suzu", "already_seen"), ("suzu", "page_limit")):
+            final["notice"] = notice
+            self.assertFalse(read(plugin)["observation"]["available"])
+        final["notice"] = "no_match"
+        self.assertTrue(read("suzu")["observation"]["available"])
+
+    def test_isolated_peer_marker_with_wrong_local_label(self):
+        s = multiday(CORE["suites"][6])
+        trace, slots = [], []
+        questions = {q["qid"]: q for q in s["questions"]}
+        for op in operations("meow", "xs07", s, material(s)):
+            out = dict(ok=True, written=True)
+            if op.qid:
+                text = questions[op.qid]["protected_terms"][0]
+                out["chunks"] = [dict(chunk_id="c", subject_id=op.owner, text=text)]
+                slots.extend(dict(qid=op.qid, limit=n, reason="protected", request=None) for n in (256, 1024))
+            trace.append(dict(op=op.op, owner=op.owner, input=op.args, out=out, qid=op.qid,
+                              turn=op.turn, start=len(trace)*9, end=len(trace)*9+0.1))
+        for key in ("xs07", "nh07"):
+            diag = diagnostics(s, "meow", key, trace, dict(slots=slots, requests={}))
+            self.assertEqual(diag["lifecycle"]["isolation"], "leak")
+
     def test_counterbalance_and_scope(self):
         tasks = list(jobs(TREATMENTS))
         self.assertEqual(len(tasks), 445)
@@ -187,6 +274,21 @@ class Design(TestCase):
 
 
 class Review(TestCase):
+    def test_no_rank_or_imputed_zero_for_partial_suites(self):
+        rows = [dict(plugin=p, job=k, limit=n, qid=q["qid"], cluster=q["cluster_id"],
+                     request="h", key="v")
+                for p, k in selected_jobs(TREATMENTS, "focused") if k.startswith("xs")
+                for q in CORE["suites"][int(k[2:])-1]["questions"] for n in (256, 1024)]
+        self.assertEqual(len(rows), 730)
+        summary = scores(rows, {"v": "P"}, scope="focused")
+        self.assertEqual(len(summary), 6)
+        self.assertEqual({v["plugin"] for v in summary}, FOCUSED_XS)
+        self.assertTrue(all("rank" not in v and v["passed"] == 65 for v in summary))
+        with self.assertRaises(ValueError):
+            scores(rows[:-1], {"v": "P"}, scope="focused")
+        with self.assertRaises(ValueError):
+            scores(rows, {"v": "P"})
+
     def test_request_specific(self):
         s = multiday(CORE["suites"][0])
         q = s["questions"][0]

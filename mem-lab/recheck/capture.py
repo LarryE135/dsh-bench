@@ -9,6 +9,7 @@ import time
 
 from .lab import LAB, archive as a, run
 from .diagnostics import diagnostics
+from .native_receipts import verify_native
 from .preflight import (bank, code, ENGINES, LS_HOME, location, MODEL_USERS, runtime, SEALS)
 from .retest import blocked, check_receipt, digest, interval, operations, project_question
 
@@ -197,7 +198,8 @@ def reconstruct(folder, suite, plugin, key, ns, data, *, start_only=False, campa
         assert not parts and len(rows) == 2 * len(suite["questions"])
     result = dict(receipts=dict(receipts), min_gap=gap, slots=rows, requests=messages)
     if not start_only and key not in PILOTS:
-        result["diagnostics"] = diagnostics(suite, plugin, key, a.jl(folder / "audit.jsonl"), result)
+        result["diagnostics"] = diagnostics(suite, plugin, key, a.jl(folder / "audit.jsonl"), result,
+                                            metadata_field=a.field)
     return result
 
 
@@ -253,6 +255,8 @@ def verify_capture(root, plan, folder, plugin, key, attempt, suite, start_only=F
             assert meta["suite"] == plan["fixtures"][key]["suite"]
         if plugin in ("meow", "dot"):
             assert a.read(folder / "storage.json")
+        if plugin in ENGINES:
+            assert end["native"] == verify_native(root, folder, plugin)
     assert meta["startup_only"] == start_only and end["files"] == evidence(folder)
     result = reconstruct(folder, suite, plugin, key, meta["namespace"], a.read(folder / "data.json"),
                          start_only=start_only, campaign=plan["schema"] == 2)
@@ -323,7 +327,10 @@ def capture(root, plugin, key, attempt, *, check=False):
     result = reconstruct(folder, suite, plugin, key, ns, a.read(folder / "data.json"),
                          start_only=start_only, campaign=plan["schema"] == 2)
     a.save(folder / "inputs.json", result)
-    a.save(folder / "done.json", dict(**meta, ended=a.now(), files=evidence(folder)))
+    end = dict(**meta, ended=a.now(), files=evidence(folder))
+    if plan["schema"] == 2 and plugin in ENGINES:
+        end["native"] = verify_native(root, folder, plugin)
+    a.save(folder / "done.json", end)
     print(plugin, key, result["receipts"], Counter(r["reason"] for r in result["slots"]), folder)
 
 

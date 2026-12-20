@@ -50,6 +50,10 @@ PILOT_ALTERNATIVES = {
     "rofm": "P0 fixed reply, simulated token meter (70%), heuristic judge and forced compression",
 }
 
+# Only these three changed the primary capture path. The other 17 contribute
+# their paired withdrawal runs, but do not receive a new 65-question score.
+FOCUSED_XS = frozenset({"memu", "rofm", "suzu"})
+
 
 def jobs(plugins):
     # Counterbalance paired order before any outcomes are known.
@@ -68,6 +72,16 @@ def jobs(plugins):
             for index in range(1, count + 1):
                 if (prefix, index) != ("xs", 6):
                     yield plugin, f"{prefix}{index:02d}"
+
+
+def selected_jobs(plugins, scope):
+    """Keep the pre-registered order. A limit on the full schedule is not a subset."""
+    if scope not in ("full", "focused"):
+        raise ValueError("Unknown campaign scope")
+    for plugin, key in jobs(plugins):
+        if (scope == "full" or key in ("xs06", "xc06", "sh07", "xl12", "nl12")
+                or key.startswith("nh") or (plugin in FOCUSED_XS and key.startswith("xs"))):
+            yield plugin, key
 
 
 def control(suite):

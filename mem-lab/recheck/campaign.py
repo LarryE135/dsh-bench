@@ -8,7 +8,7 @@ import sys
 from paired_recheck import validate_bank
 from revised_bank.checks import authorized, marked
 
-from .controls import PILOT_ALTERNATIVES, TRACKS, TREATMENTS, bridges, jobs, profile
+from .controls import PILOT_ALTERNATIVES, TRACKS, TREATMENTS, bridges, profile, selected_jobs
 from .lab import BASE, LAB, archive as a
 from .preflight import (HERE, SEALS, audit_sources, bank, check_hosts, code, design, location,
                         profiles, resources, runtime)
@@ -55,13 +55,18 @@ def plugin_files():
     return {str(f): a.sha(f) for f in sorted(files)}
 
 
-def blueprint(plugins):
+def blueprint(plugins, scope="full"):
     # Also retain the original 65-window checks; do not schedule the full R3 matrix.
     base = design(plugins)
-    tasks = list(jobs(plugins))
-    assert set(plugins) == set(TREATMENTS) and len(tasks) == len(set(tasks)) == 445
-    assert {t for t in tasks if t[1][:2] in ("xs", "xa", "ob")} == {
-        (p, k) for p, k in base["jobs"] if k[:2] in ("xs", "xa", "ob")}
+    tasks = list(selected_jobs(plugins, scope))
+    assert set(plugins) == set(TREATMENTS) and len(tasks) == len(set(tasks))
+    if scope == "full":
+        assert len(tasks) == 445
+        assert {t for t in tasks if t[1][:2] in ("xs", "xa", "ob")} == {
+            (p, k) for p, k in base["jobs"] if k[:2] in ("xs", "xa", "ob")}
+    else:
+        assert len(tasks) == 102
+        assert Counter(k[:2] for _, k in tasks) == dict(xs=53, xc=20, sh=1, nh=24, xl=2, nl=2)
     fixtures, treatments = {}, {}
     counts = Counter()
     for p, k in tasks:
@@ -85,18 +90,21 @@ def blueprint(plugins):
         assert fixtures.setdefault(k, spec) == spec
         treatments[f"{p}/{k}"] = dict(**profile(p, k), operations=dict(Counter(x.op for x in ops)))
         counts[k[:2]] += slots
-    assert sum(counts.values()) == 5690
-    assert sum(counts[k] for k in ("xs", "xa", "ob")) == 4990
-    return dict(jobs=[list(t) for t in tasks], fixtures=fixtures, windows=base["windows"],
-                treatments=treatments, slots=dict(counts), tracks=TRACKS)
+    if scope == "full":
+        assert sum(counts.values()) == 5690
+        assert sum(counts[k] for k in ("xs", "xa", "ob")) == 4990
+    else:
+        assert counts == dict(xs=730, xc=400, sh=0, nh=260, xl=20, nl=20)
+    return dict(scope=scope, jobs=[list(t) for t in tasks], fixtures=fixtures, windows=base["windows"],
+                treatments=treatments, slots=dict(counts), tracks={k: TRACKS[k] for k in counts})
 
 
-def prepare(root):
+def prepare(root, scope="full"):
     if root.exists():
         raise FileExistsError(root)
     audit_sources()
     hosts, plugins = check_hosts(), profiles()
-    spec = blueprint(plugins)
+    spec = blueprint(plugins, scope)
     sources = source_files()
     report, experiment = regression()
     root.mkdir()
@@ -133,7 +141,9 @@ def prepare(root):
     data = dict(schema=2, name=root.name, seals=SEALS, baseline=BASELINE, profiles=plugins, hosts=hosts,
                 host_counts=dict(Counter(v["host"] for v in plugins.values())),
                 code=sources, snapshots=snapshots, plugin_files=plugin_files(), built=built,
-                primary="xs only; 65 each, ties share rank, macro49 separately; controlled, logical days",
+                primary=("xs only; 65 each, ties share rank, macro49 separately; controlled, logical days"
+                         if scope == "full" else
+                         "supplement only; complete xs for memu, rofm, suzu; no new population ranking"),
                 pilot_alternatives=PILOT_ALTERNATIVES,
                 budgets=list(BUDGETS), reader=a.spec()["reader"], judges=a.spec()["judges"], reviewers=REVIEWERS,
                 dispute=a.spec()["dispute"], judgment="full history and rubric + exact request + exact answer",
@@ -149,6 +159,9 @@ def verify(root, *, full=False):
     plan = a.read(root / "plan.json")
     assert a.read(root / "seal.json") == dict(name=root.name, plan=a.sha(root / "plan.json"), schema=2)
     assert plan["schema"] == 2 and plan["name"] == root.name and plan["seals"] == SEALS
+    population = a.spec()["population"]
+    assert set(plan["profiles"]) == set(population)
+    assert plan["jobs"] == [list(t) for t in selected_jobs(population, plan["scope"])]
     assert plan["reviewers"] == REVIEWERS and plan["reader"] == a.spec()["reader"]
     assert plan["baseline"] == BASELINE and plan["code"] == source_files()
     assert plan["plugin_files"] == plugin_files()
@@ -164,7 +177,7 @@ def verify(root, *, full=False):
         audit_sources()
         current = profiles()
         assert plan["hosts"] == check_hosts() and plan["profiles"] == current
-        assert all(plan[k] == v for k, v in blueprint(current).items())
+        assert all(plan[k] == v for k, v in blueprint(current, plan["scope"]).items())
         for name, body in bridges(resources()):
             assert (root / name).read_bytes() == body
         report, experiment = regression()
@@ -215,11 +228,15 @@ def main():
     parser.add_argument("name")
     parser.add_argument("action", choices=["prepare", "check", "status", "run"])
     parser.add_argument("--limit", type=int, default=1, help="Maximum new capture jobs for 'run'")
+    parser.add_argument("--scope", choices=("full", "focused"), help="Only for prepare. Sealed thereafter.")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("Expected a positive limit")
     root = location(args.name)
-    plan = prepare(root) if args.action == "prepare" else verify(root, full=args.action in ("run", "check"))
+    if args.scope and args.action != "prepare":
+        parser.error("A prepared campaign already has a sealed scope")
+    plan = (prepare(root, args.scope or "full") if args.action == "prepare"
+            else verify(root, full=args.action in ("run", "check")))
     done = progress(root, plan, validate=args.action in ("run", "check"))
     if args.action == "run":
         run(root, plan, args.limit)

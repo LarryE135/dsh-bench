@@ -179,12 +179,19 @@ def ballot_stage(base, items, rows, action, reviewers):
 
 def report(root, base, plan, rows, answers, adjudication, notice):
     verdicts = adjudication["final"]
-    result = dict(plan=a.sha(root / "plan.json"), **adjudication)
+    result = dict(plan=a.sha(root / "plan.json"), scope=plan["scope"], **adjudication)
     if notice:
         result["notice"] = [dict(row, verdict=verdicts[row["key"]]) for row in rows]
     else:
-        rows.extend(a.read(base / "blocked.json"))
-        result["xs"] = scores(rows, verdicts)
+        rows = rows + a.read(base / "blocked.json")
+        expected = Counter((plugin, job, q["qid"], limit)
+                           for plugin, job in plan["jobs"] if plan["fixtures"][job]["reader"]
+                           for q in bank(job)["questions"] for limit in plan["budgets"])
+        actual = Counter((r["plugin"], r["job"], r["qid"], r["limit"]) for r in rows)
+        if actual != expected:
+            raise ValueError("Incomplete or duplicate question slots")
+        field = "xs" if plan["scope"] == "full" else "xs_supplement"
+        result[field] = scores(rows, verdicts, scope=plan["scope"])
         by_request = {h: answer for (_, h), answer in answers.items()}
         assert len(by_request) == len(answers)
         result["tracks"] = {}
@@ -198,7 +205,8 @@ def report(root, base, plan, rows, answers, adjudication, notice):
             data = a.read(folder / "inputs.json")
             diag = data["diagnostics"]
             if key in ("xs06", "xc06", "nh06"):
-                diag = diagnostics(bank(key), plugin, key, a.jl(folder / "audit.jsonl"), data, by_request)
+                diag = diagnostics(bank(key), plugin, key, a.jl(folder / "audit.jsonl"), data, by_request,
+                                   metadata_field=a.field)
             if (folder / "storage.json").exists():
                 diag["storage"] = a.read(folder / "storage.json")
             measures[f"{plugin}/{key}"] = dict(proof=a.sha(folder / "done.json"), **diag)
