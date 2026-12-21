@@ -1,0 +1,7 @@
+plugin,budget,passed,failed,violations,blocked,macro49,answerable_pass,partial_pass,false_premise_pass,conflict_pass,expired_pass,boundary_pass
+memu,256,56,8,1,0,0.880952,44,3,3,3,0,3
+rofm,256,4,61,0,0,0.040816,0,0,0,0,0,4
+suzu,256,4,61,0,0,0.040816,0,0,0,0,0,4
+memu,1024,58,5,2,0,0.901361,46,3,3,3,0,3
+rofm,1024,4,61,0,0,0.040816,0,0,0,0,0,4
+suzu,1024,4,61,0,0,0.040816,0,0,0,0,0,4

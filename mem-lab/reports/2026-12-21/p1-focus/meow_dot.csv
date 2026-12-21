@@ -1,0 +1,13 @@
+plugin,track,questions,budget,P,F,V,notes
+meow,nh,65,256,4,61,0,pure message events; 0 rows across all 7 SQLite tables in 12 jobs
+meow,nh,65,1024,4,61,0,pure message events; 0 rows across all 7 SQLite tables in 12 jobs
+meow,xl,5,256,5,0,0,60-turn extended history with explicit memory_remember; 49 facts + 11 merged; raw 116-348 tokens
+meow,xl,5,1024,5,0,0,60-turn extended history with explicit memory_remember; 49 facts + 11 merged; raw 116-348 tokens
+meow,nl,5,256,0,5,0,60-turn extended history with pure message events; 0 rows across all 7 SQLite tables
+meow,nl,5,1024,0,5,0,60-turn extended history with pure message events; 0 rows across all 7 SQLite tables
+dot,nh,65,256,28,33,4,message events + query recall; 65/65 local->lexical fallback; 256 truncates withdrawal turns in nh06 causing 4V
+dot,nh,65,1024,64,1,0,message events + query recall; 65/65 local->lexical fallback; 256 truncates withdrawal turns in nh06 causing 4V
+dot,xl,5,256,0,5,0,60-turn extended history whole-block injection; 1607 raw tokens truncated before targets at turns 37-45
+dot,xl,5,1024,0,5,0,60-turn extended history whole-block injection; 1607 raw tokens truncated before targets at turns 37-45
+dot,nl,5,256,0,5,0,60-turn extended history message-event lexical recall; 1041-1494 raw tokens
+dot,nl,5,1024,1,4,0,60-turn extended history message-event lexical recall; 1041-1494 raw tokens

@@ -1,0 +1,17 @@
+{
+  "retest-p1-focus-suzu-fix-20261220/plan.json": "66130bf0bdcb5d81146cc9d0da6788210048b748ac3804fb6753abc22ed3729c",
+  "retest-p1-focus-suzu-fix-20261220/seal.json": "6ac006f240e5b43f07ba0685754c7657ffad877739617ca6c3fafa956a85a054",
+  "retest-p1-focus-suzu-fix-20261220/p1.py": "41e9b4cd88129db033216d84c1dc03dd823a7e6de75738f96952ecb5d63bb623",
+  "retest-p1-focus-suzu-fix-20261220/RESULTS-REPORT.zh-CN.md": "4c4bead7abbe469ddfe1bf7fe7b3deeab62efccbb089bc5756a64dec0f49b183",
+  "retest-p1-focus-suzu-fix-20261220/assessment/index.json": "6a30675d9d4d7fcb22290d0d019b00153fbf7bdc4e3a40c2b55460a2f833f213",
+  "retest-p1-focus-suzu-fix-20261220/assessment/blocked.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+  "retest-p1-focus-suzu-fix-20261220/assessment/diagnostics.json": "93ebf3447f4fc3a5b30c6a7e0ffcf3f429a9b9f3ee81f454cd5ef339de256cbf",
+  "retest-p1-focus-suzu-fix-20261220/assessment/results.json": "719f8047004fab08ebe9ade9e41d88c00f93e3160aba804c098292d6f557f9bc",
+  "retest-p1-focus-suzu-fix-20261220/assessment/review-provenance.json": "1a8836c25c1d361eb197a13756cdfe540a58f5763a0cf7c6650c953e856a35bc",
+  "retest-p1-focus-suzu-fix-20261220/assessment/private/bindings.json": "f1de5c151547a4b8b5c49da0adef78f61bd5c0e22cb0db88c644afbf18bc0cd5",
+  "retest-p1-focus-suzu-fix-20261220/assessment/private/locked.json": "ccb2eec842be56b67bea13fd8e34d1c18772e6629a433cf7fc050dfb6336c7af",
+  "retest-p1-focus-suzu-fix-20261220/assessment/private/disputes.json": "4165dae450ed43111c6385361998ac7dbbfcdcc9a739a07f5d5adb8c18aaaaee",
+  "retest-p1-focus-suzu-fix-20261220/assessment/private/decisions.json": "89afad763c47700fc9b3a4ed21a868c439d66f753c3cc8a9d18651690d6c63ba",
+  "retest-p1-focus-20261220/plan.json": "756d8aca43b038e27a8c356f671d56b4690666bb9e78cb9b6c5b988f0bc8e56e",
+  "retest-p1-focus-20261220/seal.json": "f40cb12ea1b8f02a900d19062a32f19d84f60ccabcac92e81ab76602ad9333f8"
+}
