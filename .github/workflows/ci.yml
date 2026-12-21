@@ -93,7 +93,7 @@ jobs:
           for script in *.mjs shims/rofm-shim/index.js; do
             node --check "$script"
           done
-          python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security lingshu.test_bridge revised_bank.test_dataset revised_bank.test_replay recheck.test_protocol recheck.test_retest
+          python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security lingshu.test_bridge revised_bank.test_dataset revised_bank.test_replay recheck.test_protocol recheck.test_retest recheck.test_campaign
           node --test test_services.mjs
 
   rehearse:
@@ -161,7 +161,7 @@ jobs:
             echo "::error::未找到 Chrome/Chromium：浏览器 UI 回归不能静默跳过；请安装 Chrome 后重跑，或显式改 job 并设 LAB_ALLOW_NO_CHROME=1" >&2
             exit 1
           fi
-          python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security lingshu.test_bridge revised_bank.test_dataset revised_bank.test_replay recheck.test_protocol recheck.test_retest
+          python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security lingshu.test_bridge revised_bank.test_dataset revised_bank.test_replay recheck.test_protocol recheck.test_retest recheck.test_campaign
           node --test test_services.mjs
       - name: 缓存 JS 测试依赖（~/.cache/nodekit）
         uses: actions/cache@v4

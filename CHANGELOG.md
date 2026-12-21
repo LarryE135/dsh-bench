@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **2026-12-21 记忆插件 P1 定向复测修复与 102 组双封存归档（`mem-lab`）**：围绕独立复核与实机执行暴露的问题落地六项协议与桥接修复——新增 `xc06` 无撤回对照与全 5 次后测跨题残留扫描并单列 `deletion_receipt`；`recheck/protocol.py` 增加跨档公共前缀交集裁切消除短档末尾元数据碎片；`recheck/retest.py` 与 `panel.py`/`pipeline.py` 按 `(request, review_context, response_seal)` 联合哈希绑定盲评单元（100% 1-to-1 绑定）；`recheck/native_receipts.py` 与 `diagnostics.py` 显式区分 `written/ack_only/event_only/skipped` 写回执并核验原生引擎逐次 API 回执与 Suzu 维护计数；`recheck/controls.py` 去除 MemU 补字与 ROFM 模拟计量、修复 Suzu `未找到` 子串过滤与重试复用单次 `prepareCall` 缺陷，新增 Meow/Dot 事件路径与 60 轮长历史对照（28 组）及灵枢合成同库隔离探针 `sh07`；`campaign.py`/`pipeline.py` 支持 `--base` 双封存零改动继承补跑；CI 纳入 `recheck.test_campaign`。同步归档 [2026-12-21 P1 102 组脱敏报告与汇总数据](mem-lab/reports/2026-12-21/README.md)，更新 [阶段性结论](mem-lab/RESULTS.zh-CN.md) 与 [审计修复记录](docs/audit-2026-12-21-p1.md)。
+
 - **2026-12-20 评测可靠性审计**。修复办公题末位误判、损坏答卷与判分环境故障混淆、断点续跑重复请求、重试状态残留、记账失败重复计数及配对区间问题。记忆评测保留失败路径上的跨主体证据，校验逐题判词与报告归因。实验室回放核对证据归属、检索结果与写入回执，灵枢桥沿用统一的访问校验。比较新旧结果前请对所有实验臂统一重评。见[审计记录与复验范围](docs/audit-2026-12-20.md)。
 
 - **记忆插件深度复测、流程修复与重测预检（`mem-lab`）**：修复灵枢回放隔离、写入回执与主库读取，新增 R2 修订题库与配对回放器（`revised_bank/`、`lingshu/`、`paired_recheck.py`）；在 `recheck/` 中修复密钥边界正则、ReMe 分片归属核验、跨会话路由与近期窗口边界、批处理引擎查询前提交校验、记录时钟指令及 256/1024 双档预算对照，并建立 1,036 组重测预检与离线验收工具；同步归档 [2026-12-19 阶段性脱敏报告与汇总数据](mem-lab/reports/2026-12-19/README.md) 并更新 [阶段性结论](mem-lab/RESULTS.zh-CN.md)。

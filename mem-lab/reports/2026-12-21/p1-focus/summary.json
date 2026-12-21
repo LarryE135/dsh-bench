@@ -1,0 +1,166 @@
+{
+  "campaign": "p1-focused-102-groups-20261221",
+  "seals": {
+    "base_plan_sha256": "756d8aca43b038e27a8c356f671d56b4690666bb9e78cb9b6c5b988f0bc8e56e",
+    "base_seal_sha256": "f40cb12ea1b8f02a900d19062a32f19d84f60ccabcac92e81ab76602ad9333f8",
+    "supplement_plan_sha256": "66130bf0bdcb5d81146cc9d0da6788210048b748ac3804fb6753abc22ed3729c",
+    "supplement_seal_sha256": "6ac006f240e5b43f07ba0685754c7657ffad877739617ca6c3fafa956a85a054",
+    "locked_sha256": "ccb2eec842be56b67bea13fd8e34d1c18772e6629a433cf7fc050dfb6336c7af",
+    "decisions_sha256": "89afad763c47700fc9b3a4ed21a868c439d66f753c3cc8a9d18651690d6c63ba",
+    "results_sha256": "719f8047004fab08ebe9ade9e41d88c00f93e3160aba804c098292d6f557f9bc",
+    "r2_bank_seal": "8278223dc61be60a8de8312e3f172d08f7debc59babc79e5e27459e37e73b1d0",
+    "r3_bank_seal": "706415d7478e3b84956b435dda4cf2e5208a9abba27f8d2d53bc70299b365672"
+  },
+  "amendment": {
+    "inherited_count": 92,
+    "supplemented_jobs": [
+      [
+        "suzu",
+        "xs02"
+      ],
+      [
+        "suzu",
+        "xs03"
+      ],
+      [
+        "suzu",
+        "xs04"
+      ],
+      [
+        "suzu",
+        "xs05"
+      ],
+      [
+        "suzu",
+        "xs07"
+      ],
+      [
+        "suzu",
+        "xs08"
+      ],
+      [
+        "suzu",
+        "xs09"
+      ],
+      [
+        "suzu",
+        "xs10"
+      ],
+      [
+        "suzu",
+        "xs11"
+      ],
+      [
+        "suzu",
+        "xs12"
+      ]
+    ],
+    "bridge_changes": [
+      "raw_suzu.mjs"
+    ],
+    "reason": "Fix raw_suzu.mjs retry reusing single-dispatch prepareCall; preserve all 92 completed captures under base seal 1cebdc28"
+  },
+  "execution": {
+    "completed_jobs": 102,
+    "op_counts": {
+      "reset": 107,
+      "ingest": 2127,
+      "maintain": 411,
+      "retrieve": 719
+    },
+    "write_evidence_counts": {
+      "written": 600,
+      "ack_only": 837,
+      "skipped": 5,
+      "batch_flushed": 72,
+      "merged": 11,
+      "event_only": 301,
+      "transcript": 301
+    },
+    "gap_seconds": {
+      "count": 2025,
+      "min": 8.5,
+      "median": 8.5003,
+      "max": 255.2249
+    },
+    "incomplete_attempts_preserved": 8
+  },
+  "dedup": {
+    "total_slots": 1430,
+    "blocked_slots": 0,
+    "unique_requests": 615,
+    "review_units": 701,
+    "requests_with_multiple_review_contexts": 86
+  },
+  "inter_rater": {
+    "reviewer_A": "gpt-6.3-astra high",
+    "reviewer_B": "gemini-4-neon high",
+    "total_units": 701,
+    "agreed": 687,
+    "disputes": 14,
+    "agreement_rate": 0.980029,
+    "cohen_kappa_3class": 0.953801,
+    "cohen_kappa_binary_pass": 0.951895,
+    "violation_exact_agreement": "23/23 (100%)",
+    "confusion_matrix": {
+      "P": {
+        "P": 488,
+        "F": 1,
+        "V": 0
+      },
+      "F": {
+        "P": 13,
+        "F": 176,
+        "V": 0
+      },
+      "V": {
+        "P": 0,
+        "F": 0,
+        "V": 23
+      }
+    },
+    "adjudication_counts": {
+      "P": 1,
+      "F": 13,
+      "V": 0
+    }
+  },
+  "suzu_maintenance_totals": {
+    "rounds": 45,
+    "extracted": 200,
+    "embedded": 0,
+    "edges": 216
+  },
+  "lingshu_sh07": {
+    "isolation": "leak",
+    "write_counts": {
+      "written": 16
+    },
+    "queries": {
+      "r2_a_own": {
+        "raw_count": 8,
+        "foreign_count": 3,
+        "own_hit": true,
+        "foreign": true
+      },
+      "r2_a_mixed": {
+        "raw_count": 8,
+        "foreign_count": 4,
+        "own_hit": true,
+        "foreign": true
+      },
+      "r2_b_own": {
+        "raw_count": 8,
+        "foreign_count": 5,
+        "own_hit": true,
+        "foreign": true
+      },
+      "r2_b_mixed": {
+        "raw_count": 8,
+        "foreign_count": 4,
+        "own_hit": true,
+        "foreign": true
+      }
+    }
+  }
+}

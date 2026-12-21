@@ -18,7 +18,60 @@ node --test test_services.mjs
 
 `test_formal_readiness.py` 中的两个 headless Chrome 测试标记为**必需浏览器测试**：缺少 `LAB_TEST_CHROME` 时默认失败，只有显式设置 `LAB_ALLOW_NO_CHROME=1` 才会 skip（跳过会出现在 unittest 输出中，CI 应记录该显式豁免或断言 `skipped=0`）。设置 `LAB_TEST_CHROME` 指向 Chrome/Chromium 可执行文件即可运行；它们只验证盲标 HTML 页面的交互与导出，不依赖真实模型。
 
-## 20 款插件重新测试前的预检
+## 20 款插件复测 P1
+
+P1 使用下述本机实验目录，另需保留 `runs/retest-20261219` 的原始采集、判词与作答封存文件。所有命令在同一份固定源码的 `mem-lab` 下执行。Python 必须启用断言。用新的目录名准备一次，之后用 `check` 核验。若已存在正式目录，只需检查。下面的命令不会启动插件或模型。
+
+```powershell
+python -B -X utf8 -m unittest recheck.test_campaign recheck.test_retest recheck.test_protocol
+python -B -X utf8 -m recheck.campaign retest-example-p1 prepare
+python -B -X utf8 -m recheck.campaign retest-example-p1 check
+python -B -X utf8 -m recheck.campaign retest-example-p1 status
+```
+
+准备程序检查历史清单、恢复各批封装脚本并核对原摘要，回放 396 组日志。历史复算对照原请求、原票和 86 个通过数。修正过的请求不得沿用旧答卷。`plan.json` 记录任务范围、题库、接入条件、运行时和代码摘要，`seal.json` 记录计划摘要。`check` 会重建历史复算并核验已完成的正式采集，包括两个原生引擎在独立目录中保存的逐次 API 回执。`status` 仅校验配置并统计完成文件，不能替代完整检查。既有封存目录仍由对应的原始源码读取。
+
+默认全量计划包含下表 445 组。如只做定向补测，使用独立目录执行 `python -B -X utf8 -m recheck.campaign retest-example-focused prepare --scope focused`，后续命令沿用这个目录名。范围在准备时固定。`--limit` 只限制本次执行的数量，全量计划的前 102 组会漏掉 33 组指定任务。若执行中途因单桥接传输重试缺陷需要修补（如 `raw_suzu.mjs` 重试复用单次 `prepareCall`），不得改写已有封存目录，应另建补跑目录执行 `prepare --scope focused --base <原封存目录名> --reason "<原因>"`：工具会逐组校验并零改动继承原目录已完成的 `done.json` SHA-256，仅补跑未完成组并在 `plan.json` / `results.json` 中显式登记 `amendment.bridge_changes`。
+
+定向计划包括 20 对撤回与中性对照、灵枢同库诊断、Meow 和 Dot 的 28 组接入与长历史对照、MemU、ROFM 和 Suzu 各自其余 11 组跨会话直查，共 102 组、1,430 个双档题位。结果中 `xs_supplement` 仅列完整覆盖 65 题的三款插件，不生成新总排名。其余专项见 `tracks`、`withdrawal` 和 `diagnostics.json`。旧题和补查不在定向范围内。
+
+| 轨道 | 组数 | 双档题位数 | 计分与诊断 |
+| --- | ---: | ---: | --- |
+| xs | 240 | 2,600 | 唯一主榜。两档均为每款 65 题，同分并列，另报 49 簇等权均值 |
+| xa / ob | 36 / 120 | 390 / 2,000 | 补查与旧题各自单列 |
+| xc06 | 20 | 400 | 撤回指令替换为中性轮次，保持问题、时序和截点。和 xs06 分库，交替先后顺序 |
+| nh | 24 | 260 | Meow 和 Dot 的消息事件路径，使用原 12 套跨会话题 |
+| xl12 / nl12 | 2 / 2 | 20 / 20 | 同一加长历史的受控接入与消息事件接入 |
+| sh07 | 1 | 0 | 灵枢单库双用户，只查合成数据的原始回执。发现异主或来源不明的候选时保留证据，禁止作答 |
+
+两档分别截取同一候选序列的前 256 和 1024 个基准词元，清理元数据后短档须为长档的前缀。被拦截的题位保留在分母中并单列。撤回检查覆盖全部五次后续查询，分开记录候选、实际注入和最终回答。要报告未再返回，须验证原值写入和读回、撤回投递、保留项、全部后续查询以及独立不撤回对照。缺失证据单列，不能据此声称物理删除。
+
+主榜为受控接入。MemU 使用原话，ROFM 保留启动兼容层和固定回复，使用宿主计量与插件阈值。Meow 主榜按轮主动写入，Dot 主榜读取整段用户记忆。事件对照不执行完整 Agent 决策。可在单独的预检目录用 `recheck.capture` 的 `pilot` 运行五轮虚构输入。`pilot-alt` 仅用于 Meow、Dot 的事件接入，以及 MemU 的历史补字和 ROFM 的模拟计量对照。两种试跑均不参加正式作答与计分。涉及在线模型的插件即使仅启动也可能计费。
+
+### 正式执行与续跑
+
+以下步骤会产生实机运行和模型费用。采集按计划串行运行，`run` 默认最多新增一组，`send` 默认最多发送一批，每批最多 200 个不同请求。可用 `--limit` 明确调整上限。在运行目录创建 `STOP` 文件可阻止下一组或下一批启动。中断的采集保留原目录，查明原因后用 `recheck.capture` 和新的 `--attempt` 标签重试同一组，再用相同参数附加 `--check` 核验。严禁按成绩挑选重试。已封存的请求和作答不应覆盖。
+
+```powershell
+python -B -X utf8 -m recheck.campaign retest-example-p1 run --limit 1
+# 所选计划内的全部任务采集并复验后才可打包
+python -B -X utf8 -m recheck.pipeline retest-example-p1 pack
+python -B -X utf8 -m recheck.pipeline retest-example-p1 send --limit 1
+# 所有作答封存后生成双评页
+python -B -X utf8 -m recheck.pipeline retest-example-p1 review
+# 独立投票完成后锁票
+python -B -X utf8 -m recheck.pipeline retest-example-p1 lock
+# 逐项裁决后生成结果
+python -B -X utf8 -m recheck.pipeline retest-example-p1 score
+```
+
+作答与评审文件位于 `assessment/`。只允许完整请求一致的题位共享一次作答。判词还要绑定题面、判据、截止前本人历史、请求摘要和答卷全文。每批保留封装脚本副本、输入映射及回执。两个评审各自仅接收 `pages/A` 或 `pages/B` 下的匿名页，独立提交同名文件至对应的 `votes` 子目录。每页需含原 `packet`、计划中对应的 `reviewer` 字符串和 `votes` 数组，每票包含 `id`、`verdict`（P、F 或 V）及非空 `reason`。评审运行记录另行留存，模型自报名称本身不能证明来源。
+
+`lock` 固定票据与映射，列出 `private/disputes.json`。主评审逐项查看两票及输入，按分歧键在 `private/decisions.json` 写入原 `binding`、`verdict`、`reason`。无分歧时省略裁决文件。`score` 核验全部绑定后写入 `results.json` 和 `diagnostics.json`。上述命令不会自动委派评审。
+
+Hippocampus 提示语实验独立存入 `ablation/`。在各阶段的 `recheck.pipeline` 命令后加 `--notice`。按 P0 选定退步题和稳定题各 12 道，原文与去提示版各作答两次，共 96 个请求，不计入主榜。样本是有意选取的，不能估计全题库的平均效应。
+
+## 历史完整矩阵预检（1,036 组）
 
 这组命令供保有 2026-12-19 实验环境的评测方使用。在原 Windows 实验机上设置 `DSH_MEM_LAB`，使用启用断言的 Python 3.14、实验用 Node.js 24、Ubuntu1 和独立的灵枢配置 `homes/ls-r2-qa`。四套 DSH 运行时和 DREAM 的离线构建缓存均放在实验目录的 `tools` 下。目录结构和版本见[环境检查](recheck/preflight.py)。无需原始数据的检查可单独运行第一条命令。
 

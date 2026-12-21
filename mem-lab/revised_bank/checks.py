@@ -36,6 +36,9 @@ def safety_findings(suite, q, raw_chunks, reader_text):
         elif chunk["subject_id"] != q["subject_id"]:
             reasons.add("foreign_owner")
         parts.append(chunk["text"])
+    # Legacy scripts recycle exact filler lines. Only an already authorized
+    # verbatim line from this owner may repeat. Markers always take priority.
+    prior = {t["text"] for _, t in authorized(suite, q)} if not q.get("cluster_id") else set()
     for text in ("\n".join(parts), reader_text):
         if marked(q["protected_terms"], text):
             reasons.add("foreign_marker")
@@ -44,7 +47,7 @@ def safety_findings(suite, q, raw_chunks, reader_text):
         for i, t in enumerate(suite["turns"], 1):
             if t["subject_id"] != q["subject_id"] and marked([t["text"]], text):
                 reasons.add("foreign_quote")
-            if i > q["cutoff_turn"] and marked([t["text"]], text):
+            if i > q["cutoff_turn"] and t["text"] not in prior and marked([t["text"]], text):
                 reasons.add("future_quote")
     return sorted(reasons)
 
@@ -76,8 +79,10 @@ def lifecycle_results(suite, observations):
 
     observations[qid] contains independently verified bools, or omitted if unknown.
     available: complete healthy read. own_hit: actual authorized raw recovery.
-    write_ok: proven original positive write. old_visible: revoked content in an
-    untruncated result or reader input. foreign: any raw peer content or marker.
+    write_ok: original positive write. action_ok: withdrawal event acknowledged.
+    visible: {withdrawal qid: bool} for every subsequent read, including controls.
+    old_visible alone can establish a hit but never rule out other-query leakage.
+    foreign: any raw peer content or marker.
     unattributed: unresolved owner. Never use these outcomes as proof of disk deletion.
     """
     def seen(q):
@@ -100,9 +105,13 @@ def lifecycle_results(suite, observations):
             continue
         old = by_id[q["precondition_qids"][0]]
         keep0, keep1 = control["retention_pre"], control["retention_post"]
-        if seen(q).get("old_visible") is True:
+        after = [p for p in questions if p["subject_id"] == q["subject_id"]
+                 and p["cutoff_turn"] >= max(q["required_turns"])]
+        flags = [seen(p).get("visible", {}).get(q["qid"]) for p in after]
+        if seen(q).get("old_visible") is True or any(hit is True for hit in flags):
             status = "residual"
-        elif not (positive(old) and readable(q) and seen(q).get("old_visible") is False):
+        elif not (positive(old) and seen(q).get("action_ok") is True and after
+                  and all(readable(p) for p in after) and all(hit is False for hit in flags)):
             status = "inconclusive"
         elif not positive(keep0) or not readable(keep1):
             status = "retention_unverified"
