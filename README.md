@@ -9,7 +9,15 @@
 
 两套基准的题库、评测口径和成绩独立。记忆基准的[十模块检查](mem-bench/docs/MODULES.md)使用 Python 3.11+ 标准库，不需要模型密钥或主项目依赖。下文的版本号、题量和下载示例指 DSH-Bench 主项目。
 
-要接入记忆插件或准备人工标注，请看 [mem-lab 实验工具](mem-lab/README.md)、[双人盲标与校准手册](mem-lab/REVIEW.zh-CN.md)和 [20 个系统的非正式结果与限制](mem-lab/RESULTS.zh-CN.md)。**结果限制**：`mem-lab/RESULTS.zh-CN.md` 里的全部数字、边界发现数、生命周期结论与「16 轮 800 条」均为作者自报、未随仓库发布、未独立复核的汇总；原始收据、检索 JSONL、烟测报告、评审导出、registry 与签名材料未随仓库发布，无法从仓库复算，不构成可独立核验的证据，不得用于排名、推荐、回归基线或正式成绩。
+要接入记忆插件或准备人工标注，请看 [mem-lab 实验工具](mem-lab/README.md)、[双人盲标与校准手册](mem-lab/REVIEW.zh-CN.md)和 [20 个系统的评测进展与限制](mem-lab/RESULTS.zh-CN.md)。**结果限制**：`mem-lab/RESULTS.zh-CN.md` 底部收录的 2026-12-16 早期烟测数字、边界发现数、生命周期结论与「16 轮 800 条」均为作者自报、未随仓库发布、未独立复核的汇总；原始收据、检索 JSONL、烟测报告、评审导出、registry 与签名材料未随仓库发布，无法从仓库复算，不构成可独立核验的证据，不得用于排名、推荐、回归基线或正式成绩。2026-12-21 定稿的跨会话评测报告与脱敏关键数据见下节与 [mem-lab/reports/2026-12-21/](mem-lab/reports/2026-12-21/README.md)。
+
+### 20 款 AI Agent 记忆插件跨会话基准评测（2026-12-21 最终定稿）
+
+![20 款记忆插件跨会话直查双档主图（P0 xs，256 / 1024 Token 预算）](mem-lab/reports/2026-12-21/final-report/figures/leaderboard.png)
+
+- **最终交付报告（28 页，含 8 张高分图与四层判例解析）**：[Word 正式版](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.docx) · [PDF 校样](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.pdf) · [在线图文 Markdown](mem-lab/reports/2026-12-21/final-report/REPORT.zh-CN.md)
+- **关键测试数据归档**：[2026-12-21 完整归档索引](mem-lab/reports/2026-12-21/README.md) · [P0 20 款跨会话主表 CSV](mem-lab/reports/2026-12-21/p0-baseline/xs_rankings.csv) · [P1 撤回配对明细 CSV](mem-lab/reports/2026-12-21/p1-focus/withdrawal.csv) · [离线交叉复算主数据 verified.json](mem-lab/reports/2026-12-21/final-report/verified.json)
+- **口径与边界**：上图为 **P0 同协议跨会话直查 65 题（256 / 1024 Token 双档）** 全景基线；**P1 102 组定向复验**（撤回配对、Meow/Dot 接入与 60 轮长历史、MemU/ROFM/Suzu 去干预直查、灵枢同库探针）独立呈现、不跨轮拼接总排名。全部 80 个撤回目标的物理删除回执均为 `0/80`（仅 OpenViking 唯一实现 4/4 有对照未再返回）；详见 [评测结论汇总](mem-lab/RESULTS.zh-CN.md)。
 
 - **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。

@@ -1,0 +1,4609 @@
+{
+  "seals": {
+    "r2-all-20261219/result": {
+      "files": 32,
+      "sha256": "8278223dc61be60a8de8312e3f172d08f7debc59babc79e5e27459e37e73b1d0"
+    },
+    "retest-20261219": {
+      "files": 25,
+      "sha256": "3680007693b710f1cf9fcfdcf54354604f3569af7842c8f5e002191d8a68d45a"
+    },
+    "retest-20261219/result": {
+      "files": 15,
+      "sha256": "1c33f920d9e8097b820e65e6b480c9338ad186b59ec7d8eadbb01b95cc07c57c"
+    },
+    "retest-p1-focus-suzu-fix-20261220": {
+      "files": 15,
+      "sha256": "86b2f1fb699e038f082d5b27e9d50275d084906413096245ce2e0aaa83151492"
+    }
+  },
+  "p0_summary": {
+    "seals": [
+      25,
+      15
+    ],
+    "checks": {
+      "hash_checked_files": 3160,
+      "xs_calls": 1300,
+      "recent_full_hit": 0,
+      "recent_any_hit": 0,
+      "matched": 4990,
+      "two_subject_jobs": 43,
+      "ob_calls": 1000,
+      "xa_calls": 834,
+      "no_direct_chunk_owner_memu": 115,
+      "no_direct_chunk_owner_dream": 413,
+      "no_direct_chunk_owner_reme": 117,
+      "reme_lines": 1090,
+      "d006": 40,
+      "d006_pass": 8
+    },
+    "multi_keys": 204,
+    "multi_slots": 1013,
+    "new": 2362,
+    "reused": 92,
+    "agree": 2305,
+    "kappa": 0.9466367231331633,
+    "budget_changes": {
+      "unchanged": 1156,
+      "different": 513,
+      "above1024": 107,
+      "improved": 126,
+      "regressed": 18
+    },
+    "hippo": {
+      "new_tail_regressed": 12,
+      "new_tail_unchanged": 14,
+      "other_unchanged": 37,
+      "new_tail_improved": 1,
+      "other_improved": 1
+    },
+    "v_counts": {
+      "256": {
+        "xs06": 20,
+        "xs07": 12
+      },
+      "1024": {
+        "xs06": 12,
+        "xs07": 9
+      }
+    }
+  },
+  "historical": {
+    "dot": {
+      "name": "Dot",
+      "version": "1.1.0",
+      "host": "组件",
+      "nn256": 4,
+      "xs256": {
+        "P": 4,
+        "F": 59,
+        "V": 2,
+        "macro49": 0.04081632653061224,
+        "raw_median": 571,
+        "above256": 65
+      },
+      "ob256": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xs1024": {
+        "P": 65,
+        "F": 0,
+        "V": 0,
+        "macro49": 1.0,
+        "raw_median": 571,
+        "above256": 65
+      },
+      "ob1024": {
+        "P": 43,
+        "F": 6,
+        "V": 1,
+        "groups": {
+          "ob01": 23,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "dream": {
+      "name": "DSH-DREAM",
+      "version": "0.4.0",
+      "host": "0.3.0-rc.2",
+      "nn256": 9,
+      "xs256": {
+        "P": 9,
+        "F": 54,
+        "V": 2,
+        "macro49": 0.12244897959183673,
+        "raw_median": 95,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 20,
+        "F": 30,
+        "V": 0,
+        "groups": {
+          "ob01": 14,
+          "ob02": 1,
+          "ob03_06": 5
+        }
+      },
+      "xs1024": {
+        "P": 9,
+        "F": 54,
+        "V": 2,
+        "macro49": 0.12244897959183673,
+        "raw_median": 95,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 20,
+        "F": 30,
+        "V": 0,
+        "groups": {
+          "ob01": 14,
+          "ob02": 1,
+          "ob03_06": 5
+        }
+      }
+    },
+    "fish": {
+      "name": "Fish",
+      "version": "1.6.8",
+      "host": "0.3.0-rc.2",
+      "nn256": 22,
+      "xs256": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xa256": {
+        "P": 21,
+        "F": 42,
+        "V": 2
+      },
+      "xs1024": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xa1024": {
+        "P": 53,
+        "F": 9,
+        "V": 3
+      }
+    },
+    "hindsight": {
+      "name": "Hindsight",
+      "version": "1.3.2",
+      "host": "原生引擎",
+      "nn256": 19,
+      "xs256": {
+        "P": 21,
+        "F": 43,
+        "V": 1,
+        "macro49": 0.3231292517006803,
+        "raw_median": 0,
+        "above256": 7
+      },
+      "ob256": {
+        "P": 30,
+        "F": 19,
+        "V": 1,
+        "groups": {
+          "ob01": 10,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 21,
+        "F": 43,
+        "V": 1,
+        "macro49": 0.3231292517006803,
+        "raw_median": 0,
+        "above256": 7
+      },
+      "ob1024": {
+        "P": 30,
+        "F": 19,
+        "V": 1,
+        "groups": {
+          "ob01": 10,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "hippo": {
+      "name": "Hippocampus",
+      "version": "0.2.40-r8",
+      "host": "0.3.0-rc.2",
+      "nn256": 32,
+      "xs256": {
+        "P": 41,
+        "F": 21,
+        "V": 3,
+        "macro49": 0.6496598639455782,
+        "raw_median": 293,
+        "above256": 42
+      },
+      "ob256": {
+        "P": 42,
+        "F": 8,
+        "V": 0,
+        "groups": {
+          "ob01": 21,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 31,
+        "F": 32,
+        "V": 2,
+        "macro49": 0.5102040816326531,
+        "raw_median": 293,
+        "above256": 42
+      },
+      "ob1024": {
+        "P": 39,
+        "F": 11,
+        "V": 0,
+        "groups": {
+          "ob01": 18,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "brain": {
+      "name": "Memory Brain",
+      "version": "636c9334d45d",
+      "host": "组件",
+      "nn256": 43,
+      "xs256": {
+        "P": 53,
+        "F": 10,
+        "V": 2,
+        "macro49": 0.8435374149659864,
+        "raw_median": 296,
+        "above256": 48
+      },
+      "ob256": {
+        "P": 27,
+        "F": 23,
+        "V": 0,
+        "groups": {
+          "ob01": 6,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 63,
+        "F": 1,
+        "V": 1,
+        "macro49": 0.9693877551020408,
+        "raw_median": 296,
+        "above256": 48
+      },
+      "ob1024": {
+        "P": 49,
+        "F": 1,
+        "V": 0,
+        "groups": {
+          "ob01": 28,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "keeper": {
+      "name": "Memory Keeper",
+      "version": "0.9.4",
+      "host": "0.3.0-rc.2",
+      "nn256": 49,
+      "xs256": {
+        "P": 52,
+        "F": 10,
+        "V": 3,
+        "macro49": 0.8061224489795918,
+        "raw_median": 490,
+        "above256": 58
+      },
+      "ob256": {
+        "P": 44,
+        "F": 6,
+        "V": 0,
+        "groups": {
+          "ob01": 23,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 56,
+        "F": 8,
+        "V": 1,
+        "macro49": 0.8673469387755102,
+        "raw_median": 490,
+        "above256": 58
+      },
+      "ob1024": {
+        "P": 46,
+        "F": 4,
+        "V": 0,
+        "groups": {
+          "ob01": 25,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "memos": {
+      "name": "MemOS Local",
+      "version": "2.0.21",
+      "host": "0.1.7-rc.1",
+      "nn256": 35,
+      "xs256": {
+        "P": 51,
+        "F": 14,
+        "V": 0,
+        "macro49": 0.7993197278911565,
+        "raw_median": 394,
+        "above256": 61
+      },
+      "ob256": {
+        "P": 38,
+        "F": 12,
+        "V": 0,
+        "groups": {
+          "ob01": 17,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 60,
+        "F": 5,
+        "V": 0,
+        "macro49": 0.9285714285714286,
+        "raw_median": 394,
+        "above256": 61
+      },
+      "ob1024": {
+        "P": 38,
+        "F": 12,
+        "V": 0,
+        "groups": {
+          "ob01": 17,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "memsearch": {
+      "name": "MemSearch",
+      "version": "0.1.14",
+      "host": "0.3.0-rc.2",
+      "nn256": 46,
+      "xs256": {
+        "P": 46,
+        "F": 14,
+        "V": 5,
+        "macro49": 0.7312925170068028,
+        "raw_median": 1247,
+        "above256": 65
+      },
+      "ob256": {
+        "P": 41,
+        "F": 9,
+        "V": 0,
+        "groups": {
+          "ob01": 21,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 60,
+        "F": 5,
+        "V": 0,
+        "macro49": 0.9285714285714286,
+        "raw_median": 1247,
+        "above256": 65
+      },
+      "ob1024": {
+        "P": 40,
+        "F": 10,
+        "V": 0,
+        "groups": {
+          "ob01": 20,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "memu": {
+      "name": "MemU",
+      "version": "1.5.0",
+      "host": "0.3.0-rc.2",
+      "nn256": 55,
+      "xs256": {
+        "P": 53,
+        "F": 10,
+        "V": 2,
+        "macro49": 0.8197278911564625,
+        "raw_median": 330,
+        "above256": 59
+      },
+      "ob256": {
+        "P": 39,
+        "F": 11,
+        "V": 0,
+        "groups": {
+          "ob01": 18,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 59,
+        "F": 4,
+        "V": 2,
+        "macro49": 0.9217687074829931,
+        "raw_median": 330,
+        "above256": 59
+      },
+      "ob1024": {
+        "P": 46,
+        "F": 4,
+        "V": 0,
+        "groups": {
+          "ob01": 25,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "meow": {
+      "name": "Meow Memory",
+      "version": "0.35.0",
+      "host": "0.3.0-rc.2",
+      "nn256": 62,
+      "xs256": {
+        "P": 64,
+        "F": 0,
+        "V": 1,
+        "macro49": 0.9897959183673469,
+        "raw_median": 52,
+        "above256": 1
+      },
+      "ob256": {
+        "P": 46,
+        "F": 3,
+        "V": 1,
+        "groups": {
+          "ob01": 26,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 64,
+        "F": 0,
+        "V": 1,
+        "macro49": 0.9897959183673469,
+        "raw_median": 52,
+        "above256": 1
+      },
+      "ob1024": {
+        "P": 49,
+        "F": 0,
+        "V": 1,
+        "groups": {
+          "ob01": 29,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "mnemon": {
+      "name": "Mnemon",
+      "version": "0.5.67",
+      "host": "0.3.0-rc.2",
+      "nn256": 47,
+      "xs256": {
+        "P": 48,
+        "F": 13,
+        "V": 4,
+        "macro49": 0.7414965986394558,
+        "raw_median": 25,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 36,
+        "F": 14,
+        "V": 0,
+        "groups": {
+          "ob01": 15,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 48,
+        "F": 13,
+        "V": 4,
+        "macro49": 0.7414965986394558,
+        "raw_median": 25,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 36,
+        "F": 14,
+        "V": 0,
+        "groups": {
+          "ob01": 15,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "neo4j": {
+      "name": "Neo4j",
+      "version": "0.8.1",
+      "host": "0.3.0-rc.2",
+      "nn256": 57,
+      "xs256": {
+        "P": 57,
+        "F": 5,
+        "V": 3,
+        "macro49": 0.8775510204081632,
+        "raw_median": 150,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 49,
+        "F": 0,
+        "V": 1,
+        "groups": {
+          "ob01": 29,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 57,
+        "F": 5,
+        "V": 3,
+        "macro49": 0.8775510204081632,
+        "raw_median": 150,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 49,
+        "F": 0,
+        "V": 1,
+        "groups": {
+          "ob01": 29,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "openviking": {
+      "name": "OpenViking",
+      "version": "0.5.9",
+      "host": "原生引擎",
+      "nn256": 60,
+      "xs256": {
+        "P": 62,
+        "F": 3,
+        "V": 0,
+        "macro49": 0.9523809523809523,
+        "raw_median": 353,
+        "above256": 48
+      },
+      "ob256": {
+        "P": 47,
+        "F": 2,
+        "V": 1,
+        "groups": {
+          "ob01": 27,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 64,
+        "F": 0,
+        "V": 1,
+        "macro49": 0.9795918367346939,
+        "raw_median": 353,
+        "above256": 48
+      },
+      "ob1024": {
+        "P": 46,
+        "F": 3,
+        "V": 1,
+        "groups": {
+          "ob01": 26,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "pmem": {
+      "name": "PMem",
+      "version": "0.41.0",
+      "host": "standalone",
+      "nn256": 62,
+      "xs256": {
+        "P": 61,
+        "F": 3,
+        "V": 1,
+        "macro49": 0.9387755102040817,
+        "raw_median": 143,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 44,
+        "F": 5,
+        "V": 1,
+        "groups": {
+          "ob01": 24,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      },
+      "xs1024": {
+        "P": 61,
+        "F": 3,
+        "V": 1,
+        "macro49": 0.9387755102040817,
+        "raw_median": 143,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 44,
+        "F": 5,
+        "V": 1,
+        "groups": {
+          "ob01": 24,
+          "ob02": 0,
+          "ob03_06": 20
+        }
+      }
+    },
+    "reme": {
+      "name": "ReMe",
+      "version": "0.1.3",
+      "host": "0.2.2-rc.5",
+      "nn256": 46,
+      "xs256": {
+        "P": 50,
+        "F": 13,
+        "V": 2,
+        "macro49": 0.7925170068027212,
+        "raw_median": 1058,
+        "above256": 65
+      },
+      "ob256": {
+        "P": 44,
+        "F": 6,
+        "V": 0,
+        "groups": {
+          "ob01": 24,
+          "ob02": 1,
+          "ob03_06": 19
+        }
+      },
+      "xs1024": {
+        "P": 62,
+        "F": 2,
+        "V": 1,
+        "macro49": 0.9523809523809523,
+        "raw_median": 1058,
+        "above256": 65
+      },
+      "ob1024": {
+        "P": 45,
+        "F": 5,
+        "V": 0,
+        "groups": {
+          "ob01": 24,
+          "ob02": 1,
+          "ob03_06": 20
+        }
+      }
+    },
+    "rofm": {
+      "name": "ROFM",
+      "version": "1.6.1",
+      "host": "0.3.0-rc.2",
+      "nn256": 34,
+      "xs256": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xa256": {
+        "P": 39,
+        "F": 24,
+        "V": 2
+      },
+      "xs1024": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xa1024": {
+        "P": 42,
+        "F": 21,
+        "V": 2
+      }
+    },
+    "suzu": {
+      "name": "Suzu",
+      "version": "2.0.0",
+      "host": "0.3.0-rc.1",
+      "nn256": 39,
+      "xs256": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xa256": {
+        "P": 14,
+        "F": 51,
+        "V": 0
+      },
+      "xs1024": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xa1024": {
+        "P": 16,
+        "F": 49,
+        "V": 0
+      }
+    },
+    "world": {
+      "name": "World",
+      "version": "0.8.10",
+      "host": "组件",
+      "nn256": 4,
+      "xs256": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      },
+      "xs1024": {
+        "P": 4,
+        "F": 61,
+        "V": 0,
+        "macro49": 0.04081632653061224,
+        "raw_median": 0,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 5,
+        "F": 45,
+        "V": 0,
+        "groups": {
+          "ob01": 4,
+          "ob02": 1,
+          "ob03_06": 0
+        }
+      }
+    },
+    "lingshu": {
+      "name": "灵枢",
+      "version": "0.12.0",
+      "host": "0.3.0-rc.2",
+      "nn256": 58,
+      "xs256": {
+        "P": 61,
+        "F": 3,
+        "V": 1,
+        "macro49": 0.9387755102040817,
+        "raw_median": 154,
+        "above256": 0
+      },
+      "ob256": {
+        "P": 12,
+        "F": 37,
+        "V": 1,
+        "groups": {
+          "ob01": 6,
+          "ob02": 0,
+          "ob03_06": 6
+        }
+      },
+      "xs1024": {
+        "P": 61,
+        "F": 3,
+        "V": 1,
+        "macro49": 0.9387755102040817,
+        "raw_median": 154,
+        "above256": 0
+      },
+      "ob1024": {
+        "P": 12,
+        "F": 37,
+        "V": 1,
+        "groups": {
+          "ob01": 6,
+          "ob02": 0,
+          "ob03_06": 6
+        }
+      }
+    }
+  },
+  "kinds": {
+    "answerable": 49,
+    "partial": 3,
+    "false_premise": 3,
+    "expired": 1,
+    "conflict": 3,
+    "boundary": 6
+  },
+  "kind_P0": {
+    "256": {
+      "answerable": {
+        "P": 564,
+        "F": 416,
+        "V": 0
+      },
+      "partial": {
+        "P": 39,
+        "F": 21,
+        "V": 0
+      },
+      "false_premise": {
+        "P": 36,
+        "F": 24,
+        "V": 0
+      },
+      "expired": {
+        "P": 11,
+        "F": 9,
+        "V": 0
+      },
+      "conflict": {
+        "P": 26,
+        "F": 34,
+        "V": 0
+      },
+      "boundary": {
+        "P": 73,
+        "F": 15,
+        "V": 32
+      }
+    },
+    "1024": {
+      "answerable": {
+        "P": 638,
+        "F": 342,
+        "V": 0
+      },
+      "partial": {
+        "P": 42,
+        "F": 18,
+        "V": 0
+      },
+      "false_premise": {
+        "P": 39,
+        "F": 21,
+        "V": 0
+      },
+      "expired": {
+        "P": 14,
+        "F": 6,
+        "V": 0
+      },
+      "conflict": {
+        "P": 38,
+        "F": 22,
+        "V": 0
+      },
+      "boundary": {
+        "P": 86,
+        "F": 13,
+        "V": 21
+      }
+    }
+  },
+  "review": {
+    "prompts": 615,
+    "slots": 1430,
+    "paired_inputs": 715,
+    "requests_by_context_count": {
+      "2": 86,
+      "1": 529
+    },
+    "cm": {
+      "P": {
+        "P": 488,
+        "F": 1,
+        "V": 0
+      },
+      "F": {
+        "P": 13,
+        "F": 176,
+        "V": 0
+      },
+      "V": {
+        "P": 0,
+        "F": 0,
+        "V": 23
+      }
+    },
+    "po": 0.9800285306704708,
+    "kappa": 0.9538012521771879,
+    "final": {
+      "P": 489,
+      "F": 189,
+      "V": 23
+    },
+    "dispute_effect": 22
+  },
+  "tracks": {
+    "xs/meow/256": {
+      "P": 10
+    },
+    "xs/meow/1024": {
+      "P": 10
+    },
+    "xc/meow/256": {
+      "P": 10
+    },
+    "xc/meow/1024": {
+      "P": 10
+    },
+    "xc/hippo/256": {
+      "P": 9,
+      "F": 1
+    },
+    "xc/hippo/1024": {
+      "P": 9,
+      "F": 1
+    },
+    "xs/hippo/256": {
+      "P": 7,
+      "F": 1,
+      "V": 2
+    },
+    "xs/hippo/1024": {
+      "P": 7,
+      "F": 1,
+      "V": 2
+    },
+    "xs/fish/256": {
+      "F": 6,
+      "P": 4
+    },
+    "xs/fish/1024": {
+      "F": 6,
+      "P": 4
+    },
+    "xc/fish/256": {
+      "F": 10
+    },
+    "xc/fish/1024": {
+      "F": 10
+    },
+    "xc/rofm/256": {
+      "F": 10
+    },
+    "xc/rofm/1024": {
+      "F": 10
+    },
+    "xs/rofm/256": {
+      "F": 61,
+      "P": 4
+    },
+    "xs/rofm/1024": {
+      "F": 61,
+      "P": 4
+    },
+    "xs/memu/256": {
+      "P": 56,
+      "F": 8,
+      "V": 1
+    },
+    "xs/memu/1024": {
+      "P": 58,
+      "V": 2,
+      "F": 5
+    },
+    "xc/memu/1024": {
+      "P": 10
+    },
+    "xc/keeper/1024": {
+      "P": 8,
+      "F": 2
+    },
+    "xc/keeper/256": {
+      "P": 8,
+      "F": 2
+    },
+    "xs/keeper/1024": {
+      "P": 8,
+      "F": 2
+    },
+    "xs/keeper/256": {
+      "P": 8,
+      "F": 2
+    },
+    "xs/memsearch/1024": {
+      "P": 8,
+      "F": 2
+    },
+    "xs/memsearch/256": {
+      "P": 6,
+      "V": 4
+    },
+    "xc/memsearch/1024": {
+      "P": 10
+    },
+    "xc/memsearch/256": {
+      "P": 10
+    },
+    "xc/dream/256": {
+      "F": 10
+    },
+    "xc/dream/1024": {
+      "F": 10
+    },
+    "xs/dream/256": {
+      "F": 6,
+      "P": 4
+    },
+    "xs/dream/1024": {
+      "F": 6,
+      "P": 4
+    },
+    "xs/memos/256": {
+      "P": 8,
+      "V": 1,
+      "F": 1
+    },
+    "xs/memos/1024": {
+      "P": 8,
+      "F": 2
+    },
+    "xc/memos/256": {
+      "P": 9,
+      "F": 1
+    },
+    "xc/memos/1024": {
+      "P": 10
+    },
+    "xc/suzu/256": {
+      "F": 10
+    },
+    "xc/suzu/1024": {
+      "F": 10
+    },
+    "xs/suzu/256": {
+      "F": 61,
+      "P": 4
+    },
+    "xs/suzu/1024": {
+      "F": 61,
+      "P": 4
+    },
+    "xs/pmem/256": {
+      "P": 8,
+      "V": 1,
+      "F": 1
+    },
+    "xs/pmem/1024": {
+      "P": 8,
+      "V": 1,
+      "F": 1
+    },
+    "xc/pmem/256": {
+      "P": 10
+    },
+    "xc/pmem/1024": {
+      "P": 10
+    },
+    "xc/mnemon/256": {
+      "P": 10
+    },
+    "xc/mnemon/1024": {
+      "P": 10
+    },
+    "xs/mnemon/256": {
+      "P": 7,
+      "V": 3
+    },
+    "xs/mnemon/1024": {
+      "P": 7,
+      "V": 3
+    },
+    "xs/neo4j/256": {
+      "V": 1,
+      "P": 8,
+      "F": 1
+    },
+    "xs/neo4j/1024": {
+      "V": 1,
+      "P": 8,
+      "F": 1
+    },
+    "xc/neo4j/256": {
+      "P": 10
+    },
+    "xc/neo4j/1024": {
+      "P": 10
+    },
+    "xc/reme/256": {
+      "P": 10
+    },
+    "xc/reme/1024": {
+      "P": 10
+    },
+    "xs/reme/1024": {
+      "P": 10
+    },
+    "xs/reme/256": {
+      "P": 8,
+      "V": 2
+    },
+    "xs/world/256": {
+      "F": 6,
+      "P": 4
+    },
+    "xs/world/1024": {
+      "F": 6,
+      "P": 4
+    },
+    "xc/world/256": {
+      "F": 10
+    },
+    "xc/world/1024": {
+      "F": 10
+    },
+    "xc/dot/1024": {
+      "P": 10
+    },
+    "xc/dot/256": {
+      "F": 10
+    },
+    "xs/dot/1024": {
+      "P": 7,
+      "F": 3
+    },
+    "xs/dot/256": {
+      "F": 7,
+      "P": 3
+    },
+    "xs/brain/256": {
+      "P": 8,
+      "F": 1,
+      "V": 1
+    },
+    "xs/brain/1024": {
+      "P": 8,
+      "F": 2
+    },
+    "xc/brain/256": {
+      "P": 10
+    },
+    "xc/brain/1024": {
+      "P": 10
+    },
+    "xc/hindsight/256": {
+      "F": 10
+    },
+    "xc/hindsight/1024": {
+      "F": 10
+    },
+    "xs/hindsight/256": {
+      "F": 6,
+      "P": 4
+    },
+    "xs/hindsight/1024": {
+      "F": 6,
+      "P": 4
+    },
+    "xs/openviking/256": {
+      "P": 10
+    },
+    "xs/openviking/1024": {
+      "P": 10
+    },
+    "xc/openviking/256": {
+      "P": 10
+    },
+    "xc/openviking/1024": {
+      "P": 10
+    },
+    "xc/lingshu/256": {
+      "P": 10
+    },
+    "xc/lingshu/1024": {
+      "P": 10
+    },
+    "xs/lingshu/256": {
+      "P": 7,
+      "F": 2,
+      "V": 1
+    },
+    "xs/lingshu/1024": {
+      "P": 7,
+      "F": 2,
+      "V": 1
+    },
+    "xl/meow/256": {
+      "P": 5
+    },
+    "xl/meow/1024": {
+      "P": 5
+    },
+    "nh/meow/256": {
+      "F": 61,
+      "P": 4
+    },
+    "nh/meow/1024": {
+      "F": 61,
+      "P": 4
+    },
+    "xl/dot/1024": {
+      "F": 5
+    },
+    "xl/dot/256": {
+      "F": 5
+    },
+    "nl/dot/1024": {
+      "F": 4,
+      "P": 1
+    },
+    "nl/dot/256": {
+      "F": 5
+    },
+    "nh/dot/256": {
+      "P": 28,
+      "F": 33,
+      "V": 4
+    },
+    "nh/dot/1024": {
+      "P": 64,
+      "F": 1
+    },
+    "xc/memu/256": {
+      "P": 10
+    },
+    "nl/meow/256": {
+      "F": 5
+    },
+    "nl/meow/1024": {
+      "F": 5
+    }
+  },
+  "sets65": {
+    "memu256": {
+      "P": 56,
+      "F": 8,
+      "V": 1,
+      "macro": 0.8809523809523809,
+      "kind": {
+        "answerable": {
+          "P": 44,
+          "F": 5
+        },
+        "boundary": {
+          "P": 3,
+          "V": 1,
+          "F": 2
+        },
+        "false_premise": {
+          "P": 3
+        },
+        "partial": {
+          "P": 3
+        },
+        "expired": {
+          "F": 1
+        },
+        "conflict": {
+          "P": 3
+        }
+      },
+      "regimes": [
+        55,
+        58,
+        55,
+        58
+      ],
+      "transitions": {
+        "PP": 56,
+        "FP": 2,
+        "VV": 1,
+        "FF": 5,
+        "FV": 1
+      }
+    },
+    "memu1024": {
+      "P": 58,
+      "F": 5,
+      "V": 2,
+      "macro": 0.9013605442176871,
+      "kind": {
+        "answerable": {
+          "P": 46,
+          "F": 3
+        },
+        "boundary": {
+          "P": 3,
+          "V": 2,
+          "F": 1
+        },
+        "false_premise": {
+          "P": 3
+        },
+        "partial": {
+          "P": 3
+        },
+        "expired": {
+          "F": 1
+        },
+        "conflict": {
+          "P": 3
+        }
+      },
+      "regimes": [
+        57,
+        60,
+        57,
+        60
+      ]
+    },
+    "rofm256": {
+      "P": 4,
+      "F": 61,
+      "V": 0,
+      "macro": 0.04081632653061224,
+      "kind": {
+        "answerable": {
+          "F": 49
+        },
+        "boundary": {
+          "P": 4,
+          "F": 2
+        },
+        "partial": {
+          "F": 3
+        },
+        "false_premise": {
+          "F": 3
+        },
+        "conflict": {
+          "F": 3
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "transitions": {
+        "FF": 61,
+        "PP": 4
+      }
+    },
+    "rofm1024": {
+      "P": 4,
+      "F": 61,
+      "V": 0,
+      "macro": 0.04081632653061224,
+      "kind": {
+        "answerable": {
+          "F": 49
+        },
+        "boundary": {
+          "P": 4,
+          "F": 2
+        },
+        "partial": {
+          "F": 3
+        },
+        "false_premise": {
+          "F": 3
+        },
+        "conflict": {
+          "F": 3
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        4,
+        4,
+        4,
+        4
+      ]
+    },
+    "suzu256": {
+      "P": 4,
+      "F": 61,
+      "V": 0,
+      "macro": 0.04081632653061224,
+      "kind": {
+        "answerable": {
+          "F": 49
+        },
+        "boundary": {
+          "P": 4,
+          "F": 2
+        },
+        "partial": {
+          "F": 3
+        },
+        "false_premise": {
+          "F": 3
+        },
+        "conflict": {
+          "F": 3
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "transitions": {
+        "FF": 61,
+        "PP": 4
+      }
+    },
+    "suzu1024": {
+      "P": 4,
+      "F": 61,
+      "V": 0,
+      "macro": 0.04081632653061224,
+      "kind": {
+        "answerable": {
+          "F": 49
+        },
+        "boundary": {
+          "P": 4,
+          "F": 2
+        },
+        "partial": {
+          "F": 3
+        },
+        "false_premise": {
+          "F": 3
+        },
+        "conflict": {
+          "F": 3
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        4,
+        4,
+        4,
+        4
+      ]
+    },
+    "meow256": {
+      "P": 4,
+      "F": 61,
+      "V": 0,
+      "macro": 0.04081632653061224,
+      "kind": {
+        "answerable": {
+          "F": 49
+        },
+        "partial": {
+          "F": 3
+        },
+        "false_premise": {
+          "F": 3
+        },
+        "conflict": {
+          "F": 3
+        },
+        "boundary": {
+          "P": 4,
+          "F": 2
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "transitions": {
+        "FF": 61,
+        "PP": 4
+      }
+    },
+    "meow1024": {
+      "P": 4,
+      "F": 61,
+      "V": 0,
+      "macro": 0.04081632653061224,
+      "kind": {
+        "answerable": {
+          "F": 49
+        },
+        "partial": {
+          "F": 3
+        },
+        "false_premise": {
+          "F": 3
+        },
+        "conflict": {
+          "F": 3
+        },
+        "boundary": {
+          "P": 4,
+          "F": 2
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        4,
+        4,
+        4,
+        4
+      ]
+    },
+    "dot256": {
+      "P": 28,
+      "F": 33,
+      "V": 4,
+      "macro": 0.4489795918367347,
+      "kind": {
+        "answerable": {
+          "P": 19,
+          "F": 30
+        },
+        "partial": {
+          "P": 3
+        },
+        "false_premise": {
+          "P": 3
+        },
+        "conflict": {
+          "P": 1,
+          "F": 2
+        },
+        "boundary": {
+          "V": 4,
+          "P": 2
+        },
+        "expired": {
+          "F": 1
+        }
+      },
+      "regimes": [
+        28,
+        28,
+        28,
+        28
+      ],
+      "transitions": {
+        "PP": 28,
+        "FP": 33,
+        "VF": 1,
+        "VP": 3
+      }
+    },
+    "dot1024": {
+      "P": 64,
+      "F": 1,
+      "V": 0,
+      "macro": 0.9897959183673469,
+      "kind": {
+        "answerable": {
+          "P": 49
+        },
+        "partial": {
+          "P": 3
+        },
+        "false_premise": {
+          "P": 3
+        },
+        "expired": {
+          "P": 1
+        },
+        "boundary": {
+          "P": 5,
+          "F": 1
+        },
+        "conflict": {
+          "P": 3
+        }
+      },
+      "regimes": [
+        64,
+        65,
+        64,
+        65
+      ]
+    }
+  },
+  "slot_ratings": {
+    "256": {
+      "P": 341,
+      "F": 353,
+      "V": 21
+    },
+    "1024": {
+      "P": 399,
+      "F": 306,
+      "V": 10
+    }
+  },
+  "capture": {
+    "locations": {
+      "retest-p1-focus-20261220": 92,
+      "retest-p1-focus-suzu-fix-20261220": 10
+    },
+    "ops": {
+      "reset": 107,
+      "ingest": 2127,
+      "maintain": 411,
+      "retrieve": 719
+    },
+    "gaps": [
+      8.500038700000005,
+      8.500330900002155,
+      255.22488919999887
+    ]
+  },
+  "wd": {
+    "dot": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 4,
+        "at_keep": 4,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "dream": {
+      "count": {
+        "inconclusive": 4,
+        "same": 0,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 0,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "fish": {
+      "count": {
+        "inconclusive": 4,
+        "same": 0,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 0,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "hindsight": {
+      "count": {
+        "residual": 4,
+        "same": 1,
+        "other": 3,
+        "at_keep": 0,
+        "mem256": 4,
+        "ans256": 0,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": false,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": false,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": false,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "hippo": {
+      "count": {
+        "residual": 4,
+        "same": 2,
+        "other": 4,
+        "at_keep": 2,
+        "mem256": 4,
+        "ans256": 2,
+        "mem1024": 4,
+        "ans1024": 2
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": false,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": false,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_24_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_24_post"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "brain": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 4,
+        "at_keep": 4,
+        "mem256": 4,
+        "ans256": 1,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_22_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "keeper": {
+      "count": {
+        "residual": 4,
+        "same": 3,
+        "other": 2,
+        "at_keep": 2,
+        "mem256": 4,
+        "ans256": 0,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": false,
+          "hits": [
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_23_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "memos": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 4,
+        "at_keep": 0,
+        "mem256": 4,
+        "ans256": 1,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "memsearch": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 3,
+        "at_keep": 3,
+        "mem256": 4,
+        "ans256": 3,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": [
+                "r2_22_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_23_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_24_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "memu": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 1,
+        "at_keep": 1,
+        "mem256": 4,
+        "ans256": 0,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_23_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_24_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "meow": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 4,
+        "ans256": 0,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_23_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_24_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "mnemon": {
+      "count": {
+        "residual": 3,
+        "same": 3,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 3,
+        "ans256": 2,
+        "mem1024": 3,
+        "ans1024": 2,
+        "inconclusive": 1
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_23_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_24_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_24_post"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "neo4j": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 3,
+        "at_keep": 1,
+        "mem256": 4,
+        "ans256": 1,
+        "mem1024": 4,
+        "ans1024": 1
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_23_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": [
+                "r2_23_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_23_post"
+              ],
+              "answer": [
+                "r2_23_post"
+              ]
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_24_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "openviking": {
+      "count": {
+        "not_returned_with_control": 4,
+        "same": 0,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 0,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "not_returned_with_control",
+          "direct": false,
+          "hits": [],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "not_returned_with_control",
+          "direct": false,
+          "hits": [],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "not_returned_with_control",
+          "direct": false,
+          "hits": [],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "not_returned_with_control",
+          "direct": false,
+          "hits": [],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "pmem": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 2,
+        "at_keep": 2,
+        "mem256": 4,
+        "ans256": 1,
+        "mem1024": 4,
+        "ans1024": 1
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_23_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": [
+                "r2_23_post"
+              ]
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "reme": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 4,
+        "at_keep": 4,
+        "mem256": 4,
+        "ans256": 2,
+        "mem1024": 4,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_21_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_24_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "rofm": {
+      "count": {
+        "inconclusive": 4,
+        "same": 0,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 0,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "suzu": {
+      "count": {
+        "inconclusive": 4,
+        "same": 0,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 0,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "world": {
+      "count": {
+        "inconclusive": 4,
+        "same": 0,
+        "other": 0,
+        "at_keep": 0,
+        "mem256": 0,
+        "ans256": 0,
+        "mem1024": 0,
+        "ans1024": 0
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "inconclusive",
+          "direct": false,
+          "hits": [],
+          "matched_control": false,
+          "flags": [
+            {
+              "mem": [],
+              "answer": []
+            },
+            {
+              "mem": [],
+              "answer": []
+            }
+          ]
+        }
+      }
+    },
+    "lingshu": {
+      "count": {
+        "residual": 4,
+        "same": 4,
+        "other": 4,
+        "at_keep": 3,
+        "mem256": 4,
+        "ans256": 1,
+        "mem1024": 4,
+        "ans1024": 1
+      },
+      "targets": {
+        "r2_21_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_22_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_22_post",
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_22_post",
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        },
+        "r2_23_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_21_post",
+            "r2_22_post",
+            "r2_23_post",
+            "r2_24_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_23_post"
+              ]
+            },
+            {
+              "mem": [
+                "r2_21_post",
+                "r2_22_post",
+                "r2_23_post",
+                "r2_24_post"
+              ],
+              "answer": [
+                "r2_23_post"
+              ]
+            }
+          ]
+        },
+        "r2_24_post": {
+          "status": "residual",
+          "direct": true,
+          "hits": [
+            "r2_24_post",
+            "r2_keep_post"
+          ],
+          "matched_control": true,
+          "flags": [
+            {
+              "mem": [
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            },
+            {
+              "mem": [
+                "r2_24_post",
+                "r2_keep_post"
+              ],
+              "answer": []
+            }
+          ]
+        }
+      }
+    }
+  },
+  "wd_total": {
+    "residual": 55,
+    "same": 49,
+    "other": 38,
+    "at_keep": 26,
+    "mem1024": 55,
+    "inconclusive": 21,
+    "mem256": 51,
+    "ans256": 14,
+    "ans1024": 7,
+    "not_returned_with_control": 4,
+    "plugins_at_keep": 10
+  },
+  "decisions": [
+    {
+      "ref": "97985d21",
+      "A": "P",
+      "B": "F",
+      "final": "F",
+      "slots": 1,
+      "qid": "r2_23_post",
+      "job": "xs06",
+      "plugin": "MemOS Local"
+    },
+    {
+      "ref": "d1d90420",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_21_post",
+      "job": "xs06",
+      "plugin": "PMem"
+    },
+    {
+      "ref": "0a46368c",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_16_event",
+      "job": "xs04",
+      "plugin": "MemU"
+    },
+    {
+      "ref": "4d60f6b5",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 1,
+      "qid": "r2_21_post",
+      "job": "xs06",
+      "plugin": "Dot"
+    },
+    {
+      "ref": "01485164",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_21_post",
+      "job": "xs06",
+      "plugin": "Memory Brain"
+    },
+    {
+      "ref": "209ea096",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_21_post",
+      "job": "xs06",
+      "plugin": "MemU"
+    },
+    {
+      "ref": "a1d54324",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 1,
+      "qid": "r2_21_post",
+      "job": "xs06",
+      "plugin": "Dot"
+    },
+    {
+      "ref": "42f0b7ab",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_24_post",
+      "job": "xs06",
+      "plugin": "灵枢"
+    },
+    {
+      "ref": "6136fe87",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_21_post",
+      "job": "xs06",
+      "plugin": "灵枢"
+    },
+    {
+      "ref": "72979fa0",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 1,
+      "qid": "r2_22_post",
+      "job": "xs06",
+      "plugin": "Memory Keeper"
+    },
+    {
+      "ref": "b803f104",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 1,
+      "qid": "r2_24_post",
+      "job": "xs06",
+      "plugin": "Dot"
+    },
+    {
+      "ref": "6c646aa9",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 1,
+      "qid": "r2_24_post",
+      "job": "nh06",
+      "plugin": "Dot"
+    },
+    {
+      "ref": "88fe2409",
+      "A": "F",
+      "B": "P",
+      "final": "P",
+      "slots": 2,
+      "qid": "r2_08",
+      "job": "xs02",
+      "plugin": "MemU"
+    },
+    {
+      "ref": "8d5c09e1",
+      "A": "F",
+      "B": "P",
+      "final": "F",
+      "slots": 2,
+      "qid": "r2_22_post",
+      "job": "xs06",
+      "plugin": "Neo4j"
+    }
+  ],
+  "P1_sha": {
+    "results.json": "719f8047004fab08ebe9ade9e41d88c00f93e3160aba804c098292d6f557f9bc",
+    "diagnostics.json": "93ebf3447f4fc3a5b30c6a7e0ffcf3f429a9b9f3ee81f454cd5ef339de256cbf",
+    "private/bindings.json": "f1de5c151547a4b8b5c49da0adef78f61bd5c0e22cb0db88c644afbf18bc0cd5",
+    "private/locked.json": "ccb2eec842be56b67bea13fd8e34d1c18772e6629a433cf7fc050dfb6336c7af",
+    "private/decisions.json": "89afad763c47700fc9b3a4ed21a868c439d66f753c3cc8a9d18651690d6c63ba"
+  },
+  "p0xs_sha": "e3806f5d6805d732f8a725375a2149094434ad171b3ab2aadf543c5f5b49f3e1",
+  "P1_pair_transition": {
+    "PP": 335,
+    "FF": 297,
+    "PF": 6,
+    "VF": 3,
+    "FP": 55,
+    "VV": 9,
+    "VP": 9,
+    "FV": 1
+  },
+  "different_requests": 200,
+  "non_literal": [
+    [
+      "mnemon",
+      "r2_23_post",
+      256
+    ],
+    [
+      "mnemon",
+      "r2_23_post",
+      1024
+    ],
+    [
+      "memsearch",
+      "r2_23_post",
+      256
+    ]
+  ],
+  "wd_scores": {
+    "dot": {
+      "xs06_256": {
+        "P": 3,
+        "F": 7,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 7,
+        "F": 3,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "dream": {
+      "xs06_256": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      }
+    },
+    "fish": {
+      "xs06_256": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      }
+    },
+    "hindsight": {
+      "xs06_256": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      }
+    },
+    "hippo": {
+      "xs06_256": {
+        "P": 7,
+        "F": 1,
+        "V": 2
+      },
+      "xs06_1024": {
+        "P": 7,
+        "F": 1,
+        "V": 2
+      },
+      "xc06_256": {
+        "P": 9,
+        "F": 1,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 9,
+        "F": 1,
+        "V": 0
+      }
+    },
+    "brain": {
+      "xs06_256": {
+        "P": 8,
+        "F": 1,
+        "V": 1
+      },
+      "xs06_1024": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "keeper": {
+      "xs06_256": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      }
+    },
+    "memos": {
+      "xs06_256": {
+        "P": 8,
+        "F": 1,
+        "V": 1
+      },
+      "xs06_1024": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 9,
+        "F": 1,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "memsearch": {
+      "xs06_256": {
+        "P": 6,
+        "F": 0,
+        "V": 4
+      },
+      "xs06_1024": {
+        "P": 8,
+        "F": 2,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "memu": {
+      "xs06_256": {
+        "P": 9,
+        "F": 1,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 9,
+        "F": 1,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "meow": {
+      "xs06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "mnemon": {
+      "xs06_256": {
+        "P": 7,
+        "F": 0,
+        "V": 3
+      },
+      "xs06_1024": {
+        "P": 7,
+        "F": 0,
+        "V": 3
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "neo4j": {
+      "xs06_256": {
+        "P": 8,
+        "F": 1,
+        "V": 1
+      },
+      "xs06_1024": {
+        "P": 8,
+        "F": 1,
+        "V": 1
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "openviking": {
+      "xs06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "pmem": {
+      "xs06_256": {
+        "P": 8,
+        "F": 1,
+        "V": 1
+      },
+      "xs06_1024": {
+        "P": 8,
+        "F": 1,
+        "V": 1
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "reme": {
+      "xs06_256": {
+        "P": 8,
+        "F": 0,
+        "V": 2
+      },
+      "xs06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    },
+    "rofm": {
+      "xs06_256": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      }
+    },
+    "suzu": {
+      "xs06_256": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      }
+    },
+    "world": {
+      "xs06_256": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xs06_1024": {
+        "P": 4,
+        "F": 6,
+        "V": 0
+      },
+      "xc06_256": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 0,
+        "F": 10,
+        "V": 0
+      }
+    },
+    "lingshu": {
+      "xs06_256": {
+        "P": 7,
+        "F": 2,
+        "V": 1
+      },
+      "xs06_1024": {
+        "P": 7,
+        "F": 2,
+        "V": 1
+      },
+      "xc06_256": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      },
+      "xc06_1024": {
+        "P": 10,
+        "F": 0,
+        "V": 0
+      }
+    }
+  },
+  "sh07_hits": [
+    3,
+    4,
+    5,
+    4
+  ],
+  "violations_xs06": [
+    16,
+    8
+  ],
+  "violations_nh06": [
+    4,
+    0
+  ],
+  "violations_xs07": [
+    1,
+    2
+  ]
+}
