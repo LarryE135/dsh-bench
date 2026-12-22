@@ -539,6 +539,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
         _save_legacy_attempts(runs, pending_legacy)
     if not todo:
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
+        if a.regrade and missing_work_keep:
+            print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
+            return 1
         return 0
     print(f"{os.path.basename(runs)}：待评分 {len(todo)} 份（逐题串行，避免并行抢 CPU 让编程题超时）")
     n_pass = n_err = n_struct = 0; t0 = time.monotonic()

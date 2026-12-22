@@ -91,6 +91,7 @@ EXCLUDED = []
 BLOCKED = {}
 SUPERSEDED = {}  # arm -> 被较新的「排除类」记录覆盖掉的旧有效成绩条数（审计 S-11）
 SCORE_CONFLICTS = []  # 同格、同时间戳但评分/版本矛盾；不能按文件行序决定采信哪条
+EVIDENCE_CONFLICTS = []  # 同格、同时间戳且同成绩，但用量归属或耗时证据矛盾；相应指标不作推断
 _SEEN = {}  # 去重用 (arm, task, task_sha, rep) -> 最新记录
 VERSIONED = {}  # arm -> {(task_id, task_sha, rep): rec}，完整保留不同题目版本
 INPUT_TOKEN_FIELDS = ("hit", "miss", "write_5m", "write_1h")
@@ -293,6 +294,8 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
     has_recorded = False
     n_recorded = 0
     n_repriced = 0
+    recorded_keys = set()
+    repriced_keys = set()
     n_missing_tokens = 0
     for k, r in snap_recs.items():
         nr = dict(r)
@@ -302,6 +305,7 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
                 recorded_total += float(orig_u["cost"])
                 has_recorded = True
                 n_recorded += 1
+                recorded_keys.add(k)
             # 只有同时具备 hit/miss/out（及合法写入分类）的记录才真正能按当前价表重算。
             # 旧快照只有 cost 小计时，原值仍是快照币种，绝不能把它加进当前币种的重算总额。
             complete_tokens = (all(_nonnegative_number(orig_u.get(t)) for t in ("hit", "miss", "out"))
@@ -310,6 +314,7 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
             if complete_tokens and _nonnegative_number(nr["usage"].get("cost")):
                 repriced_total += float(nr["usage"]["cost"])
                 n_repriced += 1
+                repriced_keys.add(k)
         # 旧快照只有费用小计、缺分类 token 时，不能沿用旧价或当作零费用。
         u = nr.get("usage") or {}
         if not isinstance(u, dict) or not all(_nonnegative_number(u.get(key)) for key in ("hit", "miss", "out", "cost")) or not all(
@@ -323,16 +328,23 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
         sp_str = "/".join(f"{k}={snap_price.get(k)}" for k in price_keys)
         cp_str = "/".join(f"{k}={price_with_writes.get(k)}" for k in price_keys)
         sc_lbl = snap_cur or "未记录"
-        if has_recorded and n_repriced == n_recorded:
+        same_coverage = recorded_keys == repriced_keys
+        if has_recorded and same_coverage:
             rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f}（{n_recorded} 条）"
-                        f" → 按当前价表重算为 {cur_cur}{repriced_total:.4f}）")
+                        f" → 按当前价表重算为 {cur_cur}{repriced_total:.4f}；两端覆盖同一组 {n_recorded} 条记录）")
         elif has_recorded and n_repriced:
-            rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f}（{n_recorded} 条）；"
-                        f"其中仅 {n_repriced}/{len(snap_recs)} 条有完整 Token 分类，按当前价表重算为 {cur_cur}{repriced_total:.4f}；"
-                        "缺分类的旧账不参与重算、不混加币种，费用比仅按可计价子集核对）")
+            both = len(recorded_keys & repriced_keys)
+            rec_part = (f"。两项金额的覆盖集合不同，不能当作同一批记录的换算或涨跌："
+                        f"快照原账面总额 {snap_cur or ''}{recorded_total:.4f}，覆盖 {n_recorded} 条有原账面金额的记录"
+                        f"（其中 {both} 条也可重算）；按当前价表重算总额 {cur_cur}{repriced_total:.4f}，"
+                        f"覆盖 {n_repriced} 条有完整 Token 分类且重算成功的记录（其中 {both} 条也有原账面金额）。"
+                        "缺完整分类的旧账不参与重算、不混加币种；费用比仅按有完整分类的可计价子集核对")
         elif has_recorded:
             rec_part = (f"（快照原账面总额 {snap_cur or ''}{recorded_total:.4f}（{n_recorded} 条），"
                         "但均缺完整 Token 分类，无法按当前价表重算；不混加币种，费用比不纳入这些旧账）")
+        elif n_repriced:
+            rec_part = (f"（快照没有可用的原账面总额；仅 {n_repriced}/{len(snap_recs)} 条有完整 Token 分类，"
+                        f"按当前价表重算为 {cur_cur}{repriced_total:.4f}；费用比仅按可计价子集核对）")
         else:
             rec_part = ""
         note = (f"⚠ 基线快照价表/币种与当前配置不一致（快照：{sc_lbl} [{sp_str}]；当前：{cur_cur} [{cp_str}]），"
@@ -341,15 +353,30 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
 
 
 def versioned_map_from_records(recs):
-    """把 dict（(tid, rep) 或 (tid, sha, rep)）或记录列表统一转换成 {(tid, task_sha, rep): rec}。"""
-    out = {}
+    """把 dict（(tid, rep) 或 (tid, sha, rep)）或记录列表统一转换成 {(tid, task_sha, rep): rec}。
+
+    入参已经过 report_scope 时，旧/新指纹别名会被归一成同一键。此时必须按
+    outcomes.stamp 取真正较新的一条，并在同 stamp 证据不一致时拒绝，不能由
+    遍历顺序覆盖。旧快照缺少 graded_at 时同 stamp 的别名碰撞因此也会被拒绝。
+    """
+    grouped = defaultdict(list)
     vals = recs.values() if isinstance(recs, dict) else recs
     for r in vals:
         k = (r["task_id"], task_version(r), r["rep"])
-        prev = out.get(k)
-        if prev is not None and outcomes.stamp(r) < outcomes.stamp(prev):
-            continue
-        out[k] = r
+        grouped[k].append(r)
+    out = {}
+    for k, rows in grouped.items():
+        latest = max(outcomes.stamp(r) for r in rows)
+        winners = [r for r in rows if outcomes.stamp(r) == latest]
+        # 归一化后 task_sha 相同的记录应是同一条冻结结果。仅容忍完全相同的重复。
+        # 不能按 JSON 字典序任选：评分、用量归属或耗时不同都会让下游数字看似精确却随行序变化。
+        evidence = {json.dumps(r, sort_keys=True, ensure_ascii=False, default=str) for r in winners}
+        if len(evidence) > 1:
+            raise SystemExit(
+                f"基线快照归一化后同一格存在冲突记录：臂 {rows[0].get('arm') or '未知'}，题 {k[0]}，指纹 {k[1]}，第 {k[2]} 遍；"
+                f"有 {len(winners)} 条同为最新 stamp={latest} 但证据不一致（需核对评分、用量归属或耗时）。"
+                "请重新从原始账本冻结，不能按行序采信。")
+        out[k] = winners[0]
     return out
 
 
@@ -624,6 +651,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     _SEEN.clear()
     VERSIONED.clear()
     SCORE_CONFLICTS.clear()
+    EVIDENCE_CONFLICTS.clear()
     res = defaultdict(dict)  # arm -> (task, rep) -> rec（兼容旧接口）
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
@@ -660,9 +688,25 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             tied.setdefault(vkey, [prev]).append(r)
         elif prev is None or outcomes.stamp(r) > outcomes.stamp(prev):
             tied.pop(vkey, None)
-        _SEEN[vkey] = r
+        if prev is None or outcomes.stamp(r) > outcomes.stamp(prev):
+            _SEEN[vkey] = r
     conflict_keys = set()
+    usage_conflict_keys = set()
+    timing_conflict_keys = set()
+    canonical_row = lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
+    def timing_signature(row):
+        vals = []
+        for field in ("wall_s", "attempts_wall_s", "attempt_windows", "queue_s", "backoff_s"):
+            v = row.get(field)
+            if isinstance(v, (list, tuple)):
+                v = [float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x for x in v]
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                v = float(v)
+            vals.append(v)
+        return json.dumps(vals, ensure_ascii=False, sort_keys=True)
     for vkey, rs in tied.items():
+        # 所有同戳并列都按整条记录稳定选取展示行，不能只在评分冲突时稳定。
+        _SEEN[vkey] = min(rs, key=canonical_row)
         sigs = set()
         for row in rs:
             nr = outcomes.normalize(row)
@@ -670,10 +714,21 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                       nr.get("grade_status"), provenance.grading_key(nr)))
         if len(sigs) > 1:
             conflict_keys.add(vkey)
-            # 稳定选择：与输入行序无关；仅作展示，不用于正式结论。
-            _SEEN[vkey] = min(rs, key=lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str))
             SCORE_CONFLICTS.append({"arm": vkey[0], "task_id": vkey[1], "task_sha": vkey[2], "rep": vkey[3],
                                     "n_records": len(rs), "scores": sorted({str((row.get("pass"), row.get("frac"))) for row in rs})})
+        tags = sorted({str(outcomes.usage_tag(row)) for row in rs})
+        walls = sorted({timing_signature(row) for row in rs})
+        kinds = []
+        if len(tags) > 1:
+            usage_conflict_keys.add(vkey)
+            kinds.append("用量归属")
+        if len(walls) > 1:
+            timing_conflict_keys.add(vkey)
+            kinds.append("耗时证据")
+        if kinds:
+            EVIDENCE_CONFLICTS.append({"arm": vkey[0], "task_id": vkey[1], "task_sha": vkey[2], "rep": vkey[3],
+                                       "n_records": len(rs), "kinds": kinds, "usage_tags": tags,
+                                       "timing_evidence": walls})
     for vkey, r in _SEEN.items():
         r = outcomes.normalize(r)
         if not is_usable(r):
@@ -686,6 +741,10 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             r = dict(r, multiple_answers=True, score_conflict=True)
         elif len(previously_usable[vkey]) > 1:
             r = dict(r, multiple_answers=True)
+        if vkey in usage_conflict_keys:
+            r = dict(r, usage_conflict=True)
+        if vkey in timing_conflict_keys:
+            r = dict(r, timing_conflict=True)
         sha = vkey[2]
         VERSIONED.setdefault(r["arm"], {})[(r["task_id"], sha, r["rep"])] = r
         pkey = (r["arm"], r["task_id"], r["rep"])
@@ -746,16 +805,6 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             if incomplete or (counts is None and is_ok_http):
                 # 中途断开的请求即使带了部分 usage 也算缺账：费用只是下限，整条运行从费用比与成本图剔除
                 m["usage_missing_requests"] += 1
-    for tag, intervals in api_intervals.items():
-        intervals.sort()
-        merged = []
-        for left, right in intervals:
-            if merged and left <= merged[-1][1]:
-                if right > merged[-1][1]:
-                    merged[-1] = (merged[-1][0], right)
-            else:
-                merged.append((left, right))
-        use[tag]["api_s"] += sum(right - left for left, right in merged)
     windows_by_tag = {}
     for _arm, _vmap in VERSIONED.items():
         for _r in _vmap.values():
@@ -764,6 +813,34 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             if _tag and isinstance(_wins, list) and _wins and all(
                     isinstance(w, (list, tuple)) and len(w) == 2 and all(_nonnegative_number(x) for x in w) for w in _wins):
                 windows_by_tag[_tag] = [(float(a), float(b)) for a, b in _wins]
+    def merged_intervals(intervals):
+        merged = []
+        for left, right in sorted(intervals):
+            if merged and left <= merged[-1][1]:
+                if right > merged[-1][1]:
+                    merged[-1] = (merged[-1][0], right)
+            else:
+                merged.append((left, right))
+        return merged
+    for tag, intervals in api_intervals.items():
+        merged = merged_intervals(intervals)
+        wins = windows_by_tag.get(tag)
+        if wins:
+            # usage_proxy 的 ts/dur_s 是上游等待区间，可能跨出实际 DSH 尝试窗口（失败后重试等）。
+            # 先把每个 API 请求裁到该 tag 的尝试窗口，再取并集；否则会把窗口外的上游等待从本地耗时里扣除。
+            wins = merged_intervals(wins)
+            clipped = []
+            for left, right in merged:
+                for a, b in wins:
+                    lo, hi = max(left, a), min(right, b)
+                    if hi > lo:
+                        clipped.append((lo, hi))
+            use[tag]["api_s"] += sum(right - left for left, right in merged_intervals(clipped))
+            use[tag]["api_time_basis"] = "attempt_windows"
+        else:
+            # 旧记录没有窗口，无法证伪或裁剪；保留原口径并显式标注，不冒充已裁剪值。
+            use[tag]["api_s"] += sum(right - left for left, right in merged)
+            use[tag]["api_time_basis"] = "legacy_unclipped"
     for tag, seq in req_seq.items():
         seq.sort(key=lambda x: x[0])
         prompts = [x[1] for x in seq]
@@ -816,7 +893,7 @@ def billed_items(common, *maps):
         return set()
     shared = set.intersection(*(set(records) for records in maps))
     partial = {key[:2] for records in maps for key, row in records.items()
-               if key not in shared or row.get("usage_missing")}
+               if key not in shared or row.get("usage_missing") or row.get("usage_conflict")}
     return (set(common) & {k[:2] for k in shared}) - partial
 
 
@@ -922,14 +999,16 @@ def diagnostics(recs):
     """从代理、运行日志与事件流计算插件级诊断指标（轮次、工具密度、首轮/峰值上下文、API vs 本地工具耗时、
     代理早压缩信号，以及 v1.3 事件级工具耗时、裁切返工率与真实压缩事件）。"""
     rs = list(recs.values())
-    with_req = [r for r in rs if (r.get("usage") or {}).get("requests", 0) > 0]
-    with_u = [r for r in rs if not r.get("usage_missing") and r.get("usage")]
+    # 同戳并列却指向不同用量归属时不能选一条当真实用量：保留字段供审计，但剔除用量诊断。
+    with_req = [r for r in rs if not r.get("usage_conflict") and (r.get("usage") or {}).get("requests", 0) > 0]
+    with_u = [r for r in rs if not r.get("usage_missing") and not r.get("usage_conflict") and r.get("usage")]
     turns = [r["usage"].get("requests", 0.0) for r in with_req]
     tools = [r["usage"].get("tool_calls", 0.0) for r in with_req]
     first_p = [r["usage"].get("first_prompt", 0.0) for r in with_u if r["usage"].get("first_prompt", 0.0) > 0]
     peak_p = [r["usage"].get("peak_prompt", 0.0) for r in with_u if r["usage"].get("peak_prompt", 0.0) > 0]
     # 部分请求缺时长时不能把缺口算成本地耗时。零秒和未记录不同。
-    timed = [r for r in with_req if not r["usage"].get("timing_missing_requests")
+    timed = [r for r in with_req if not r.get("timing_conflict")
+             and not r["usage"].get("timing_missing_requests")
              and _nonnegative_number(r["usage"].get("api_s")) and _nonnegative_number(r.get("wall_s"))]
     api_list = [r["usage"]["api_s"] for r in timed]
     # 审计 R-03：wall_s 现在只含最后一次真正跑 DSH 的时间；同一记账 tag 下 API 耗时却含了供应商重试前几次尝试的请求。
@@ -1563,6 +1642,20 @@ def main():
         report_data["meta"]["warnings"].append(w)
         L.append(f"> ⚠ {w}\n")
     report_data["meta"]["score_conflicts"] = list(SCORE_CONFLICTS)
+    report_data["meta"]["evidence_conflicts"] = list(EVIDENCE_CONFLICTS)
+    for conflict in EVIDENCE_CONFLICTS:
+        if "用量归属" in conflict["kinds"]:
+            w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）有 {conflict['n_records']} 条"
+                 "同格、同时间戳且同成绩的记录，但用量 tag 不同（" + " / ".join(conflict["usage_tags"]) + "）；"
+                 "无法确定归属，该格已从费用/token 比、平均成本与用量诊断中剔除。")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
+        if "耗时证据" in conflict["kinds"]:
+            w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）有 {conflict['n_records']} 条"
+                 "同格、同时间戳且同成绩的记录，但耗时证据（wall_s/attempts_wall_s/attempt_windows/queue/backoff）不同；"
+                 "无法确定实际耗时，该格已从耗时比与 API/本地耗时诊断中剔除。")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
     for conflict in SCORE_CONFLICTS:
         w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）有 {conflict['n_records']} 条"
              "同格、同时间戳记录但评分矛盾（" + " / ".join(conflict["scores"]) + "）；"
@@ -1814,7 +1907,7 @@ def main():
             tb = per_item(Bok, tok)
             # 一道题任一遍墙钟缺失，整题不参与耗时比；不影响独立可核的费用或正确率。
             timed_items = aligned - {k[:2] for rows in (A, B) for k, r in rows.items()
-                                     if not _nonnegative_number(r.get("wall_s"))}
+                                     if r.get("timing_conflict") or not _nonnegative_number(r.get("wall_s"))}
             wa = per_item({k: v for k, v in A.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
             wb = per_item({k: v for k, v in B.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
             acc_items = [(pa[t], pb[t]) for t in common]

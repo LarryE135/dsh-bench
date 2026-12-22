@@ -57,7 +57,8 @@ def o_region(rng):
          "按 total_amount 从大到小排序。")
     ws = {"orders.csv": csv_text([("order_id", "customer_id", "amount", "date")] + orders),
           "customers.csv": csv_text([("customer_id", "name", "region")] + custs)}
-    return p, ws, {"file": "region_summary.csv", "header": ["region", "order_count", "total_amount"], "rows": rows, "ordered": True}
+    return p, ws, {"file": "region_summary.csv", "header": ["region", "order_count", "total_amount"], "rows": rows, "ordered": True,
+                    "numeric": {"order_count": {"decimals": 0}, "total_amount": {"decimals": 2}}}
 
 
 def o_invoices(rng):
@@ -77,7 +78,8 @@ def o_invoices(rng):
     exp.sort(key=lambda r: (r[1], r[0]))
     p = ("invoices/ 目录里有 25 张格式不一的发票文本。请提取每张的发票号码、开票日期、价税合计（总金额，不是小计或税额），"
          "写到 invoices.csv，表头 invoice_no,date,total；日期统一成 YYYY-MM-DD，金额去掉千分位并保留两位小数；按日期升序、同日按号码升序。")
-    return p, ws, {"file": "invoices.csv", "header": ["invoice_no", "date", "total"], "rows": exp, "ordered": True}
+    return p, ws, {"file": "invoices.csv", "header": ["invoice_no", "date", "total"], "rows": exp, "ordered": True,
+                    "numeric": {"total": {"decimals": 2}}}
 
 
 def o_organize(rng):
@@ -169,7 +171,9 @@ def o_dedupe(rng):
             seen.add(k); exp.append([n, k, "".join(c for c in ph.replace("+86", "") if c.isdigit())])
     p = ("contacts.csv 是从几个系统导出合并的通讯录，有重复。请生成 contacts_clean.csv（表头 name,email,phone）："
          "邮箱去掉首尾空格并转小写，以邮箱判重，只保留第一次出现的那条，保持原先后顺序；手机号去掉 +86 国家码和所有非数字字符，只留 11 位数字。")
-    return p, {"contacts.csv": csv_text([("name", "email", "phone")] + rows)}, {"file": "contacts_clean.csv", "header": ["name", "email", "phone"], "rows": exp, "ordered": True}
+    return p, {"contacts.csv": csv_text([("name", "email", "phone")] + rows)}, {"file": "contacts_clean.csv", "header": ["name", "email", "phone"], "rows": exp, "ordered": True,
+            # phone 是带前导数字、不可数值化的文本；邮箱和姓名同样不做数值比较。
+            "numeric": {}}
 
 
 def o_logs(rng):

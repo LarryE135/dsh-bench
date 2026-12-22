@@ -125,7 +125,7 @@ if __name__ == "__main__":
               power(base, 3, .05, a.sims, delta=-.05))
     else:
         print(f"\n若名义目标掉 5 分（Δ=−5），因候选成功率下限截断为 0，实际平均仅掉 {abs(eff5)*100:.4g} 分"
-              f"（Δ={eff5*100:.4g}pp，不是 −5pp），r=3 时被误判为“非劣效”的概率：",
+              f"（Δ={eff5*100:.4g}pp，不是 −5pp，真实差异已在边界内），r=3 时能证明非劣效的把握（功效；不是误判率）：",
               power(base, 3, .05, a.sims, delta=-.05))
     eff3 = effective_delta(-.03)
     if abs(eff3 + .03) < 1e-12:

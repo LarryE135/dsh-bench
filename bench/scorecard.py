@@ -290,7 +290,7 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
         except Exception:
             _cur = ""
         txt = "   ".join(
-            f"{a}: 费用×{cost[a]['cost_ratio']:.2f}  性价比 "
+            f"{a}: 费用×{cost[a].get('cost_ratio_display', format(cost[a]['cost_ratio'], '.2f') if cost[a].get('cost_ratio') is not None else '不可估计')}  性价比 "
             + (f"{cost[a]['value_index']:.2f}" if cost[a].get("value_index") is not None else "-")
             for a in others if a in cost) + "　（单位 %s；费用比只算两臂都记到账的题，漏记不计）" % _cur
         fig.text(0.5, 0.015, txt, ha="center", fontsize=9, color="#333")
@@ -318,7 +318,9 @@ def table_md(res, base, cost=None):
             f"{res['external'][arm]:.1f}" if arm in res["external"] else "-" for arm in arms) + " |")
     if cost:
         label = "标准" if base == "std" else base
-        L.append(f"| 费用比（÷{label}） | | " + " | ".join(f"{cost[a]['cost_ratio']:.2f}" if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
+        L.append(f"| 费用比（÷{label}） | | " + " | ".join((cost[a].get("cost_ratio_display") or "-") if a in cost else ("1.00" if a == base else "-") for a in arms) + " |")
+        if any(cost[a].get("cost_ci_display") for a in cost):
+            L.append("| 费用比区间（重抽） | | " + " | ".join((cost[a].get("cost_ci_display") or "-") if a in cost else "-" for a in arms) + " |")
         L.append("| 性价比指数 | | " + " | ".join(
             (f"{cost[a]['value_index']:.2f}" if cost[a].get("value_index") is not None else "-") if a in cost
             else ("1.00" if a == base else "-") for a in arms) + " |")
@@ -337,9 +339,11 @@ def table_md(res, base, cost=None):
                 if not it:
                     continue
                 cc = it["cluster_ci"]; ci = it["ci"]
+                no_inference = it.get("paired_inference") is False
                 ci_txt = (f"[{ci[0]:+.1f}, {ci[1]:+.1f}]" if ci and all(math.isfinite(x) for x in ci)
-                          else "不可估计（遍次未对齐）")
-                cc_txt = (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc and all(math.isfinite(x) for x in cc) else "不可估计")
+                          else "不作配对推断" if no_inference else "不可估计")
+                cc_txt = (f"[{cc[0]:+.1f}, {cc[1]:+.1f}]" if cc and all(math.isfinite(x) for x in cc)
+                          else "不作配对推断" if no_inference else "不可估计")
                 p_txt = f"{it['p']:.5g}" if it.get("p") is not None else "-"
                 pa_txt = f"{it['p_adj']:.5g}" if it.get("p_adj") is not None else "-"
                 L.append(f"| {a} | {arm} | {it['delta']:+.1f} | {ci_txt} | {cc_txt} | {p_txt} | {pa_txt} |")
@@ -409,8 +413,10 @@ def main():
     clusters = None
     external = False
     cost_ratio = {}
+    cost_pairs = {}
     covered_items = {}
     misaligned_arms = set()
+    score_conflicts, evidence_conflicts = [], []
     notes = []
     if a.demo:
         recs, cost_ratio = demo_data()
@@ -421,6 +427,9 @@ def main():
         scope = analyze.report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
         integrity.require_intact(a.runs)
         analyze.load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
+        # load() 的同戳冲突只在内存里标记；评分卡也必须读取并传递推断门槛，否则会悄悄给出精确 CI/p。
+        score_conflicts = list(analyze.SCORE_CONFLICTS)
+        evidence_conflicts = list(analyze.EVIDENCE_CONFLICTS)
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
         if a.baseline:
             import snapshot as _snap
@@ -477,6 +486,8 @@ def main():
                 cb = analyze.per_item({k: v for k, v in B.items() if (k[0], k[1]) in ccom}, lambda r: r["usage"].get("cost", 0))
                 den = sum(cb.values())
                 cost_ratio[arm] = (sum(ca.values()) / den) if den > 0 else None
+                # 保留逐题配对费用，后面与主报告同用 bootstrap_ratio 检查零分母/无界区间。
+                cost_pairs[arm] = [(ca[t], cb[t]) for t in sorted(ccom)]
     weights = {}
     if a.weighting == "difficulty":
         import analyze
@@ -501,15 +512,48 @@ def main():
         for n in notes:
             print(f"  {n}")
         return 1
-    for arm in misaligned_arms:
+    # 主报告因同格同戳成绩冲突拒绝对该臂的正式结论；评分卡必须同样抑制全部配对推断。
+    conflict_arms = set()
+    for c in score_conflicts:
+        notes.append(f"⚠ 臂 {c['arm']} 的 {c['task_id']}（第 {c['rep']} 遍）有 {c['n_records']} 条同格、同时间戳记录但评分矛盾"
+                     f"（{' / '.join(c['scores'])}）；无法确定应采信哪条。评分卡仅稳定展示观测值，"
+                     "不对涉及该冲突臂的区间、p 值或性价比作正式推断。")
+        if c["arm"] == a.base:
+            conflict_arms.update(x for x in scores if x != a.base)
+        elif c["arm"] in scores:
+            conflict_arms.add(c["arm"])
+    for c in evidence_conflicts:
+        if "用量归属" in c["kinds"] and c["arm"] in scores:
+            notes.append(f"⚠ 臂 {c['arm']} 的 {c['task_id']}（第 {c['rep']} 遍）同格、同时间戳且同成绩，但用量 tag 不同"
+                         f"（{' / '.join(c['usage_tags'])}）；无法确定费用归属，该格已从费用比较与性价比中剔除。")
+        if "耗时证据" in c["kinds"] and c["arm"] in scores:
+            notes.append(f"臂 {c['arm']} 的 {c['task_id']}（第 {c['rep']} 遍）同戳并列的耗时证据不同；评分卡不使用耗时字段，"
+                         "该格已由主报告从耗时比与 API/本地耗时诊断中剔除。")
+    suppressed_inference = misaligned_arms | conflict_arms
+    for arm in sorted(suppressed_inference):
+        reason = "misaligned" if arm in misaligned_arms else "score_conflict"
+        if arm in misaligned_arms and arm in conflict_arms:
+            reason = "misaligned+score_conflict"
         for info in (res.get("delta_info") or {}).get(arm, {}).values():
-            info.update({"ci": None, "cluster_ci": None, "p": None, "p_adj": None, "paired_inference": False})
+            info.update({"ci": None, "cluster_ci": None, "p": None, "p_adj": None, "paired_inference": False,
+                         "inference_blocked_by": reason})
         for _ax, (d, _ci) in list((res.get("delta") or {}).get(arm, {}).items()):
             res["delta"][arm][_ax] = (d, None)
+    def finite_num(x):
+        return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else None
     cost = {}
-    for arm, cr in cost_ratio.items():
-        if cr is None or cr < 0 or a.base not in scores:
+    if a.demo:  # 示例数据只有演示用的费用倍率，不做重抽推断。
+        for arm, cr in cost_ratio.items():
+            if arm in scores and a.base in scores and cr > 0 and res["overall"][a.base] > 0:
+                cost[arm] = {"cost_ratio": cr, "cost_ratio_display": f"{cr:.2f}", "value_index": res["overall"][arm] / res["overall"][a.base] / cr,
+                             "n_items": sum(res["n_items"].values())}
+    for arm, cr in ({} if a.demo else cost_ratio).items():
+        if a.base not in scores or arm not in scores:
             continue
+        pairs = cost_pairs.get(arm, [])
+        if not pairs:
+            continue  # 缺记账/遍次不齐，已由覆盖说明解释；没有可比的费用样本。
+        lo, hi, info = analyze.bootstrap_ratio(pairs, lambda pair: pair[0], lambda pair: pair[1], conf=a.conf)
         paired_scores = res["overall"]
         if arm in covered_items:
             items = covered_items[arm]
@@ -517,13 +561,41 @@ def main():
             paired_scores = compute(subset, weights, a.base, n_boot=1, conf=a.conf, margin=a.margin,
                                     clusters=clusters, external=external)["overall"]
         base_score = paired_scores[a.base]
+        nonfinite_draws = info["positive_over_zero"] + info["zero_over_zero"]
+        if info["zero_over_zero"]:
+            ci_display = "不可估计（重抽含 0/0）"
+        elif info["positive_over_zero"]:
+            ci_display = "[" + (f"{lo:.2f}" if finite_num(lo) is not None else "+∞") + ", +∞]"
+        elif finite_num(lo) is not None and finite_num(hi) is not None:
+            ci_display = f"[{lo:.2f}, {hi:.2f}]"
+        else:
+            ci_display = "不可估计"
+        if cr is None:
+            ratio_display = "+∞" if info["positive_over_zero"] else "不可估计" if info["zero_over_zero"] else "-"
+        else:
+            ratio_display = f"{cr:.2f}"
+        if nonfinite_draws:
+            notes.append(f"⚠ {arm} 对 {a.base} 的费用比值 bootstrap：{info['draws']} 次重抽中 "
+                         f"{info['positive_over_zero']} 次分母为 0 且分子为正（比值 +∞），"
+                         f"{info['zero_over_zero']} 次为 0/0 未定义；这些重抽没有被静默丢弃，区间按扩展分布计算"
+                         f"（{ci_display}），不能当作有限区间；性价比指数不作推断。")
         value_index = (paired_scores[arm] / base_score / cr) if (
-            arm not in misaligned_arms and base_score > 0 and cr > 0) else None
-        cost[arm] = {"cost_ratio": cr, "value_index": value_index,
+            arm not in suppressed_inference and base_score > 0 and cr is not None and cr > 0
+            and not nonfinite_draws) else None
+        cost[arm] = {"cost_ratio": finite_num(cr), "cost_ratio_display": ratio_display,
+                     "cost_ci": [finite_num(lo), finite_num(hi)], "cost_ci_info": info,
+                     "cost_ci_display": ci_display, "value_index": value_index,
                      "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
-        if value_index is None and arm not in misaligned_arms:
-            why = "配对基准得分为 0" if base_score <= 0 else "候选费用为 0"
-            notes.append(f"{arm} 的费用比 {cr:.2f} 可计算并保留；性价比指数因{why}不可定义，显示为 -。")
+        if value_index is None and arm not in suppressed_inference:
+            if nonfinite_draws:
+                why = "费用比值的重抽区间包含 +∞ 或 0/0，不能作为有限证据"
+            elif cr is None:
+                why = "基准费用合计为 0，费用比不可估计"
+            elif cr == 0 or base_score <= 0:
+                why = "配对基准得分为 0" if base_score <= 0 else "候选费用为 0"
+            else:
+                why = "费用比不可用"
+            notes.append(f"{arm} 的费用比按 {ratio_display} 展示；性价比指数因{why}不可定义，显示为 -。")
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     title = "DSH-Bench 多维能力评分卡" + ("（模拟数据示例，非真实结果）" if a.demo else "")
     try:  # matplotlib 是可选依赖：没装也要出 md/json，不能让报告整份失败
@@ -538,6 +610,8 @@ def main():
     import analyze as _an
     with open(a.out + ".json", "w", encoding="utf-8") as f:
         _an.dump_json({"result": res, "cost": cost, "weighting": a.weighting, "notes": notes,
+                       "score_conflicts": score_conflicts, "evidence_conflicts": evidence_conflicts,
+                       "inference_suppressed_arms": sorted(suppressed_inference),
                        "adjust": a.adjust, "adjust_label": ADJUST_LABEL[a.adjust], "conf": a.conf, "margin": a.margin,
                        "reading_note": READING_NOTE}, f, indent=1)
     print(md)

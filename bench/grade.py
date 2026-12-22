@@ -7,6 +7,7 @@
 """
 import base64, contextlib, csv, glob, hashlib, io, json, math, os, re, secrets, shlex, shutil, stat, string, subprocess, sys, \
     tempfile, threading, time, uuid
+import decimal
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -956,14 +957,30 @@ def g_lcb_stdio(task, tdir, rdir):
     return result(True, n=len(tests), sandbox=runner.kind, **extra)
 
 
+def _json_num(v):
+    """JSON 数值转精确十进制；不使用二进制 float 作为比较媒介。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, decimal.Decimal):
+        return v if v.is_finite() else None
+    if isinstance(v, float):
+        return decimal.Decimal(str(v)) if math.isfinite(v) else None
+    if isinstance(v, int):
+        return decimal.Decimal(v)
+    return None
+
+
 def _json_eq(a, b):
-    """严格 JSON 等价：Python 里 True == 1 / False == 0，函数型算法题需区分布尔与整数。"""
+    """严格 JSON 等价：区分 bool 与整数，并精确比较任意精度有限数值。"""
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(_json_eq(x, y) for x, y in zip(a, b))
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(_json_eq(a[k], b[k]) for k in a)
+    na, nb = _json_num(a), _json_num(b)
+    if na is not None and nb is not None:
+        return na == nb
     return a == b
 
 
@@ -3480,7 +3497,24 @@ def g_ssb_cells(task, tdir, rdir):
     - frac 只在“金标准与原始输入不同的格”（再加上答卷改坏了的原样格）上算（审计 G-22）：原样交回输入不再得 0.99。
       是否通过（pass）仍要求答案区每格都对。"""
     import openpyxl
+    from openpyxl.utils.cell import range_boundaries
     ext = task.get("ext", "xlsx")
+    try:
+        raw_regions = _ranges(task["answer_position"], task.get("answer_sheet") or "")
+        regions = []
+        for sh, rng in raw_regions:
+            try:
+                min_col, min_row, max_col, max_row = range_boundaries(rng)
+            except (ValueError, TypeError, IndexError) as ex:
+                raise ValueError(f"无法解析范围 {rng!r}") from ex
+            if any((lo is not None and hi is not None and lo > hi)
+                   for lo, hi in ((min_col, max_col), (min_row, max_row))):
+                raise ValueError(f"倒置范围 {rng!r}（请写左上:右下）")
+            regions.append((sh, rng))
+        if not regions:
+            raise ValueError("answer_position 为空")
+    except (KeyError, ValueError, TypeError) as ex:
+        return result(False, grader_error=f"题目 answer_position 无效：{ex}")
     raw, why = _deliverable_bytes(rdir, f"output.{ext}")
     if raw is None:
         if why == "missing":
@@ -3498,12 +3532,25 @@ def g_ssb_cells(task, tdir, rdir):
     except Exception as ex:
         return result(False, reason=f"invalid output workbook: {type(ex).__name__}")
     bad, total, changed, relevant = [], 0, 0, 0
-    for sh, rng in _ranges(task["answer_position"], task.get("answer_sheet") or wg.sheetnames[0]):
+    seen = set()
+    if not wg.sheetnames:
+        return result(False, grader_error="金标准工作簿没有工作表")
+    regions = [(sh or wg.sheetnames[0], rng) for sh, rng in regions]
+    for sh, rng in regions:
+        if sh not in wg.sheetnames:
+            return result(False, grader_error=f"题目 answer_sheet 不存在：{sh}")
         if sh not in wo.sheetnames:
             return result(False, reason=f"missing sheet {sh}")
         gcells, ocells = _region_cells(wg, sh, rng), _region_cells(wo, sh, rng)
         icells = _region_cells(wi, sh, rng) if wi is not None else None
+        if not gcells or len(gcells) != len(ocells):
+            return result(False, grader_error=f"范围 {sh}!{rng} 未解析到可比较的单元格")
         for k, (cg, co) in enumerate(zip(gcells, ocells)):
+            # 多个范围可以重叠；同一坐标只计一次，否则分母/错格可被重复区间任意放大。
+            coord = (sh, cg.coordinate)
+            if coord in seen:
+                continue
+            seen.add(coord)
             total += 1
             ok = _cell_eq(cg.value, co.value)
             was_changed = icells is None or k >= len(icells) or not _cell_eq(cg.value, icells[k].value)
@@ -3512,6 +3559,8 @@ def g_ssb_cells(task, tdir, rdir):
                 relevant += 1
             if not ok:
                 bad.append((sh, cg.coordinate, str(cg.value)[:30], str(co.value)[:30]))
+    if total == 0:
+        return result(False, grader_error="answer_position 未覆盖任何单元格")
     # 只比答案区时，「交一个空工作簿」也能对上「应该有空格」的区域（审计 P0-2）：再要求非空格数没被整体清掉
     g_n = sum(1 for sh in wg.sheetnames for row in wg[sh].iter_rows() for c in row if not _is_empty(c.value))
     o_n = sum(1 for sh in wo.sheetnames for row in wo[sh].iter_rows() for c in row if not _is_empty(c.value))
@@ -3544,18 +3593,63 @@ def _csv(rdir, filename):
         return None
 
 
+def _csv_numeric_rule(spec):
+    """expected.json 的 numeric 列规则：decimals=d 要求规范十进制写法且恰有 d 位小数。"""
+    if isinstance(spec, bool):
+        return None
+    if isinstance(spec, int):
+        return spec if spec >= 0 else None
+    if isinstance(spec, dict) and isinstance(spec.get("decimals"), int) and not isinstance(spec.get("decimals"), bool):
+        return spec["decimals"] if spec["decimals"] >= 0 else None
+    return None
+
+
 def g_csv_rows(task, tdir, rdir):
+    """按列语义判 CSV：未声明列精确比较文本；numeric 列按声明小数位做精确十进制比较。
+
+    不再把所有像小数的字段 float->两位小数：那会吞掉文本前导零/尾部精度，也会让 42.004 冒充 42.00。
+    旧 expected.json 没有 numeric 元数据时全部按文本精确比较，合规的两位小数答卷照常通过。
+    """
     e = _exp(tdir); rows = _csv(rdir, e["file"])
     if not rows:
         return result(False, reason="missing/empty " + e["file"])
     hdr = [c.strip() for c in rows[0]]; body = [[c.strip() for c in r] for r in rows[1:]]
+    expected_header = e["header"]
     exp = [[str(c) for c in r] for r in e["rows"]]
-    def canon(r):
-        return [f"{float(c):.2f}" if re.fullmatch(r"-?\d+\.\d+", c) else c for c in r]
-    body, exp = [canon(r) for r in body], [canon(r) for r in exp]
-    hit = sum(1 for r in exp if r in body) / max(len(exp), 1)
-    ok = hdr == e["header"] and (body == exp if e.get("ordered") else sorted(body) == sorted(exp))
-    return result(ok, hit if not ok else 1, header_ok=hdr == e["header"], n_exp=len(exp), n_got=len(body))
+    rules_raw = e.get("numeric") or {}
+    if not isinstance(rules_raw, dict):
+        return result(False, grader_error="expected.json numeric 必须是列名到小数位规则的映射")
+    rules = {}
+    for name, spec in rules_raw.items():
+        if name not in expected_header or _csv_numeric_rule(spec) is None:
+            return result(False, grader_error=f"expected.json numeric 规则无效：{name}")
+        rules[expected_header.index(name)] = _csv_numeric_rule(spec)
+
+    def cell_value(text, numeric_rule):
+        if numeric_rule is None:
+            return ("text", text)
+        places = numeric_rule
+        pattern = r"-?(?:0|[1-9]\d*)" + (r"\.\d{%d}" % places if places else "")
+        if not re.fullmatch(pattern, text):
+            return ("invalid-number", text)
+        value = decimal.Decimal(text)
+        if not value.is_finite() or (value.is_zero() and text.startswith("-")):
+            return ("invalid-number", text)
+        return ("number", value)
+
+    def canon_row(row):
+        return [cell_value(c, rules.get(i)) for i, c in enumerate(row)]
+
+    exp_canon = [canon_row(r) for r in exp]
+    for row in exp_canon:
+        for kind, value in row:
+            if kind == "invalid-number":
+                return result(False, grader_error=f"expected.json 的数值不符合声明的小数位规则：{value}")
+    body_canon = [canon_row(r) for r in body]
+    hit = sum(1 for r in exp_canon if r in body_canon) / max(len(exp_canon), 1)
+    ok = hdr == expected_header and (body_canon == exp_canon if e.get("ordered") else sorted(body_canon) == sorted(exp_canon))
+    return result(ok, hit if not ok else 1, header_ok=hdr == expected_header, n_exp=len(exp), n_got=len(body),
+                  numeric_columns={expected_header[i]: d for i, d in sorted(rules.items())})
 
 
 def g_organize(task, tdir, rdir):
@@ -3716,6 +3810,17 @@ def g_budget(task, tdir, rdir):
     return result(not errs, 1 - len(errs) / n, errs=errs[:5])
 
 
+def _json_decimal(text):
+    """json.parse_float 钩子：从原始字面量直接构造 Decimal，不先舍入为 float。"""
+    try:
+        value = decimal.Decimal(text)
+    except decimal.InvalidOperation as ex:
+        raise ValueError("invalid JSON decimal") from ex
+    if not value.is_finite():
+        raise ValueError("non-finite JSON number")
+    return value
+
+
 def _answer_object(rdir, filename):
     def unique(pairs):
         obj = dict(pairs)
@@ -3726,22 +3831,26 @@ def _answer_object(rdir, filename):
         return obj
 
     def finite(text):
-        value = float(text)
-        if not math.isfinite(value):
-            raise ValueError("non-finite JSON number")
-        return value
+        raise ValueError("non-finite JSON number")
 
     raw, why = _deliverable_bytes(rdir, filename, limit=4 << 20)
     if raw is None:
         raise ValueError(why)
-    obj = json.loads(decode_text(raw), object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
+    obj = json.loads(decode_text(raw), object_pairs_hook=unique, parse_constant=finite, parse_float=_json_decimal)
     if not isinstance(obj, dict):
         raise ValueError("top-level JSON is not an object")
     return obj
 
 
+def _exp_exact(tdir):
+    """期望 JSON 也按原始十进制字面量解析，避免右端先被 float 舍入。"""
+    def finite(text):
+        raise ValueError("non-finite JSON number")
+    return json.loads(decode_text(_hidden_bytes(tdir, "expected.json")), parse_float=_json_decimal, parse_constant=finite)
+
+
 def g_json_eq(task, tdir, rdir):
-    e = _exp(tdir)
+    e = _exp_exact(tdir)
     try:
         got = _answer_object(rdir, e["file"])
     except (ValueError, TypeError, RecursionError) as ex:
@@ -3752,8 +3861,8 @@ def g_json_eq(task, tdir, rdir):
 
 
 def g_json_strict(task, tdir, rdir):
-    """严格 JSON 等价判分：拒绝多余顶层键并区分 bool 与 int（用于新批次套件）。"""
-    e = _exp(tdir)
+    """严格 JSON 等价判分：拒绝多余顶层键、区分 bool 与 int，数值按精确十进制比较。"""
+    e = _exp_exact(tdir)
     try:
         got = _answer_object(rdir, e["file"])
     except (ValueError, TypeError, RecursionError) as ex:
@@ -3845,7 +3954,7 @@ def g_chain(task, tdir, rdir):
     texts = list(got.values()) + [read(os.path.join(rdir, f)) or "" for f in ("REPORT.md", "progress.log", "table.csv", "config.json")]
     checks["newline_end"] = all(v.endswith("\n") for v in texts if v)
     try:
-        checks["config"] = _json_eq(_answer_object(rdir, "config.json"), e["config"])
+        checks["config"] = _json_eq(_answer_object(rdir, "config.json"), _exp_exact(tdir)["config"])
     except (ValueError, TypeError, RecursionError):
         checks["config"] = False
     tb = _csv(rdir, "table.csv") or []

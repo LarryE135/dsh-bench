@@ -275,7 +275,8 @@ def test_multiarm_scorecard_coverage(tmp_path):
     cli("scorecard.py", "--runs", tmp_path, "--out", tmp_path / "card")
     card = read(tmp_path / "card.json")
     assert sum(card["result"]["n_items"].values()) == 2
-    assert card["cost"]["ptc"] == {"cost_ratio": 1, "value_index": 1, "n_items": 2}
+    assert {k: card["cost"]["ptc"][k] for k in ("cost_ratio", "value_index", "n_items")} == {"cost_ratio": 1, "value_index": 1, "n_items": 2}
+    assert card["cost"]["ptc"]["cost_ci"] == [1, 1]
     md = (tmp_path / "card.md").read_text(encoding="utf-8")
     assert "| 费用比（÷标准） | | 1.00 | 1.00 | - |" in md
 
@@ -287,7 +288,8 @@ def test_partial_repeats_hide_value_index_even_if_one_item_is_billable(tmp_path)
     rows(tmp_path / "usage_log.jsonl", [usage(r, 100) for r in records])
     cli("scorecard.py", "--runs", tmp_path, "--out", tmp_path / "card")
     card = read(tmp_path / "card.json")
-    assert card["cost"]["ptc"] == {"cost_ratio": 1, "value_index": None, "n_items": 1}
+    assert {k: card["cost"]["ptc"][k] for k in ("cost_ratio", "value_index", "n_items")} == {"cost_ratio": 1, "value_index": None, "n_items": 1}
+    assert card["cost"]["ptc"]["cost_ci"] == [1, 1]
 
 
 def test_bootstrap_percentiles_include_upper_tail_of_small_samples():
