@@ -24,7 +24,7 @@ for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import external_suite, grade, integrity, isolation, leakcheck, outcomes, provenance, run_bench, suites, usage_proxy  # noqa: E402
+import external_suite, grade, host_resources, integrity, isolation, leakcheck, outcomes, provenance, run_bench, suites, usage_proxy  # noqa: E402
 
 TASKS = os.path.join(ROOT, "tasks")
 CONFIG = os.path.join(ROOT, "config.json")
@@ -135,6 +135,10 @@ def validate_launch(cfg):
         number(key, default, 1, 10000)
     number("proxy_base_port", 8700, 1, 65535)
     number("provider_probe_s", 30, 1, 86400, integer=False)
+    if type(cfg.get("host_memory_guard", False)) is not bool:
+        raise SystemExit("host_memory_guard 必须是布尔值")
+    for key, default in (("host_commit_free_min_mb", 4096), ("host_physical_free_min_mb", 1024)):
+        number(key, default, 0, 1048576)
     number("provider_retry", 3, 0, 100)
     number("margin", 5, 0, 100, integer=False)
     number("failure_rate_warn_pp", 10, 0, 100, integer=False)
@@ -863,6 +867,10 @@ class Gate:
         self.path = os.path.join(out_dir, "_gate.jsonl")
         self._stop = threading.Event(); self._fails = 0; self._streak = 0
         self._ev = []; self._lock = threading.Lock(); self._held = {}
+        # Opt-in host admission guard.  A fixed concurrency number is not a memory budget:
+        # during the 2026-12-22 run this host exhausted commit at mp4/mp8 and raised MemoryError.
+        self.mem_guard = bool(cfg.get("host_memory_guard", False))
+        self._mem_waiting = False
         self._th = threading.Thread(target=self._loop, daemon=True)
         if not cfg.get("_no_gate"):
             self._th.start()
@@ -878,16 +886,36 @@ class Gate:
     def _me(self):
         return self._held.setdefault(threading.get_ident(), {"held": False})
 
+    def _memory_block(self):
+        """Return a reason when new dispatch must wait; fail closed if readings fail."""
+        if not self.mem_guard:
+            return None
+        try:
+            reasons = host_resources.guard_reasons(self.cfg, host_resources.memory_status())
+        except Exception as ex:  # unsupported host / transient read error: no evidence of headroom
+            reasons = ["memory reading failed: %s: %s" % (type(ex).__name__, str(ex)[:160])]
+        if not reasons:
+            if self._mem_waiting:
+                self._mem_waiting = False
+                self._log("memory_resume")
+            return None
+        if not self._mem_waiting:
+            self._mem_waiting = True
+            self._log("memory_pause", reasons=reasons, commit_min_mb=self.cfg.get("host_commit_free_min_mb", 4096),
+                      physical_min_mb=self.cfg.get("host_physical_free_min_mb", 1024))
+            print(f" {WARN} 宿主可用内存低于准入线：暂停派发新作答（在途不杀）。{'；'.join(reasons)}")
+        return "；".join(reasons)
+
     def wait(self):
-        """槽侧：拿到并发许可并且不处于暂停态才返回。"""
+        """槽侧：拿到并发许可并且不处于暂停/低内存态才返回。"""
         while not self._stop.is_set():
             if self.cfg.get("_halt_new") is not None and self.cfg["_halt_new"].is_set():
                 return False
-            if self.paused.is_set():
+            if self.paused.is_set() or self._memory_block() is not None:
                 time.sleep(2); continue
             if self.sem.acquire(timeout=2):
-                # 排队期间可能刚好触发熔断或停止。先归还许可，再重新检查状态。
-                if self.paused.is_set() or self._stop.is_set() or (
+                # 排队期间可能刚好触发熔断、停止或宿主内存下降。先归还许可，再重新检查。
+                if self.paused.is_set() or self._stop.is_set() or self._memory_block() is not None or (
                         self.cfg.get("_halt_new") is not None and self.cfg["_halt_new"].is_set()):
                     self.sem.release()
                     continue
@@ -1221,6 +1249,17 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
     cfg = dict(cfg, _halt_new=halt)
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     slot_counts = collections.Counter(e[0] for e in plan)
+    # 并发/分片也是实验条件。2026-12-22 的正式运行曾在同一 experiment id 内从
+    # mp4→mp2→mp4→mp8→mp6→mp12；事后报告只能标“设计不一致，不下结论”。续跑时在
+    # 发任何新请求之前与既有账本比较，变了就拒绝，而不是静默制造不可比数据。
+    prior = []
+    for fp in glob.glob(os.path.join(out_dir, "attempts_*.jsonl")) + glob.glob(os.path.join(out_dir, "results_*.jsonl")):
+        prior.extend(integrity.iter_jsonl(fp))
+    conflicts = provenance.execution_conflicts(prior, cfg["_experiment"]["id"], cfg, slot_counts, min(shards, len(tasks)))
+    if conflicts:
+        print(f" {BAD} 拒绝续跑：同一实验 {cfg['_experiment']['id']} 的并发/分片条件已改变：{'；'.join(conflicts[:6])}")
+        print("   恢复原配置后重试；若确实要改并发，请换新的 --runs 目录并把它作为新实验重新登记。未请求上游。")
+        return False
     if shards > 1:
         ids_all = [t["task_id"] for t in tasks]
         groups = [set(ids_all[j::shards]) for j in range(shards)]

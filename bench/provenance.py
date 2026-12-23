@@ -171,6 +171,32 @@ def matches_baseline(stamp, plan, arm):
             and stamp["schedule"].get(plan["base"]) == plan["schedule"].get(arm))
 
 
+def execution_conflicts(records, experiment_id_, cfg, slot_counts, active_shards):
+    """Return changed runtime conditions on a resume of the same experiment.
+
+    The experiment ID freezes model/plugin inputs, not concurrency.  That is useful for
+    adding a new arm, but silently changing the execution conditions inside one formal
+    experiment makes wall/tool-time metrics incomparable.  Existing ledgers already
+    record these values, so refuse before dispatch without requiring a new ledger
+    schema.  Missing fields (legacy records) are unknown, not evidence of a mismatch.
+    """
+    want = {"max_parallel": max(1, int(cfg.get("max_parallel", 4))), "slot_shards": active_shards}
+    out = []
+    for rec in records:
+        if experiment_id(rec) != experiment_id_:
+            continue
+        arm = rec.get("arm")
+        for key, value in want.items():
+            got = rec.get(key)
+            if got is not None and got != value:
+                out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}")
+        if arm in slot_counts:
+            got = rec.get("slots_per_arm")
+            if got is not None and got != slot_counts[arm]:
+                out.append(f"{arm}: slots_per_arm 原为 {got!r}，本次为 {slot_counts[arm]!r}")
+    return sorted(set(out))
+
+
 def experiment(cfg, dsh_version, launcher_id):
     spec = isolation.provider_spec(cfg)
     upstream = cfg.get("upstream") or spec["default_upstream"]
