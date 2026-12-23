@@ -1258,7 +1258,7 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
     conflicts = provenance.execution_conflicts(prior, cfg["_experiment"]["id"], cfg, slot_counts, min(shards, len(tasks)))
     if conflicts:
         print(f" {BAD} 拒绝续跑：同一实验 {cfg['_experiment']['id']} 的并发/分片条件已改变：{'；'.join(conflicts[:6])}")
-        print("   恢复原配置后重试；若确实要改并发，请换新的 --runs 目录并把它作为新实验重新登记。未请求上游。")
+        print("   恢复原配置后重试；若确实要改并发，请先完整备份并将旧 runs 目录改名归档，再用空的新 runs 目录重新 setup、登记为新实验。未请求上游。")
         return False
     if shards > 1:
         ids_all = [t["task_id"] for t in tasks]

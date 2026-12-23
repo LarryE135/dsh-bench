@@ -10,7 +10,7 @@
 
 ### 运行与隔离
 
-- **2026-12-23 运行可靠性加固（依据 2026-12-22 四臂正式实跑）**：新增可选 `host_memory_guard`，在每次派发前及拿到并发许可后检查 Windows/Linux 宿主可用提交内存与物理内存，低于阈值或读数失败则暂停新尝试、回升恢复，状态写 `_gate.jsonl`；`config.example.json` 开启（commit 4096 MiB / physical 1024 MiB），默认仍关闭。同一 experiment id 续跑时若 `max_parallel` / `slots_per_arm` / `slot_shards` 与既有账本不一致，在创建 Gate、代理和发请求前拒绝，要求恢复原条件或换新运行目录。新增 8 项回归。内存准入不预留内存、不杀在途，也不自动修复 `archive_error`；详见[运行加固说明](docs/valley-run-hardening-2026-12-23.md)。
+- **2026-12-23 运行可靠性加固（依据 2026-12-22 四臂正式实跑）**：新增可选 `host_memory_guard`，在每次派发前及拿到并发许可后检查 Windows/Linux 宿主可用提交内存与物理内存，低于阈值或读数失败则暂停新尝试、回升恢复，状态写 `_gate.jsonl`；`config.example.json` 开启（commit 4096 MiB / physical 1024 MiB），默认仍关闭。同一 experiment id 续跑时若 `max_parallel` / `slots_per_arm` / `slot_shards` 与既有账本不一致，在创建 Gate、代理和发请求前拒绝，要求恢复原条件，或备份归档旧 `runs/` 后用空目录重新 setup 登记新实验。新增 8 项回归。内存准入不预留内存、不杀在途，也不自动修复 `archive_error`；详见[运行加固说明](docs/valley-run-hardening-2026-12-23.md)。
 
 - **[实测前终审](docs/audit-multi-arm.md)**：四个作答入口支持 `--plan` 与 `--max-new`；先核对已有答卷、完整账本和限额，再探测上游。新增回环启动验证、设置批次、结构化工具核验和归档异常保护，修复时钟回拨与补评触发重复作答的问题。正式作答前须在配置中指定 `final_stage` 并重新 `setup`；`--only` 不重定义题单。报告和冻结基线核验原计划、服务端模型、验证状态及重抽记录；旧账本缺少这些证据时仅供描述。见[首次实测流程](docs/calibration-workflow.md)。
 

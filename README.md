@@ -177,7 +177,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 完整变更见 [CHANGELOG.md](CHANGELOG.md) 1.3.2 段与[运行加固说明](docs/valley-run-hardening-2026-12-23.md)。本版不修改判分器、评分标准或历史成绩，但有两项运行行为变化：
 
 - **建议显式开启宿主内存准入**：示例配置新增 `host_memory_guard: true`、`host_commit_free_min_mb: 4096`、`host_physical_free_min_mb: 1024`。开启后，Windows/Linux 宿主可用内存低于阈值或读数失败时，Gate 会暂停派发新尝试，恢复后才继续；只检查，不预留内存、不杀在途。默认值仍是关闭，已有配置不会自动获得保护。正式运行前请按机器实际余量确认阈值与并发。
-- **不要在续跑时改并发或分片**：同一实验已有账本记录 `max_parallel`、`slots_per_arm`、`slot_shards` 后，新代码会拒绝不一致的续跑（在发请求前退出）。恢复原配置再跑；确需改并发时请换新的 `--runs` 目录作为新实验登记。历史记录不迁移、不改写；已有设计不一致的报告仍不下结论。
+- **不要在续跑时改并发或分片**：同一实验已有账本记录 `max_parallel`、`slots_per_arm`、`slot_shards` 后，新代码会拒绝不一致的续跑（在发请求前退出）。恢复原配置再跑。`stage1` / `stage2` 没有 `--runs` 选项，固定写入包根的 `runs/`；确需改并发时，先完整备份并将旧 `runs/` 目录改名归档（不要删除），再用空的新 `runs/` 重新 `setup`、作为新实验登记。历史记录不迁移、不改写；已有设计不一致的报告仍不下结论。
 
 本版也没有自动清理或重抽历史上的 `archive_error` / `crash`：那可能已产生有效答卷，仍须按异常恢复流程核对原始证据。
 
@@ -205,7 +205,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 | `work_root` / `state_root` / `dsh_home` | 工作目录、会话目录、评测专用 DSH_HOME（默认都在系统临时目录或用户目录下，与日常使用隔离） |
 | `arms` / `base_arm` | 每个臂：`plugins`（要装的插件）、`patches`（覆盖层）、`proxy_port`（记账代理端口）、`expect`（金丝雀断言）；`base_arm` 指定报告配对基准臂（默认 `std`） |
 | `stages` / `final_stage` | 各阶段的臂、遍次范围和槽数；正式开跑前必须指定终点 `stage1` 或 `stage2` |
-| `max_parallel` / `slot_shards` | 同时作答上限；每个重复组按题目切成几片，每个非空分片会增加槽、端口和句柄需求。同一实验续跑时这些条件（含 `slots_per_arm`）与已有账本不一致会在派发前被拒绝；要改并发请换新 `--runs` 目录登记新实验 |
+| `max_parallel` / `slot_shards` | 同时作答上限；每个重复组按题目切成几片，每个非空分片会增加槽、端口和句柄需求。同一实验续跑时这些条件（含 `slots_per_arm`）与已有账本不一致会在派发前被拒绝；要改并发请先备份并归档旧 `runs/`，再用空的新 `runs/` 重新 `setup` 登记新实验 |
 | `host_memory_guard` / `host_commit_free_min_mb` / `host_physical_free_min_mb` | 默认关闭；示例配置开启（commit 4096 MiB、physical 1024 MiB）。开启后在每次新派发前及拿到并发许可后读取 Windows/Linux 可用内存，低于任一阈值或读数失败则等待，恢复才继续；不杀在途、不预留内存，不能替代留足物理内存和页文件 |
 | `pricing_cny_per_mtok` | 计价口径（元/百万 token），一律按高峰价从 token 重算 |
 | `provider_retry` / `adaptive_slots` | 供应商 503/429 时的重试、熔断探测、错误率高时自动降并发 |

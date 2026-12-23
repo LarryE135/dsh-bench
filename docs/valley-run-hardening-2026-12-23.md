@@ -18,7 +18,7 @@
 
 ### 2.2 同一实验续跑冻结运行条件
 
-`_execute_slots` 在创建 Gate/代理、发请求之前读取同 experiment id 的既有 attempts/results。若已有记录的 `max_parallel`、本计划臂的 `slots_per_arm` 或 `slot_shards` 与本次不同，直接拒绝并提示恢复原配置或换新 `--runs` 目录重新登记实验。旧记录缺少这些字段视为未知，不伪造冲突；不同 experiment id 的记录不参与。
+`_execute_slots` 在创建 Gate/代理、发请求之前读取同 experiment id 的既有 attempts/results。若已有记录的 `max_parallel`、本计划臂的 `slots_per_arm` 或 `slot_shards` 与本次不同，直接拒绝并提示恢复原配置，或先备份、将旧 `runs/` 目录改名归档，再用空的新 `runs/` 重新 setup、登记新实验（`stage1` / `stage2` 固定写入包根 `runs/`，没有 `--runs` 选项）。旧记录缺少这些字段视为未知，不伪造冲突；不同 experiment id 的记录不参与。
 
 这项检查保护**新代码的后续运行**。历史账本不被修改；报告端对设计不一致的既有告警继续保留。
 

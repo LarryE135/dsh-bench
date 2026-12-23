@@ -29,13 +29,15 @@ def test_execution_conflicts_scopes_experiment_and_tolerates_legacy():
     assert provenance.execution_conflicts([_record(arm="claude")], "exp-1", {"max_parallel": 4}, {"std": 2}, 1) == []
 
 
-def test_execute_slots_refuses_before_gate_creation(tmp_path, monkeypatch):
+def test_execute_slots_refuses_before_gate_creation(tmp_path, monkeypatch, capsys):
     (tmp_path / "attempts_std_r0.jsonl").write_text(json.dumps(_record()) + "\n", encoding="utf-8")
     cfg = {"_experiment": {"id": "exp-1"}, "max_parallel": 2, "slot_shards": 1}
     def forbidden(*a, **k):
         pytest.fail("Gate created after conflicting resume")
     monkeypatch.setattr(bench, "Gate", forbidden)
     assert bench._execute_slots(cfg, [("std", [0])], "all", str(tmp_path), None, str(tmp_path), False, None, [], {}, {}, {}, [{"task_id": "t"}]) is False
+    out = capsys.readouterr().out
+    assert "空的新 runs 目录" in out and "--runs" not in out
 
 
 def test_memory_guard_pauses_dispatch_and_logs(tmp_path, monkeypatch):
