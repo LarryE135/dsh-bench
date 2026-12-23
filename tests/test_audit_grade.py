@@ -468,7 +468,7 @@ def test_malformed_json_is_an_ordinary_wrong_answer(tmp_path, body):
 @pytest.mark.parametrize("grader", [grade.g_json_eq, grade.g_json_strict])
 def test_json_must_be_complete_and_have_unambiguous_keys(tmp_path, monkeypatch, grader):
     spec = {"file": "answers.json", "json": {"n": 1}}
-    monkeypatch.setattr(grade, "_exp", lambda _: spec)
+    monkeypatch.setattr(grade, "_exp_exact", lambda _: spec)
     path = tmp_path / spec["file"]
     for body in ('{"n":false,"n":1}', '{"n":true}', '{"n":1,"\\ud800":2}',
                  '{"n":1}'.ljust(4 << 20) + '[]'):

@@ -1016,7 +1016,8 @@ def pipe_logagg(rng):
     )
     exp = {"file": "service_metrics.csv",
            "header": ["service", "req_count", "err_5xx", "p95_ms", "top_err_code"],
-           "rows": rows, "ordered": True}
+           "rows": rows, "ordered": True,
+           "numeric": {"req_count": {"decimals": 0}, "err_5xx": {"decimals": 0}, "p95_ms": {"decimals": 0}}}
     return prompt, ws, exp, "self_o_region"
 
 
@@ -1066,7 +1067,9 @@ def pipe_cfgdiff(rng):
     )
     exp = {"file": "drift_report.csv",
            "header": ["path", "key", "kind", "old_val", "new_val"],
-           "rows": drifts, "ordered": True}
+           "rows": drifts, "ordered": True,
+           # 配置值可能是整数字面量，也可能是 "on"/"off" 等文本；按原字符串比较，不推定列类型。
+           "numeric": {}}
     return prompt, ws, exp, "self_o_region"
 
 
@@ -1183,7 +1186,8 @@ def pipe_reconcile(rng):
     )
     exp = {"file": "reconciled.csv",
            "header": ["channel", "currency", "valid_orders", "net_amount"],
-           "rows": rows, "ordered": True}
+           "rows": rows, "ordered": True,
+           "numeric": {"valid_orders": {"decimals": 0}, "net_amount": {"decimals": 2}}}
     return prompt, ws, exp, "self_o_region"
 
 

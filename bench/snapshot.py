@@ -85,7 +85,10 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "detail": r.get("detail") or {},
             "host": r.get("host") or "unknown",
             "ts": r.get("ts", 0.0),
-            **{k: r[k] for k in ("unverified", "resampled", "attempts_wall_s", "queue_s", "backoff_s",
+            # 同一作答重评时 ts 不变；必须保留真正的评分时间，否则重新导入快照后先后顺序全部退化成同戳。
+            "graded_at": r.get("graded_at"),
+            "graded_on": r.get("graded_on"),
+            **{k: r[k] for k in ("unverified", "resampled", "attempts_wall_s", "queue_s", "backoff_s", "attempt_windows", "usage_conflict", "timing_conflict",
                                    "usage_ambiguous", "plan", "multiple_answers") if k in r},
             "usage": r.get("usage") or {},
             "usage_missing": bool(r.get("usage_missing", False)),

@@ -24,7 +24,7 @@
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
 
-版本：`1.3.1`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.3.2`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -75,10 +75,10 @@ python tools/preset_to_overlay.py \
 
 ### 方式一：直接下载解压即用包（推荐，无需 git）
 
-前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.3.1 为例，Release 发布后可用），解压后直接进入目录：
+前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.3.2 为例，Release 发布后可用），解压后直接进入目录：
 
 ```bash
-unzip dsh-bench-v1.3.1.zip && cd dsh-bench-v1.3.1
+unzip dsh-bench-v1.3.2.zip && cd dsh-bench-v1.3.2
 pip install -r requirements.txt
 export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
 ./run.sh doctor                    # 自动生成 config.json 并自检环境
@@ -148,7 +148,7 @@ python bench/bench.py stage1 --suite v1-core --plan
 
 `stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。`--suite` 是固定清单，默认 `stage1` 用当前 `role=main`（校准后可不同）。按套件、批次或外部目录运行时，`report` 请带相同选择参数。
 
-**未发布改动的迁移**：从原始 1.3.1 升级时，首轮审计的 `grade.py` 更新会改变 `grading_id`。本轮相对 `20889f8` 没有改动判分器。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
+**1.3.2 的迁移**：从原始 1.3.1 升级时，首轮审计的 `grade.py` 更新会改变 `grading_id`。本轮相对 `20889f8` 没有改动判分器。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
 
 Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的容器内评分。使用外部判分器时，设置 `"manual"` 并对可信答卷显式执行 `grade --host`。判分故障后，修复评分环境并再次执行 `grade` 即可补评。
 
@@ -171,6 +171,15 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **运行目录锁**：设置、作答与评分共享启动锁。运行目录另有作答锁和评分锁，维护或生成报告时也会检查占用。同一副本不要并行启动这些命令，不要手工删除锁文件。
 - **中断和异常**：正常收尾的 `interrupted` 可按缺口补跑。强制中止可能留下登记无终态，归档失败可能记录 `archive_error`；先保留原件、日志与用量，按[异常恢复步骤](docs/calibration-workflow.md)核查。不要用重抽代替补评。
 - **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
+
+### 从 1.3.1 升级到 1.3.2
+
+完整变更见 [CHANGELOG.md](CHANGELOG.md) 1.3.2 段与[运行加固说明](docs/valley-run-hardening-2026-12-23.md)。本版不修改判分器、评分标准或历史成绩，但有两项运行行为变化：
+
+- **建议显式开启宿主内存准入**：示例配置新增 `host_memory_guard: true`、`host_commit_free_min_mb: 4096`、`host_physical_free_min_mb: 1024`。开启后，Windows/Linux 宿主可用内存低于阈值或读数失败时，Gate 会暂停派发新尝试，恢复后才继续；只检查，不预留内存、不杀在途。默认值仍是关闭，已有配置不会自动获得保护。正式运行前请按机器实际余量确认阈值与并发。
+- **不要在续跑时改并发或分片**：同一实验已有账本记录 `max_parallel`、`slots_per_arm`、`slot_shards` 后，新代码会拒绝不一致的续跑（在发请求前退出）。恢复原配置再跑。`stage1` / `stage2` 没有 `--runs` 选项，固定写入包根的 `runs/`；确需改并发时，先完整备份并将旧 `runs/` 目录改名归档（不要删除），再用空的新 `runs/` 重新 `setup`、作为新实验登记。历史记录不迁移、不改写；已有设计不一致的报告仍不下结论。
+
+本版也没有自动清理或重抽历史上的 `archive_error` / `crash`：那可能已产生有效答卷，仍须按异常恢复流程核对原始证据。
 
 ### 从 1.3.0 升级到 1.3.1
 
@@ -196,7 +205,8 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 | `work_root` / `state_root` / `dsh_home` | 工作目录、会话目录、评测专用 DSH_HOME（默认都在系统临时目录或用户目录下，与日常使用隔离） |
 | `arms` / `base_arm` | 每个臂：`plugins`（要装的插件）、`patches`（覆盖层）、`proxy_port`（记账代理端口）、`expect`（金丝雀断言）；`base_arm` 指定报告配对基准臂（默认 `std`） |
 | `stages` / `final_stage` | 各阶段的臂、遍次范围和槽数；正式开跑前必须指定终点 `stage1` 或 `stage2` |
-| `max_parallel` / `slot_shards` | 同时作答上限；每个重复组按题目切成几片，每个非空分片会增加槽、端口和句柄需求 |
+| `max_parallel` / `slot_shards` | 同时作答上限；每个重复组按题目切成几片，每个非空分片会增加槽、端口和句柄需求。同一实验续跑时这些条件（含 `slots_per_arm`）与已有账本不一致会在派发前被拒绝；要改并发请先备份并归档旧 `runs/`，再用空的新 `runs/` 重新 `setup` 登记新实验 |
+| `host_memory_guard` / `host_commit_free_min_mb` / `host_physical_free_min_mb` | 默认关闭；示例配置开启（commit 4096 MiB、physical 1024 MiB）。开启后在每次新派发前及拿到并发许可后读取 Windows/Linux 可用内存，低于任一阈值或读数失败则等待，恢复才继续；不杀在途、不预留内存，不能替代留足物理内存和页文件 |
 | `pricing_cny_per_mtok` | 计价口径（元/百万 token），一律按高峰价从 token 重算 |
 | `provider_retry` / `adaptive_slots` | 供应商 503/429 时的重试、熔断探测、错误率高时自动降并发 |
 | `reasoning_effort` / `reasoning_efforts` | 固定推理档位。`null`（默认）= 不固定，跑在 provider/网关默认档，运行记录与报告头写「provider 默认档」；填了（如 `"high"`）同时写进 `agent-default-model.config.reasoningEffort` 和模型条目的 `reasoningEfforts` 声明（deepseek 路线只写前者），并进入实验 id。`reasoning_efforts` 是模型条目声明的可用档位列表，`null` 时只声明 `reasoning_effort` 本身 |

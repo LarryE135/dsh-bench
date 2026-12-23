@@ -1,6 +1,30 @@
 # 变更记录
 
-## Unreleased
+## 1.3.2 — 2026-12-23 · 四臂实跑暴露的宿主内存与协议漂移防线
+
+### 判分与题库
+
+- **全面审计修复总览（2026-12-17，基线 9f81509；详见 docs/audit-remediation-v1.3.1.md）**：修复 64 项审计发现（G/RT/S/MBC/MH/ML/C/MT/MBL；K-01 为已披露设计边界）。判分：Python 单元测试 15/19 与 JS 6/7 改为可信测试进程 + 候选隔离子进程 RPC/worker_threads，共 21 道高信任；grep、paasio、promises、dot-dsl、pov 共 5 道标 `high_trust=false` 并由 `outcomes.usable`/`analyze` 排除正式计分与告警；补 CPU 进程树统计、交付物拒链接、Docker 脱敏 `/task`+stdin 真值、资源配额、zip-slip/no-follow、task_sha 覆盖真值、外部判分器最小环境等。运行时：宿主 events 权威、归档安全遍历、通行证绑定题集/插件内容、Docker 凭据走 secret 文件/`-e NAME`、预设保真双向与 `until` 校验、usage 记账失败显式告警恢复、zstd 截断/坏行上报、包内路径直接拒绝。统计：HTML 单次占位替换、演练默认 44 题/小样本硬断言、缺 dimension 容错、scorecard 权重口径。mem-bench：离线裁判反裸子串伪覆盖、B 分母统一含超预算 token、A02 规范化/全字段扫描、校准包 LF、audit-dataset `qualification_status` 与 `--structure-only`、bootstrap ceil；decoy 花费计入 D、upstream 精确端点白名单/URL 重组、金丝雀不可写+预启动取证、POSIX 后代清理、流式输出限额、严格回环判定；mem-lab 全端点 Bearer/Host/Origin/限额、盲标原始导出强制校验、check_blind 防误伤、归属规范化、mnemon 真清理、audit_run 新退出语义与 RESULTS 不可复算声明；SSB 判分区域/元数据/PII/needle/占位文件全部重生成；CI/release 纳入 mem-bench 双平台矩阵、N20 变异、实打包、CHANGELOG/题量/`until` 门禁与 Docker/依赖固定；mem-bench Lab 捕获 SystemExit、诊断输出目录不得覆盖或写入受保护目录。新增 6 个根回归文件与 4 个 mem-bench 回归文件；实测 mem-bench 560 tests（547 pass/13 skip/0 fail）、mem-lab Python 37 OK/Node 8 pass、code selftest 59 题、打包双次一致。Linux/Docker/真实模型/真实 GitHub Actions 未在本机端到端验证，见审计修复报告第 5 节。
+
+- **SSB 判分区域扩大与 20/20 逐格复核（审计 C-F01、C-F06，`tasks/office-ssb-*`、`manifest/`、`tests/test_audit_remediation_corpus.py`）**：`office-ssb-47766` 判分区由 `K40` 扩大为 `'Total (2)'!K40:O42,'Total (2)'!K45:O47,'Total (2)'!K50:O52`（45 个数值格，不含 J 列标签与年份表头）；`office-ssb-50971` 由 `G3:G13` 扩大为 `'Sheet1'!G3:K14`（60 格，其中 18 个非空，补上 H11 等 7 个旧漏判值）；`office-ssb-50916` 由 `C12:H14` 扩大为 `'21-22 Schedule'!C12:H301`（290 行×6 列；188 个上课日×6=1128 个课程格），并补全 golden 原先缺失的 115 个上课日 D:H 共 575 个静态值。三题同步显式写 `answer_sheet`、`answer_position`、题面末尾“判分只看…”与 `manifest.jsonl`。对全部 20 道 SSB 逐格比对 golden 变化格与 `answer_position` 判分集合：其余 17 道未发现“题面要求但判分不看”的差异；5 道存在未判分差异且均非题面要求（33722、37462、382-29、57113、59902，已在回归测试白名单登记）。正反例实测：golden 作答案 20/20 pass、原样 input 20/20 fail；只填旧小区域（47766 旧 K40 / 50971 旧 G3:G13 / 50916 旧 C12:H14）fail，填满新区域 pass。同批统一 20 题的 `answer_sheet` 与带引号表名（修 41-47/53383/55085）、50486 大小写、53383 `Matched` 大小写、438-18 输出表名 `OUPUT` 说明、414-20/通用留空说明、374-31 删除整行规则与宏/脚本题“只交 output.xlsx”说明。
+
+### 运行与隔离
+
+- **2026-12-23 运行可靠性加固（依据 2026-12-22 四臂正式实跑）**：新增可选 `host_memory_guard`，在每次派发前及拿到并发许可后检查 Windows/Linux 宿主可用提交内存与物理内存，低于阈值或读数失败则暂停新尝试、回升恢复，状态写 `_gate.jsonl`；`config.example.json` 开启（commit 4096 MiB / physical 1024 MiB），默认仍关闭。同一 experiment id 续跑时若 `max_parallel` / `slots_per_arm` / `slot_shards` 与既有账本不一致，在创建 Gate、代理和发请求前拒绝，要求恢复原条件，或备份归档旧 `runs/` 后用空目录重新 setup 登记新实验。新增 8 项回归。内存准入不预留内存、不杀在途，也不自动修复 `archive_error`；详见[运行加固说明](docs/valley-run-hardening-2026-12-23.md)。
+
+- **[实测前终审](docs/audit-multi-arm.md)**：四个作答入口支持 `--plan` 与 `--max-new`；先核对已有答卷、完整账本和限额，再探测上游。新增回环启动验证、设置批次、结构化工具核验和归档异常保护，修复时钟回拨与补评触发重复作答的问题。正式作答前须在配置中指定 `final_stage` 并重新 `setup`；`--only` 不重定义题单。报告和冻结基线核验原计划、服务端模型、验证状态及重抽记录；旧账本缺少这些证据时仅供描述。见[首次实测流程](docs/calibration-workflow.md)。
+
+### 统计报告与发布
+
+- **2026-12-22 桌面审计报告核对与修复（远端基线 975b9d2）**：按独立审计逐项核对 DS-01～DS-12。归一化指针别名快照冲突改为按重评时间取最新、同戳证据冲突拒绝并保留导出 `graded_at`；评分卡传递成绩冲突门槛、费用配对重抽区间与零分母/无界/0-0 状态；SSB 倒置/空范围和重叠坐标 fail-closed；JSON 用 Decimal 精确比较、CSV 按显式列类型与小数位判分；缺档重评失败返回非零；同戳用量归属/耗时证据冲突稳定处理并剔除对应指标；API 时间裁到尝试窗口；重价说明区分覆盖集合；修正功效标签。新增回归与[核对修复记录](docs/audit-reconcile-2026-12-22.md)，公开归档另增 Git 字节校验清单及口径说明。
+
+- **审计修复：发布门禁、打包与文档口径（2026-12-17）**：CI 新增 mem-bench 十模块全量回归（Ubuntu + Windows 矩阵），并把双平台报告按测试 ID 严格合并（`--require-all`，fail/error/skip 必须为 0）；`release.yml` 在 tag 源码上重跑同一矩阵与严格合并并让发布 job 依赖，`ci_verdict` 同步要求这两个 job；根 pytest 新增评分权重 N20 变异回归（`mutation_v26.py fast N20`，必须 KILLED）。CI/release 实际执行 `tools/pack_package.py` 两次比对确定性、`SHA256SUMS.txt` 校验与 `check_package.py --zip`（新增禁止明文 hidden/runs/密钥/环境文件的产物检查），并补齐打包工具 pytest 回归。`tools/check_package.py` 对缺失/空/无版本标题的 CHANGELOG 不再假绿；题量校验覆盖 `docs/design.md` 的自建 64 = 54 v1 + 10 插件压测（主测 31），并校验 `bench/fidelity_allow.yml` 每条 `reason`+`until` 必填与格式（运行时到期 fail-closed）；`release_notes.truncate` 正确补齐任意长度代码围栏。Docker/依赖固定到已验收版本（DSH 0.2.2-rc.5、pytest 8.4.2、openpyxl 3.1.5、nodekit 直接依赖精确版本，requirements 加区间上界），残留漂移与升级办法见 [docker/README.md](docker/README.md)。文档修正 RT-05/RT-09/RT-10、S-F5 综合分口径、`bench/mock/rehearse.py` 默认 `--tasks 44` 与小样本 10 的区别、CONTRIBUTING 对 CI 实际范围的准确说明、mem-lab 结果“作者自报/未独立复核”限制，以及 CHANGELOG 旧「其余 19 道 SSB 已逐格扫描」不实表述；新增 `tests/test_audit_remediation_meta.py` 与 N20 回归。
+
+- **[原多臂基准审计](docs/audit-multi-arm.md)**：统一即时、延迟、重评和旧账本的失败口径；修复批次选择、断点续跑和有效样本覆盖；校准功效限定入选题。主报告逐臂配对并按候选臂数校正，期中只作诊断；修复缺题方向、缺账分母和快照质量标记。评分卡用全臂共同题和整簇双侧符号翻转。新增离线三臂负对照及专项回归。`grade.py` 变更会改变 `grading_id`，请按文档重评旧成绩并重新冻结基线。
+
+- **Release 正文改为从 CHANGELOG 截取（`.github/workflows/release.yml`、新增 `tools/release_notes.py`）**：发版时截取 CHANGELOG.md 的「## X.Y.Z」段，前面加下载与校验命令（`dsh-bench-vX.Y.Z.zip`、`sha256sum -c SHA256SUMS.txt`）和 README 里「从 … 升级到 X.Y.Z」小节，用 `gh release create --notes-file` 发布，不再用 `--generate-notes`。找不到该版本段、段为空或顶部还是 Unreleased 时工作流失败；正文超过 GitHub 125000 字符上限时截断并附 CHANGELOG 链接。已存在的 Release 只补传附件、不改正文。新增 `tests/test_release_notes.py`。
+
+### 集成
 
 - **2026-12-21 记忆插件跨会话评测最终定稿报告、主榜图与 P0/P1 关键测试数据归档（`mem-lab`）**：归档经多轮独立复核通过的 28 页综合技术报告（[Word 正式版](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.docx)、[PDF 校样](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.pdf)、[图文 Markdown](mem-lab/reports/2026-12-21/final-report/REPORT.zh-CN.md) 与 8 张 324 DPI 高分图表及 `verified.json` 离线复算数据）；补齐支撑主榜与分题型/预算/遍历/定速分析的 [P0 跨会话 20 款全景基线关键数据](mem-lab/reports/2026-12-21/README.md#二p0-跨会话-20-款全景基线关键测试数据p0-baseline)（`xs_rankings.csv`、`types.csv`、`xa_comparison.csv`、`budgets.csv`、`timing.csv`、`batches.csv`、`counts.json`、`jobs.csv`、`final-checksums.json`）；在根目录 [README.md](README.md)、[mem-lab/RESULTS.zh-CN.md](mem-lab/RESULTS.zh-CN.md) 与 [2026-12-21 归档总览](mem-lab/reports/2026-12-21/README.md) 直接挂出主榜双条形图 `leaderboard.png` 并严守 P0/P1 不跨轮拼接口径。
 
@@ -12,21 +36,16 @@
 
 - **PR #7 跨平台 CI 复验修复（2026-12-17）**：`bench/usage_proxy.py` 记账失败时先用 `_fatal_pending` 阻断新上游请求，错误标记关闭落盘后再发布 `fatal=True`，消除 Linux 上读到 `fatal=True` 但标记仍空的竞态；`tests/test_audit_remediation_meta.py` 与 `mem-bench/harness/lab_cli.py` 改用 `open(..., newline=...)` 兼容 Python 3.9；mem-bench CI/release 的 Ubuntu 24.04 job 在运行前按需执行 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`，使 R-01/R-02 namespace jail 用例在 GitHub runner 真实执行，并在失败时上传 `modules.json` 与模块 `.log`；Linux 网络命名空间测试在缺少非特权 userns 时显式 skip（真实 jail 安装失败仍抛错）。GitHub Actions run `49961098411`（head `759e38b`）全部 10 项检查通过：mem-bench Ubuntu 559 pass/1 skip、Windows 548 pass/12 skip、双平台严格合并通过；根 pytest 3.12 695 pass/9 skip、3.9 693 pass/11 skip。详见 `docs/audit-remediation-v1.3.1.md` 第 4.2 节。
 
-- **全面审计修复总览（2026-12-17，基线 9f81509；详见 docs/audit-remediation-v1.3.1.md）**：修复 64 项审计发现（G/RT/S/MBC/MH/ML/C/MT/MBL；K-01 为已披露设计边界）。判分：Python 单元测试 15/19 与 JS 6/7 改为可信测试进程 + 候选隔离子进程 RPC/worker_threads，共 21 道高信任；grep、paasio、promises、dot-dsl、pov 共 5 道标 `high_trust=false` 并由 `outcomes.usable`/`analyze` 排除正式计分与告警；补 CPU 进程树统计、交付物拒链接、Docker 脱敏 `/task`+stdin 真值、资源配额、zip-slip/no-follow、task_sha 覆盖真值、外部判分器最小环境等。运行时：宿主 events 权威、归档安全遍历、通行证绑定题集/插件内容、Docker 凭据走 secret 文件/`-e NAME`、预设保真双向与 `until` 校验、usage 记账失败显式告警恢复、zstd 截断/坏行上报、包内路径直接拒绝。统计：HTML 单次占位替换、演练默认 44 题/小样本硬断言、缺 dimension 容错、scorecard 权重口径。mem-bench：离线裁判反裸子串伪覆盖、B 分母统一含超预算 token、A02 规范化/全字段扫描、校准包 LF、audit-dataset `qualification_status` 与 `--structure-only`、bootstrap ceil；decoy 花费计入 D、upstream 精确端点白名单/URL 重组、金丝雀不可写+预启动取证、POSIX 后代清理、流式输出限额、严格回环判定；mem-lab 全端点 Bearer/Host/Origin/限额、盲标原始导出强制校验、check_blind 防误伤、归属规范化、mnemon 真清理、audit_run 新退出语义与 RESULTS 不可复算声明；SSB 判分区域/元数据/PII/needle/占位文件全部重生成；CI/release 纳入 mem-bench 双平台矩阵、N20 变异、实打包、CHANGELOG/题量/`until` 门禁与 Docker/依赖固定；mem-bench Lab 捕获 SystemExit、诊断输出目录不得覆盖或写入受保护目录。新增 6 个根回归文件与 4 个 mem-bench 回归文件；实测 mem-bench 560 tests（547 pass/13 skip/0 fail）、mem-lab Python 37 OK/Node 8 pass、code selftest 59 题、打包双次一致。Linux/Docker/真实模型/真实 GitHub Actions 未在本机端到端验证，见审计修复报告第 5 节。
-
-- **审计修复：发布门禁、打包与文档口径（2026-12-17）**：CI 新增 mem-bench 十模块全量回归（Ubuntu + Windows 矩阵），并把双平台报告按测试 ID 严格合并（`--require-all`，fail/error/skip 必须为 0）；`release.yml` 在 tag 源码上重跑同一矩阵与严格合并并让发布 job 依赖，`ci_verdict` 同步要求这两个 job；根 pytest 新增评分权重 N20 变异回归（`mutation_v26.py fast N20`，必须 KILLED）。CI/release 实际执行 `tools/pack_package.py` 两次比对确定性、`SHA256SUMS.txt` 校验与 `check_package.py --zip`（新增禁止明文 hidden/runs/密钥/环境文件的产物检查），并补齐打包工具 pytest 回归。`tools/check_package.py` 对缺失/空/无版本标题的 CHANGELOG 不再假绿；题量校验覆盖 `docs/design.md` 的自建 64 = 54 v1 + 10 插件压测（主测 31），并校验 `bench/fidelity_allow.yml` 每条 `reason`+`until` 必填与格式（运行时到期 fail-closed）；`release_notes.truncate` 正确补齐任意长度代码围栏。Docker/依赖固定到已验收版本（DSH 0.2.2-rc.5、pytest 8.4.2、openpyxl 3.1.5、nodekit 直接依赖精确版本，requirements 加区间上界），残留漂移与升级办法见 [docker/README.md](docker/README.md)。文档修正 RT-05/RT-09/RT-10、S-F5 综合分口径、`bench/mock/rehearse.py` 默认 `--tasks 44` 与小样本 10 的区别、CONTRIBUTING 对 CI 实际范围的准确说明、mem-lab 结果“作者自报/未独立复核”限制，以及 CHANGELOG 旧「其余 19 道 SSB 已逐格扫描」不实表述；新增 `tests/test_audit_remediation_meta.py` 与 N20 回归。
-
-- **SSB 判分区域扩大与 20/20 逐格复核（审计 C-F01、C-F06，`tasks/office-ssb-*`、`manifest/`、`tests/test_audit_remediation_corpus.py`）**：`office-ssb-47766` 判分区由 `K40` 扩大为 `'Total (2)'!K40:O42,'Total (2)'!K45:O47,'Total (2)'!K50:O52`（45 个数值格，不含 J 列标签与年份表头）；`office-ssb-50971` 由 `G3:G13` 扩大为 `'Sheet1'!G3:K14`（60 格，其中 18 个非空，补上 H11 等 7 个旧漏判值）；`office-ssb-50916` 由 `C12:H14` 扩大为 `'21-22 Schedule'!C12:H301`（290 行×6 列；188 个上课日×6=1128 个课程格），并补全 golden 原先缺失的 115 个上课日 D:H 共 575 个静态值。三题同步显式写 `answer_sheet`、`answer_position`、题面末尾“判分只看…”与 `manifest.jsonl`。对全部 20 道 SSB 逐格比对 golden 变化格与 `answer_position` 判分集合：其余 17 道未发现“题面要求但判分不看”的差异；5 道存在未判分差异且均非题面要求（33722、37462、382-29、57113、59902，已在回归测试白名单登记）。正反例实测：golden 作答案 20/20 pass、原样 input 20/20 fail；只填旧小区域（47766 旧 K40 / 50971 旧 G3:G13 / 50916 旧 C12:H14）fail，填满新区域 pass。同批统一 20 题的 `answer_sheet` 与带引号表名（修 41-47/53383/55085）、50486 大小写、53383 `Matched` 大小写、438-18 输出表名 `OUPUT` 说明、414-20/通用留空说明、374-31 删除整行规则与宏/脚本题“只交 output.xlsx”说明。
-
 - 新增 [mem-lab 实验工具](mem-lab/README.md)，提供独立插件桥接、烟测完整性与边界复核、双人盲标、分歧裁决和两轮裁判校准。附 20 个系统的非正式汇总。评测数据、人工标签与签名材料由评测方独立保管。
-
-- **[实测前终审](docs/audit-multi-arm.md)**：四个作答入口支持 `--plan` 与 `--max-new`；先核对已有答卷、完整账本和限额，再探测上游。新增回环启动验证、设置批次、结构化工具核验和归档异常保护，修复时钟回拨与补评触发重复作答的问题。正式作答前须在配置中指定 `final_stage` 并重新 `setup`；`--only` 不重定义题单。报告和冻结基线核验原计划、服务端模型、验证状态及重抽记录；旧账本缺少这些证据时仅供描述。见[首次实测流程](docs/calibration-workflow.md)。
-
-- **[原多臂基准审计](docs/audit-multi-arm.md)**：统一即时、延迟、重评和旧账本的失败口径；修复批次选择、断点续跑和有效样本覆盖；校准功效限定入选题。主报告逐臂配对并按候选臂数校正，期中只作诊断；修复缺题方向、缺账分母和快照质量标记。评分卡用全臂共同题和整簇双侧符号翻转。新增离线三臂负对照及专项回归。`grade.py` 变更会改变 `grading_id`，请按文档重评旧成绩并重新冻结基线。
 
 - **独立记忆插件基准 [mem-bench v0.2.8](mem-bench/README.md)**：新增配对检索、生命周期、稳定性复测和五维评测，附十模块回归清单、公开样例与跨平台验收记录。根目录 pytest 在 Python 3.11+ 上检查独立入口；原有 DSH 题单、计分与命令不变。
 
-- **Release 正文改为从 CHANGELOG 截取（`.github/workflows/release.yml`、新增 `tools/release_notes.py`）**：发版时截取 CHANGELOG.md 的「## X.Y.Z」段，前面加下载与校验命令（`dsh-bench-vX.Y.Z.zip`、`sha256sum -c SHA256SUMS.txt`）和 README 里「从 … 升级到 X.Y.Z」小节，用 `gh release create --notes-file` 发布，不再用 `--generate-notes`。找不到该版本段、段为空或顶部还是 Unreleased 时工作流失败；正文超过 GitHub 125000 字符上限时截断并附 CHANGELOG 链接。已存在的 Release 只补传附件、不改正文。新增 `tests/test_release_notes.py`。
+### 行为变化与兼容性
+
+- 本版相对已发布的 1.3.1 汇集 2026-12-17 至 23 日的未发布审计与实跑加固修订；判分器、题库和统计口径有变更，旧成绩先按 [未发布改动的迁移](README.md#从-130-升级到-131) 的说明用同一份新代码重评，不要与新成绩直接混比。历史账本不迁移、不改写；升级前备份运行目录。
+- 新增的宿主内存准入默认关闭，示例配置开启；开启后低内存只暂停新派发，不会杀在途或自动重抽。同一实验续跑现在会拒绝并发、槽数或分片漂移，确需改变请登记新实验。
+- 已发布版本、源码包结构和下载名改为 1.3.2；升级步骤见 [从 1.3.1 升级到 1.3.2](README.md#从-131-升级到-132)。
+- 仍需遵守 1.3.1 已生效的判分基线：know-mmlupro-1706 为候补（reserve），不再与旧主测配对；`task_sha` 绑定题面、判分器与输入文件，同题号改题或换题库不沿用旧作答；`grading_id` 含判分器摘要，旧分须用同一评分标准重评。`_answers.bin` 是内部答案包，不属于可公开分发的归档材料。
 
 ## 1.3.1 — 2026-12-09 · v1.3.0 全面审计修复：判分与题库 G-01~G-24、运行与隔离 R-01~R-23、统计报告与发布 S-01~S-23，以及此前两轮深度审计的 21 项 P1/P2
 
