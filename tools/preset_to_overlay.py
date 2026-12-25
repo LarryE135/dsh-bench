@@ -33,10 +33,10 @@ import yaml  # noqa: E402
 import preset_fidelity as pf  # noqa: E402
 
 
-KNOWN_MARKERS = ("FLASH OPERATING RULES", "CORE RULES")
+KNOWN_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
 
 
-def translate_preset(prows):
+def translate_preset(prows, dsh_version=None):
     """返回 (overlay_rows, expect_dict, skipped_notes)。"""
     out_rows = []
     skipped = []
@@ -49,9 +49,15 @@ def translate_preset(prows):
         if rid in pf.WEB_ONLY:
             skipped.append((rid, "web 专用插件，headless 无需挂载"))
             continue
+        allow_keys = None
+        allow_reason = ""
         if rid in pf.DEFAULT_ALLOW:
-            skipped.append((rid, f"由实验控制条件管理：{pf.DEFAULT_ALLOW[rid]}"))
-            continue
+            reason, keys = pf._allow_entry(pf.DEFAULT_ALLOW[rid])
+            if keys is None:
+                skipped.append((rid, f"由实验控制条件管理：{reason}"))
+                continue
+            allow_keys = keys
+            allow_reason = reason
         if rid == "persona":
             cfg = pr.get("config") or {}
             suffix = cfg.get("suffix")
@@ -89,7 +95,13 @@ def translate_preset(prows):
             continue
 
         dis = pr.get("disabled")
-        cfg = pf.row_config(pr) or None
+        cfg = pf.row_config(pr, dsh_version=dsh_version)
+        if allow_keys and isinstance(cfg, dict):
+            stripped = [k for k in cfg if k in allow_keys]
+            if stripped:
+                cfg = {k: v for k, v in cfg.items() if k not in allow_keys}
+                skipped.append((rid, f"已忽略受控键 {', '.join(stripped)}：{allow_reason}"))
+        cfg = cfg or None
         if isinstance(dis, str) and dis.startswith("JS:"):
             # 平台条件行（如 tool-bash / tool-pwsh）由 headless base 原生处理
             skipped.append((rid, f"平台条件行（{dis}），沿用 headless base"))
@@ -134,7 +146,8 @@ def render_yaml(preset_id, src_label, rows, skipped):
     if skipped:
         header.append("# 已跳过的非 headless / 受控行：")
         for rid, why in skipped:
-            header.append(f"#   - {rid}: {why}")
+            clean_why = " ".join(str(why).split())
+            header.append(f"#   - {rid}: {clean_why}")
     body = yaml.safe_dump(rows, allow_unicode=True, sort_keys=False, width=1000)
     return "\n".join(header) + "\n\n" + body
 
@@ -144,11 +157,12 @@ def main():
     ap.add_argument("--preset-file", required=True, help="预设补丁 YAML 文件路径（如 presets/flash-lean-ptc-v3-5.patch.yml）")
     ap.add_argument("--preset", required=True, help="预设 id（如 flash-lean-ptc-v3-5）")
     ap.add_argument("--out", default=None, help="输出的 headless overlay YAML 路径（不传则打印到 stdout）")
+    ap.add_argument("--dsh-version", default=None, help="目标 DSH 版本（例如 0.4.0-alpha.1；>=0.4.0-alpha.0 时保留 retainTail）")
     ap.add_argument("--print-expect", action="store_true", help="同时打印可直接粘贴进 config.json 的 expect 片段")
     a = ap.parse_args()
 
     prows = pf.preset_rows(a.preset, "", a.preset_file)
-    rows, expect, skipped = translate_preset(prows)
+    rows, expect, skipped = translate_preset(prows, dsh_version=a.dsh_version)
     text = render_yaml(a.preset, os.path.basename(a.preset_file), rows, skipped)
 
     if a.out:

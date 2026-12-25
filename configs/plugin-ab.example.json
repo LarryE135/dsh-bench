@@ -70,7 +70,7 @@
     "lean-v3-5": {
       "profile": null,
       "plugins": [
-        "dsh-flash-presets@0.4.4"
+        "dsh-flash-presets@0.4.5-alpha2"
       ],
       "patches": [
         "overlays/lean-v3-5.patch.yml"

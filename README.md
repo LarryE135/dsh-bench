@@ -40,7 +40,7 @@
 ```json
 "my-plugin": {
   "profile": null,
-  "plugins": ["dsh-flash-presets@0.4.4"],
+  "plugins": ["dsh-flash-presets@0.4.5-alpha2"],
   "patches": ["overlays/lean-v3-5.patch.yml"],
   "proxy_port": 8703,
   "preset": "flash-lean-ptc-v3-5",

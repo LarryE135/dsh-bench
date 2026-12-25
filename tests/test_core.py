@@ -438,6 +438,187 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
             cb_row = next(r for r in rows if r["id"] == "compaction-basic")
             self.assertEqual(cb_row["config"], {"thresholdRatio": 0.25, "retainTokens": 20000, "auto": True})
 
+    def test_preset_to_overlay_v044_per_key_js_dict(self):
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import preset_to_overlay as p2o
+        sample = """- insert:
+    - id: preset-flash-lean-ptc-v3-5
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: flash-lean-ptc-v3-5
+        plugins:
+          - id: persona
+            config:
+              suffix: |-
+                FLASH OPERATING RULES
+                1. Rule one.
+          - id: compaction-basic
+            config:
+              thresholdRatio: !!js ((c0,p)=>{const ur=NaN;return ur===ur?ur:0.25})(ctx,process)
+              retainTokens: !!js ((c0,p)=>{const ur=NaN;return ur===ur?ur:20000})(ctx,process)
+              compactionRetries: 1
+              auto: !!js ((c0,p)=>{if(typeof u?.auto==="boolean")return u.auto;return true})(ctx,process)
+          - id: tool-presentation
+            name: 'dsh-flash-presets/hybrid'
+"""
+        with tempfile.TemporaryDirectory() as td:
+            pf_path = os.path.join(td, "v044.patch.yml")
+            open(pf_path, "w", encoding="utf-8").write(sample)
+            prows = preset_fidelity.preset_rows("flash-lean-ptc-v3-5", "", pf_path)
+            rows, expect, skipped = p2o.translate_preset(prows)
+            yml = p2o.render_yaml("flash-lean-ptc-v3-5", "v044.patch.yml", rows, skipped)
+            buckets = preset_fidelity.compare(prows, yml, preset_fidelity.DEFAULT_ALLOW)
+            self.assertEqual(buckets["mismatch"], [])
+            cb_row = next(r for r in rows if r["id"] == "compaction-basic")
+            self.assertEqual(
+                cb_row["config"],
+                {"thresholdRatio": 0.25, "retainTokens": 20000, "compactionRetries": 1, "auto": True},
+            )
+            self.assertEqual(expect["mustHave"]["compaction-basic"], "thresholdRatio: 0.25")
+
+    def test_preset_v045_conditional_retain_tail_by_dsh_version(self):
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import preset_to_overlay as p2o
+        sample = """- insert:
+    - id: preset-flash-lean-ptc-v3-5-balance
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: flash-lean-ptc-v3-5-balance
+        plugins:
+          - id: persona
+            config:
+              suffix: |-
+                FLASH BALANCE RULES (correctness and root cause over turn count):
+                1. Verify, don't assume.
+                2. Pivot when stuck.
+                3. Keep tool use lean.
+                4. Scope and secrets.
+          - id: compaction-basic
+            config: !!js ((c0,p)=>{const o={thresholdRatio:(()=>{const ur=NaN;return ur===ur?ur:0.35})(),retainTokens:(()=>{const ur=NaN;return ur===ur?ur:20000})(),auto:(()=>{return true})()};if(c0?.fiber?.runtime?.Config?.dict?.retainTail)o.retainTail=u?.retainTail!==false;return o})(ctx,process)
+          - id: tool-presentation
+            name: 'dsh-flash-presets/hybrid'
+"""
+        with tempfile.TemporaryDirectory() as td:
+            pf_path = os.path.join(td, "v045-bal.patch.yml")
+            open(pf_path, "w", encoding="utf-8").write(sample)
+            prows = preset_fidelity.preset_rows("flash-lean-ptc-v3-5-balance", "", pf_path)
+
+            # DSH 0.3.0-rc.4: omit retainTail
+            rows_03, expect_03, skipped_03 = p2o.translate_preset(prows, dsh_version="0.3.0-rc.4")
+            cb_03 = next(r for r in rows_03 if r["id"] == "compaction-basic")
+            self.assertEqual(cb_03["config"], {"thresholdRatio": 0.35, "retainTokens": 20000, "auto": True})
+            self.assertEqual(expect_03["marker"], "FLASH BALANCE RULES")
+            self.assertEqual(expect_03["rules"], 4)
+            yml_03 = p2o.render_yaml("flash-lean-ptc-v3-5-balance", "v045-bal.patch.yml", rows_03, skipped_03)
+            self.assertEqual(
+                preset_fidelity.compare(prows, yml_03, preset_fidelity.DEFAULT_ALLOW, dsh_version="0.3.0-rc.4")["mismatch"],
+                [],
+            )
+
+            # DSH 0.4.0-alpha.1: include retainTail: True
+            rows_04, _expect_04, skipped_04 = p2o.translate_preset(prows, dsh_version="0.4.0-alpha.1")
+            cb_04 = next(r for r in rows_04 if r["id"] == "compaction-basic")
+            self.assertEqual(
+                cb_04["config"],
+                {"thresholdRatio": 0.35, "retainTokens": 20000, "auto": True, "retainTail": True},
+            )
+            yml_04 = p2o.render_yaml("flash-lean-ptc-v3-5-balance", "v045-bal.patch.yml", rows_04, skipped_04)
+            # Aligns with explicit 0.4.0-alpha.1 AND with unspecified dsh_version (conditional retainTail aware)
+            self.assertEqual(
+                preset_fidelity.compare(prows, yml_04, preset_fidelity.DEFAULT_ALLOW, dsh_version="0.4.0-alpha.1")["mismatch"],
+                [],
+            )
+            self.assertEqual(
+                preset_fidelity.compare(prows, yml_04, preset_fidelity.DEFAULT_ALLOW)["mismatch"],
+                [],
+            )
+            # Cross-mismatch: 0.3 overlay against 0.4.0-alpha.1 fails; 0.4 overlay against 0.3.0-rc.4 fails
+            self.assertIn(
+                "compaction-basic",
+                [r for r, _ in preset_fidelity.compare(prows, yml_03, preset_fidelity.DEFAULT_ALLOW, dsh_version="0.4.0-alpha.1")["mismatch"]],
+            )
+            self.assertIn(
+                "compaction-basic",
+                [r for r, _ in preset_fidelity.compare(prows, yml_04, preset_fidelity.DEFAULT_ALLOW, dsh_version="0.3.0-rc.4")["mismatch"]],
+            )
+
+    def test_compaction_js_unrecognized_fails_closed(self):
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import preset_to_overlay as p2o
+
+        bad_scalar = {"id": "compaction-basic", "config": "JS:((c0)=>unknownDynamicConfig(c0))(ctx)"}
+        with self.assertRaises(ValueError):
+            preset_fidelity.row_config(bad_scalar)
+        with self.assertRaises(ValueError):
+            p2o.translate_preset({"compaction-basic": bad_scalar})
+
+        bad_dict_val = {
+            "id": "compaction-basic",
+            "config": {
+                "thresholdRatio": "JS:((c0)=>mysteryRatio(c0))(ctx)",
+                "retainTokens": 20000,
+                "auto": True,
+            },
+        }
+        with self.assertRaises(ValueError):
+            preset_fidelity.row_config(bad_dict_val)
+
+        bad_dict_key = {
+            "id": "compaction-basic",
+            "config": {
+                "unknownDynamicKey": "JS:((c0)=>{return 1})(ctx)",
+            },
+        }
+        with self.assertRaises(ValueError):
+            preset_fidelity.row_config(bad_dict_key)
+
+    def test_preset_to_overlay_key_scoped_allow_and_clean_comments(self):
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import preset_to_overlay as p2o
+        prows = {
+            "tool-web": {"id": "tool-web", "config": {"fetch": True}},
+            "skill-filesystem": {
+                "id": "skill-filesystem",
+                "config": {"customSkillDirs": ["~/my-skills"], "maxSkills": 7},
+            },
+            "tool-presentation": {"id": "tool-presentation", "config": {"mode": "ptc"}},
+        }
+        rows, _expect, skipped = p2o.translate_preset(prows)
+        yml = p2o.render_yaml("demo-allow", "demo.patch.yml", rows, skipped)
+
+        # Whole-row allow (tool-web) skipped with clean reason (no raw Python dict repr)
+        self.assertFalse(any(r["id"] == "tool-web" for r in rows))
+        self.assertNotIn("{'reason'", yml)
+        self.assertNotIn("{'keys'", yml)
+        self.assertIn("tool-web: 由实验控制条件管理：", yml)
+
+        # Key-scoped allow (skill-filesystem) strips customSkillDirs but preserves maxSkills!
+        sf_row = next(r for r in rows if r["id"] == "skill-filesystem")
+        self.assertEqual(sf_row["config"], {"maxSkills": 7})
+        # Original prows was NOT mutated
+        self.assertIn("customSkillDirs", prows["skill-filesystem"]["config"])
+        # Round-trip fidelity check (with common.patch.yml's tool-web: disabled: true) aligns cleanly
+        dump = yml + "- id: tool-web\n  disabled: true\n"
+        buckets = preset_fidelity.compare(prows, dump, preset_fidelity.DEFAULT_ALLOW)
+        self.assertEqual(buckets["mismatch"], [])
+        self.assertIn("skill-filesystem", [r for r, _ in buckets["allowed"]])
+        self.assertIn("tool-web", [r for r, _ in buckets["allowed"]])
+
+    def test_fidelity_allow_policy_versions_02_03_04_and_reject_unknown(self):
+        self.assertEqual(preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "dsh 0.2.2-rc.5")["id"], "dsh-0.2.2-rc")
+        self.assertEqual(preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "dsh 0.3.0-rc.4")["id"], "dsh-0.3.x")
+        self.assertEqual(preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "dsh 0.4.0-alpha.1")["id"], "dsh-0.4.x")
+        with self.assertRaises(preset_fidelity.PolicyError):
+            preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "dsh 9.9.9")
+
 
 class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
     def test_events_tool_timing_pruning_rework_and_compaction(self):
