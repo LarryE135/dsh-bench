@@ -5,6 +5,7 @@ import secrets
 import socket
 import sys
 import threading
+import time
 
 from lab_auth import ServiceAuth
 from .adapter import Adapter
@@ -56,9 +57,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _graceful_close_unread(self):
-        # RFC 9112 §9.6: half-close write end and drain a bounded prefix of any
-        # unread request body so Windows Winsock does not emit TCP RST on close()
-        # before the client reads a 4xx rejection (e.g. 401/403/413/415).
+        # RFC 9112 §9.6: half-close write end and drain a bounded prefix (up to
+        # 256 KiB within a cumulative 50 ms wall-clock deadline) of any unread
+        # request body so Windows Winsock does not emit TCP RST (WinError 10053)
+        # on close() before the client reads a 4xx rejection (e.g. 401/403/413/415).
+        # Note: synchronous uploads >256 KiB without Expect: 100-continue may still reset.
         try:
             self.connection.shutdown(socket.SHUT_WR)
         except OSError:
@@ -66,9 +69,13 @@ class Handler(BaseHTTPRequestHandler):
         old_timeout = None
         try:
             old_timeout = self.connection.gettimeout()
-            self.connection.settimeout(0.05)
-            remaining = 65536
+            deadline = time.monotonic() + 0.05
+            remaining = 262144
             while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
                 chunk = self.connection.recv(min(4096, remaining))
                 if not chunk:
                     break
@@ -126,13 +133,18 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
                 raise ValueError()
-            size = int(self.headers["Content-Length"] or 0)
+            raw_len = (self.headers["Content-Length"] or "").strip()
+            if not raw_len.isascii() or not raw_len.isdigit():
+                raise ValueError()
+            size = int(raw_len)
             if size > self.server.auth.max_body_bytes:
                 return self.reply({"ok": False, "error": "body_too_large"}, 413, drain_unread=True)
             if size < 2:
                 raise ValueError()
             raw = self.rfile.read(size)
             body_read = True
+            if len(raw) != size:
+                return self.reply({"ok": False, "error": "truncated_body"}, 400, drain_unread=False)
             data = json.loads(raw)
             if not isinstance(data, dict):
                 raise ValueError()

@@ -10,8 +10,11 @@
   python tools/preset_to_overlay.py \
       --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml \
       --preset flash-lean-ptc-v3-5 \
+      --dsh-version 0.4.0-alpha.1 \
       --out overlays/lean-v3-5.patch.yml \
       --print-expect
+
+  （针对 DSH 0.4.x 运行请传 --dsh-version，按版本加载 bench/fidelity_allow.yml 放行表并在 >=0.4.0-alpha.0 时保留 retainTail。）
 """
 import argparse
 import json
@@ -38,6 +41,16 @@ KNOWN_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
 
 def translate_preset(prows, dsh_version=None):
     """返回 (overlay_rows, expect_dict, skipped_notes)。"""
+    if dsh_version:
+        policy = pf.load_policy(pf.ALLOW_FILE, dsh_version)
+        web_only = policy["web_only"]
+        allow_map = policy["allow"]
+        factory_persona_prefix = policy["factory_persona_prefix"]
+    else:
+        web_only = pf.WEB_ONLY
+        allow_map = pf.DEFAULT_ALLOW
+        factory_persona_prefix = pf.FACTORY_PERSONA_PREFIX
+
     out_rows = []
     skipped = []
     is_ptc = False
@@ -46,13 +59,13 @@ def translate_preset(prows, dsh_version=None):
     must_have = {}
 
     for rid, pr in prows.items():
-        if rid in pf.WEB_ONLY:
+        if rid in web_only:
             skipped.append((rid, "web 专用插件，headless 无需挂载"))
             continue
         allow_keys = None
         allow_reason = ""
-        if rid in pf.DEFAULT_ALLOW:
-            reason, keys = pf._allow_entry(pf.DEFAULT_ALLOW[rid])
+        if rid in allow_map:
+            reason, keys = pf._allow_entry(allow_map[rid])
             if keys is None:
                 skipped.append((rid, f"由实验控制条件管理：{reason}"))
                 continue
@@ -70,18 +83,20 @@ def translate_preset(prows, dsh_version=None):
                     if mk in suffix:
                         marker = mk
                         break
-            if prefix is not None and prefix.strip() != pf.FACTORY_PERSONA_PREFIX:
+            if prefix is not None and prefix.strip() != factory_persona_prefix:
                 sp_cfg["personaPrefix"] = prefix
             if sp_cfg:
                 out_rows.append({"id": "system-prompt", "config": sp_cfg})
             continue
         if rid == "tool-presentation":
-            mode = ((pr.get("config") or {}).get("mode") or "").lower()
-            name = str(pr.get("name") or "").strip()
-            if mode == "ptc" or name == "dsh-flash-presets/hybrid":
-                is_ptc = True
-                out_rows.append({"id": "tool-executor-native", "disabled": True})
-                out_rows.append({"id": "tool-executor-ptc", "disabled": False})
+            if pf.eff_disabled(pr.get("disabled")) is not True:
+                cfg = pr.get("config") if isinstance(pr.get("config"), dict) else {}
+                mode = str(cfg.get("mode") or "").lower()
+                name = str(pr.get("name") or "").strip()
+                if mode == "ptc" or (not mode and name == "dsh-flash-presets/hybrid"):
+                    is_ptc = True
+                    out_rows.append({"id": "tool-executor-native", "disabled": True})
+                    out_rows.append({"id": "tool-executor-ptc", "disabled": False})
             continue
         if rid in ("tool-executor-native", "tool-executor-ptc"):
             row = {"id": rid}
@@ -162,7 +177,11 @@ def main():
     a = ap.parse_args()
 
     prows = pf.preset_rows(a.preset, "", a.preset_file)
-    rows, expect, skipped = translate_preset(prows, dsh_version=a.dsh_version)
+    try:
+        rows, expect, skipped = translate_preset(prows, dsh_version=a.dsh_version)
+    except pf.PolicyError as ex:
+        print(f"放行表：{ex}", file=sys.stderr)
+        return 2
     text = render_yaml(a.preset, os.path.basename(a.preset_file), rows, skipped)
 
     if a.out:
