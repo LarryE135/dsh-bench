@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import secrets
+import socket
 import sys
 import threading
 
@@ -54,23 +55,59 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, result, status=200, headers=None):
+    def _graceful_close_unread(self):
+        # RFC 9112 §9.6: half-close write end and drain a bounded prefix of any
+        # unread request body so Windows Winsock does not emit TCP RST on close()
+        # before the client reads a 4xx rejection (e.g. 401/403/413/415).
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        old_timeout = None
+        try:
+            old_timeout = self.connection.gettimeout()
+            self.connection.settimeout(0.05)
+            remaining = 65536
+            while remaining > 0:
+                chunk = self.connection.recv(min(4096, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.connection.settimeout(old_timeout)
+            except OSError:
+                pass
+
+    def reply(self, result, status=200, headers=None, drain_unread=False):
         body = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if drain_unread:
+            self.send_header("Connection", "close")
         for key, value in (headers or {}).items():
+            if drain_unread and key.lower() == "connection":
+                continue
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        if drain_unread:
+            self._graceful_close_unread()
 
     def dispatch(self):
         auth = self.server.auth
         rejected = auth.admit(self.headers)
         if rejected:
             status, reason, headers = rejected
-            return self.reply({"ok": False, "error": reason}, status, headers)
+            return self.reply({"ok": False, "error": reason}, status, headers, drain_unread=(self.command == "POST"))
         try:
             if self.command == "GET":
                 if self.path != "/health":
@@ -84,21 +121,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_post(self):
         if self.headers.get_content_type() != "application/json":
-            return self.reply({"ok": False, "error": "json_required"}, 415)
+            return self.reply({"ok": False, "error": "json_required"}, 415, drain_unread=True)
+        body_read = False
         try:
             if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
                 raise ValueError()
             size = int(self.headers["Content-Length"] or 0)
             if size > self.server.auth.max_body_bytes:
-                return self.reply({"ok": False, "error": "body_too_large"}, 413)
+                return self.reply({"ok": False, "error": "body_too_large"}, 413, drain_unread=True)
             if size < 2:
                 raise ValueError()
-            data = json.loads(self.rfile.read(size))
+            raw = self.rfile.read(size)
+            body_read = True
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 raise ValueError()
             result = self.server.session.request(self.path, data)
         except (KeyError, TypeError, ValueError):
-            return self.reply(dict(ok=False, status="ERROR", reason="invalid_request"), 400)
+            return self.reply(dict(ok=False, status="ERROR", reason="invalid_request"), 400, drain_unread=not body_read)
         self.reply(result)
 
 

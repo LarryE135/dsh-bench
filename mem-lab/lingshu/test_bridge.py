@@ -55,6 +55,7 @@ class Contract(unittest.TestCase):
                 self.assertEqual(request("/reset", body), 401)
                 self.assertEqual(request("/reset", body, Origin="https://example.invalid", **auth), 403)
                 self.assertEqual(request("/reset", body + b" " * 65, **auth), 413)
+                self.assertEqual(request("/reset", body + b" " * 8192, **auth), 413)
                 adapter.health.assert_not_called()
                 adapter.reset.assert_not_called()
                 self.assertEqual(request("/health", **auth), 200)
