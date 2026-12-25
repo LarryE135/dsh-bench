@@ -8,9 +8,9 @@
 
 用法：
   python tools/preset_to_overlay.py \
-      --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3.patch.yml \
-      --preset flash-lean-ptc-v3 \
-      --out overlays/lean-v3.patch.yml \
+      --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml \
+      --preset flash-lean-ptc-v3-5 \
+      --out overlays/lean-v3-5.patch.yml \
       --print-expect
 """
 import argparse
@@ -71,7 +71,8 @@ def translate_preset(prows):
             continue
         if rid == "tool-presentation":
             mode = ((pr.get("config") or {}).get("mode") or "").lower()
-            if mode == "ptc":
+            name = str(pr.get("name") or "").strip()
+            if mode == "ptc" or name == "dsh-flash-presets/hybrid":
                 is_ptc = True
                 out_rows.append({"id": "tool-executor-native", "disabled": True})
                 out_rows.append({"id": "tool-executor-ptc", "disabled": False})
@@ -88,7 +89,7 @@ def translate_preset(prows):
             continue
 
         dis = pr.get("disabled")
-        cfg = pr.get("config") if isinstance(pr.get("config"), dict) else None
+        cfg = pf.row_config(pr) or None
         if isinstance(dis, str) and dis.startswith("JS:"):
             # 平台条件行（如 tool-bash / tool-pwsh）由 headless base 原生处理
             skipped.append((rid, f"平台条件行（{dis}），沿用 headless base"))
@@ -140,8 +141,8 @@ def render_yaml(preset_id, src_label, rows, skipped):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--preset-file", required=True, help="预设补丁 YAML 文件路径（如 presets/flash-lean-ptc-v3.patch.yml）")
-    ap.add_argument("--preset", required=True, help="预设 id（如 flash-lean-ptc-v3）")
+    ap.add_argument("--preset-file", required=True, help="预设补丁 YAML 文件路径（如 presets/flash-lean-ptc-v3-5.patch.yml）")
+    ap.add_argument("--preset", required=True, help="预设 id（如 flash-lean-ptc-v3-5）")
     ap.add_argument("--out", default=None, help="输出的 headless overlay YAML 路径（不传则打印到 stdout）")
     ap.add_argument("--print-expect", action="store_true", help="同时打印可直接粘贴进 config.json 的 expect 片段")
     a = ap.parse_args()

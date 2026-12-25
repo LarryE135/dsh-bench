@@ -28,7 +28,7 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-# DSH tool-result-pruner 原始与落盘补丁 marker（详见 dsh-flash-presets/docs/补丁-工具结果裁切落盘.md）
+# DSH tool-result-pruner 原始与落盘补丁 marker（详见 dsh-flash-presets/docs/技术文档-省token四机制.md）
 PRUNE_MARKER_RX = re.compile(
     r"\[\s*\.\.\.\s*([\d,]+)\s*chars?\s*pruned(?:[^\]]*?(?:full\s+output|saved\s+to)\s*:\s*([^\s\]]+))?[^\]]*\]",
     re.I,

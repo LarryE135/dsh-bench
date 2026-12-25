@@ -19,7 +19,7 @@
 
 用法：
   python preset_fidelity.py --arm std --preset standard --dump ../runs/_setup/std.dump.txt
-  python preset_fidelity.py --arm v3 --preset flash-lean-ptc-v3 --preset-file <presets/flash-lean-ptc-v3.patch.yml> --dump ...
+  python preset_fidelity.py --arm v3-5 --preset flash-lean-ptc-v3-5 --preset-file <presets/flash-lean-ptc-v3-5.patch.yml> --dump ...
 """
 import argparse, json, os, re, subprocess, sys
 
@@ -290,18 +290,55 @@ def preset_rows(preset_id, presets_text, preset_file, cfg=None, arm=None):
 
 def preset_wants_ptc(prows):
     """审计 R-09：按预设自己声明的工具面求期望值（原来只要预设里有 tool-presentation/tool-executor-* 任意一行就要求 PTC，
-    非 PTC 预设会被误判 mismatch）。"""
+    非 PTC 预设会被误判 mismatch）。支持 dsh-flash-presets/hybrid（无桌面工具的 headless 场景退回纯 PTC）。"""
     tp = prows.get("tool-presentation")
     if tp is not None and eff_disabled(tp.get("disabled")) is not True:
         mode = ((tp.get("config") or {}) if isinstance(tp.get("config"), dict) else {}).get("mode")
         if mode is not None:
             return str(mode).lower() == "ptc"
+        if str(tp.get("name") or "").strip() == "dsh-flash-presets/hybrid":
+            return True
     ptc, nat = prows.get("tool-executor-ptc"), prows.get("tool-executor-native")
     if ptc is not None or nat is not None:
         ptc_on_ = ptc is not None and eff_disabled(ptc.get("disabled")) is False
         nat_off = nat is not None and eff_disabled(nat.get("disabled")) is True
         return ptc_on_ and (nat_off or nat is None)
     return False
+
+
+_JS_COMPACTION_RATIO_RX = re.compile(r"thresholdRatio:\s*\(\(\)=>\{.*?return\s+ur===ur\?ur:(\d+(?:\.\d+)?)\}\)\(\)", re.S)
+_JS_COMPACTION_RETAIN_RX = re.compile(r"retainTokens:\s*\(\(\)=>\{.*?return\s+ur===ur\?ur:(\d+)\}\)\(\)", re.S)
+_JS_COMPACTION_AUTO_RX = re.compile(r"auto:\s*\(\(\)=>\{.*?return\s+(true|false)\}\)\(\)", re.S)
+
+
+def _parse_compaction_js_defaults(expr):
+    """静态提取 dsh-flash-presets v3.5+ compaction-basic !!js 表达式的默认常量（不执行 JS）。"""
+    if not isinstance(expr, str) or not expr.startswith("JS:"):
+        return None
+    m_ratio = _JS_COMPACTION_RATIO_RX.search(expr)
+    m_retain = _JS_COMPACTION_RETAIN_RX.search(expr)
+    m_auto = _JS_COMPACTION_AUTO_RX.search(expr)
+    if not (m_ratio and m_retain and m_auto):
+        return None
+    return {
+        "thresholdRatio": float(m_ratio.group(1)),
+        "retainTokens": int(m_retain.group(1)),
+        "auto": m_auto.group(1) == "true",
+    }
+
+
+def row_config(r):
+    c = r.get("config")
+    if isinstance(c, dict):
+        return c
+    if r.get("id") == "compaction-basic" and isinstance(c, str):
+        parsed = _parse_compaction_js_defaults(c)
+        if parsed is not None:
+            return parsed
+    return {}
+
+
+_row_cfg = row_config
 
 
 def config_diffs(pc, hc):
@@ -319,10 +356,6 @@ def config_diffs(pc, hc):
         if k not in pc:
             diffs.append((k, f"多出 config.{k}（实际={str(hc[k])[:60]!r}，预设没写）"))
     return diffs
-
-
-def _row_cfg(r):
-    return r.get("config") if isinstance(r.get("config"), dict) else {}
 
 
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None):
@@ -426,7 +459,7 @@ def probe_version(cfg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True)
-    ap.add_argument("--preset", required=True, help="预设 id，如 standard / ptc / flash-lean-ptc-v3")
+    ap.add_argument("--preset", required=True, help="预设 id，如 standard / ptc / flash-lean-ptc-v3-5")
     ap.add_argument("--dump", required=True, help="该臂的 --dump-config 结果")
     ap.add_argument("--preset-file", default=None)
     ap.add_argument("--presets-dump", default=os.path.join(ROOT, "runs", "_setup", "presets.web.dump.txt"),

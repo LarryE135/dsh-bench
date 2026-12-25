@@ -1,5 +1,5 @@
 {
-  "_说明": "三臂插件对照模板（std vs ptc vs dsh-flash-presets lean-v3）。先用 tools/preset_to_overlay.py 生成 overlays/lean-v3.patch.yml，再配合 --suite quick 或 --suite plugin-stress 跑对比。",
+  "_说明": "三臂插件对照模板（std vs ptc vs dsh-flash-presets lean-v3.5）。先用 tools/preset_to_overlay.py 生成 overlays/lean-v3-5.patch.yml，再配合 --suite quick 或 --suite plugin-stress 跑对比。",
   "base_arm": "std",
   "model": "deepseek-flash",
   "llm_provider": "deepseek",
@@ -67,16 +67,16 @@
       },
       "enabled": true
     },
-    "lean-v3": {
+    "lean-v3-5": {
       "profile": null,
       "plugins": [
-        "dsh-flash-presets@0.3.5"
+        "dsh-flash-presets@0.4.4"
       ],
       "patches": [
-        "overlays/lean-v3.patch.yml"
+        "overlays/lean-v3-5.patch.yml"
       ],
       "proxy_port": 8703,
-      "preset": "flash-lean-ptc-v3",
+      "preset": "flash-lean-ptc-v3-5",
       "expect": {
         "rules": 13,
         "marker": "FLASH OPERATING RULES",
@@ -102,13 +102,13 @@
   "_final_stage说明": "开跑前固定停止点：stage1 跑 5 遍；若预定跑 8 遍，首次正式作答前改为 stage2 并完成两阶段。",
   "stages": {
     "stage1": {
-      "arms": ["std", "ptc", "lean-v3"],
+      "arms": ["std", "ptc", "lean-v3-5"],
       "rep_from": 0,
       "rep_to": 5,
       "slots_per_arm": 2
     },
     "stage2": {
-      "arms": ["std", "ptc", "lean-v3"],
+      "arms": ["std", "ptc", "lean-v3-5"],
       "rep_from": 5,
       "rep_to": 8,
       "slots_per_arm": 2

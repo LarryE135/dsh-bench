@@ -40,10 +40,10 @@
 ```json
 "my-plugin": {
   "profile": null,
-  "plugins": ["dsh-flash-presets@0.3.5"],
-  "patches": ["overlays/lean-v3.patch.yml"],
+  "plugins": ["dsh-flash-presets@0.4.4"],
+  "patches": ["overlays/lean-v3-5.patch.yml"],
   "proxy_port": 8703,
-  "preset": "flash-lean-ptc-v3",
+  "preset": "flash-lean-ptc-v3-5",
   "expect": {
     "rules": 13,
     "marker": "FLASH OPERATING RULES",
@@ -56,17 +56,17 @@
 ```
 
 并在 `stages.stage1.arms` / `stages.stage2.arms` 中加入 `"my-plugin"`（基准臂名默认 `"std"`，可通过 `base_arm` 修改）。
-如果你在维护自己的 DSH 预设文件（如 `presets/flash-lean-ptc-v3.patch.yml`），可用工具一键生成与保真门禁对齐的 headless 覆盖层和 `expect` 片段，无需手写翻译：
+如果你在维护自己的 DSH 预设文件（如 `presets/flash-lean-ptc-v3-5.patch.yml`），可用工具一键生成与保真门禁对齐的 headless 覆盖层和 `expect` 片段，无需手写翻译：
 
 ```bash
 python tools/preset_to_overlay.py \
-  --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3.patch.yml \
-  --preset flash-lean-ptc-v3 \
-  --out overlays/lean-v3.patch.yml \
+  --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml \
+  --preset flash-lean-ptc-v3-5 \
+  --out overlays/lean-v3-5.patch.yml \
   --print-expect
 ```
 
-**三臂模板需要先准备覆盖层。** `overlays/lean-v3.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。示例的插件包名、版本与断言不是已验证的推荐配置。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
+**三臂模板需要先准备覆盖层。** `overlays/lean-v3-5.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。示例的插件包名、版本与断言不是已验证的推荐配置。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
 
 场景配置模板见 `configs/official-deepseek.example.json`（官方 API）、`configs/plugin-ab.example.json`（三臂插件对照）、`configs/openai-compatible.example.json`（OpenAI 兼容跨模型评测）与 `configs/anthropic.example.json`（Anthropic Messages 跨模型评测），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。
 `bench.py setup` 会做「合成配置金丝雀」与「预设保真检查」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
