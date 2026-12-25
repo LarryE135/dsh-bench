@@ -62,9 +62,12 @@
 python tools/preset_to_overlay.py \
   --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml \
   --preset flash-lean-ptc-v3-5 \
+  --dsh-version 0.4.0-alpha.1 \
   --out overlays/lean-v3-5.patch.yml \
   --print-expect
 ```
+
+（DSH 0.4.x 运行请传 `--dsh-version` 为实际版本号，以加载对应版本的放行表并在 `>=0.4.0-alpha.0` 时保留 `retainTail`；DSH 0.2.x/0.3.x 可传入对应版本或省略。）
 
 **三臂模板需要先准备覆盖层。** `overlays/lean-v3-5.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。示例的插件包名、版本与断言不是已验证的推荐配置。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
 
@@ -189,7 +192,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **套件成员**：know-mmlupro-1706 移到候补，`v1-core` 103 题、`full` 113 题、`permissive` 90 题、候补 57；候选池 160、随包 170、完整题单 178 不变。
 - **`retry` 新默认**：只清 `provider_error`；要清 `timeout` / `exitN` 必须加 `--i-know-this-biases`。
 - **开跑要 setup 通行证**：没有通行证（例如 Docker 下有臂声明 `preset`）时 `smoke` / `pre` / `stage1` / `stage2` 需加 `--unverified`。
-- **保真放行表**：`bench/fidelity_allow.yml` 目前匹配 DSH `0.2.2` 和 `0.2.2-rc.*`，其它 DSH 版本须先在这里复核登记，否则 setup 保真检查失败。
+- **保真放行表**：`bench/fidelity_allow.yml` 目前按节匹配 DSH `0.2.2`（含 `0.2.2-rc.*`）、`0.3.x` 与 `0.4.x`（含预发布版本），其它 DSH 版本须先在这里复核登记，否则 setup 保真检查失败。
 
 ## 4. 配置速查
 

@@ -8,10 +8,14 @@ import io
 import json
 import os
 import secrets
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import urllib.error
+import urllib.request
 from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -239,7 +243,7 @@ class PMemAuthTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(bridge_pmem, 'STATE', self.old_state))
         self.state = bridge_pmem.BridgeState(str(self.data))
         bridge_pmem.STATE = self.state
-        self.srv = ThreadingHTTPServer(('127.0.0.1', 0), bridge_pmem.Handler)
+        self.srv = bridge_pmem.BridgeHTTPServer(('127.0.0.1', 0), bridge_pmem.Handler)
         self.port = self.srv.server_address[1]
         self.state.auth = bridge_pmem.ServiceAuth(self.token, self.port, max_body_bytes=2048,
                                                   rate_limit_per_minute=50, max_concurrent=4)
@@ -377,6 +381,114 @@ class PMemAuthTests(unittest.TestCase):
             token3, _, generated3 = bridge_pmem.provision_token(token_file=str(token_file))
         self.assertEqual(token3, 'z' * 40)
         self.assertFalse(generated3)
+
+    def test_r14_timeout_daemon_framing_truncation_slowloris_and_256k_413(self):
+        # P1-21: socket timeout and daemon_threads match hardening requirements
+        self.assertEqual(bridge_pmem.Handler.timeout, 15)
+        self.assertTrue(bridge_pmem.BridgeHTTPServer.daemon_threads)
+        self.assertTrue(self.srv.daemon_threads)
+
+        victim = self.seed_victim()
+        body = json.dumps({'namespace': 'ns-victim'}).encode('utf-8')
+
+        def raw_exchange(raw_req: bytes, half_close: bool = True):
+            with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
+                sock.sendall(raw_req)
+                if half_close:
+                    sock.shutdown(socket.SHUT_WR)
+                chunks = []
+                while True:
+                    data = sock.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data)
+                return b''.join(chunks)
+
+        # P1-22: Transfer-Encoding, duplicate Content-Length, missing Content-Length, signed '+18' -> 400
+        for bad_hdrs in (
+            f'Transfer-Encoding: chunked\r\nContent-Length: {len(body)}\r\n',
+            f'Content-Length: {len(body)}\r\nContent-Length: {len(body)}\r\n',
+            '',
+            f'Content-Length: +{len(body)}\r\n',
+        ):
+            req = (
+                f'POST /reset HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
+                f'Authorization: Bearer {self.token}\r\nContent-Type: application/json\r\n'
+                f'{bad_hdrs}\r\n'
+            ).encode('ascii') + body
+            resp = raw_exchange(req)
+            self.assertTrue(resp.startswith(b'HTTP/1.0 400'), resp[:120])
+            self.assertTrue(victim.exists())
+
+        # P2-22: Truncated POST body (CL=60, only len(body) bytes sent) -> 400 truncated_body, no execution
+        trunc_req = (
+            f'POST /reset HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
+            f'Authorization: Bearer {self.token}\r\nContent-Type: application/json\r\n'
+            f'Content-Length: 60\r\n\r\n'
+        ).encode('ascii') + body
+        resp = raw_exchange(trunc_req)
+        self.assertTrue(resp.startswith(b'HTTP/1.0 400'), resp[:120])
+        parsed = json.loads(resp.split(b'\r\n\r\n', 1)[1].decode('utf-8'))
+        self.assertEqual(parsed, {'ok': False, 'error': 'truncated_body'})
+        self.assertTrue(victim.exists())
+
+        # P1-20: Slowloris 1 B / 25 ms drip during 413 drain must release concurrency slot within ~0.15s
+        self.state.auth = bridge_pmem.ServiceAuth(
+            self.token, self.port, max_body_bytes=64, rate_limit_per_minute=50, max_concurrent=1
+        )
+        t0 = time.monotonic()
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
+            hdr = (
+                f'POST /reset HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
+                f'Authorization: Bearer {self.token}\r\nContent-Type: application/json\r\n'
+                f'Content-Length: 4096\r\n\r\n'
+            ).encode('ascii')
+            sock.sendall(hdr)
+            # Server sends 413 immediately then enters _graceful_close_unread() with a cumulative 50 ms cap
+            first = sock.recv(4096)
+            self.assertTrue(first.startswith(b'HTTP/1.0 413'), first[:120])
+            # Drip 1 B every 25 ms in background thread; verify slot releases well under 0.35s (not 1s+)
+            stop_drip = threading.Event()
+            def drip():
+                while not stop_drip.is_set():
+                    time.sleep(0.025)
+                    try:
+                        sock.sendall(b' ')
+                    except OSError:
+                        break
+            dt = threading.Thread(target=drip, daemon=True)
+            dt.start()
+            try:
+                # Poll /health until slot is free (max_concurrent=1, so 200 proves drain finished!)
+                got_200 = False
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline:
+                    st, _ = self.call('GET', '/health', headers={'Authorization': 'Bearer ' + self.token})
+                    if st == 200:
+                        got_200 = True
+                        break
+                    time.sleep(0.02)
+                elapsed = time.monotonic() - t0
+                self.assertTrue(got_200, 'handler did not release concurrency slot after cumulative 50 ms cap')
+                self.assertLess(elapsed, 0.35, f'Slowloris drip stalled handler for {elapsed:.3f}s')
+            finally:
+                stop_drip.set()
+                dt.join(timeout=1)
+
+        # P2-23: Synchronous 256 KiB POST rejection via urllib returns 413 cleanly on Windows
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        big_body = b'{"namespace":"ns-victim"}' + b' ' * (256 * 1024 - 25)
+        self.assertEqual(len(big_body), 262144)
+        req_big = urllib.request.Request(
+            f'http://127.0.0.1:{self.port}/reset',
+            data=big_body,
+            headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.token},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            client.open(req_big, timeout=5)
+        self.assertEqual(ctx.exception.code, 413)
+        ctx.exception.close()
+        self.assertTrue(victim.exists())
 
 
 if __name__ == '__main__':

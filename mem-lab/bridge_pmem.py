@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PMem append-only baseline. The template-driven retract demo is opt-in."""
-import argparse, hashlib, json, os, re, secrets, shutil, socket, subprocess, sys, threading
+import argparse, hashlib, json, os, re, secrets, shutil, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from lab_auth import ServiceAuth
 
@@ -154,13 +154,21 @@ def provision_token(token_file='', env_token='MEM_LAB_PMEM_TOKEN', env_token_fil
     return token, path, True
 
 
+class BridgeHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def log_message(self, fmt, *args):
         sys.stderr.write('%s - %s\n' % (self.address_string(), fmt % args)); sys.stderr.flush()
     def _graceful_close_unread(self):
-        # RFC 9112 §9.6: half-close write end and drain a bounded prefix of any
-        # unread request body so Windows Winsock does not emit TCP RST on close()
-        # before the client reads a 4xx rejection.
+        # RFC 9112 §9.6: half-close write end and drain a bounded prefix (up to
+        # 256 KiB within a cumulative 50 ms wall-clock deadline) of any unread
+        # request body so Windows Winsock does not emit TCP RST (WinError 10053)
+        # on close() before the client reads a 4xx rejection.
+        # Note: synchronous uploads >256 KiB without Expect: 100-continue may still reset.
         try:
             self.connection.shutdown(socket.SHUT_WR)
         except OSError:
@@ -168,9 +176,13 @@ class Handler(BaseHTTPRequestHandler):
         old_timeout = None
         try:
             old_timeout = self.connection.gettimeout()
-            self.connection.settimeout(0.05)
-            remaining = 65536
+            deadline = time.monotonic() + 0.05
+            remaining = 262144
             while remaining > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
                 chunk = self.connection.recv(min(4096, remaining))
                 if not chunk:
                     break
@@ -236,22 +248,25 @@ class Handler(BaseHTTPRequestHandler):
         if not re.match(r'^application/json\s*(?:;|$)', ct, re.I):
             self._send(415, {'ok': False, 'error': 'require_application_json'}, {'Accept': 'application/json'}, drain_unread=True)
             return
-        raw_len = self.headers.get('Content-Length')
-        if raw_len is None:
-            self._send(411, {'ok': False, 'error': 'length_required'}, drain_unread=True)
+        if 'Transfer-Encoding' in self.headers:
+            self._send(400, {'ok': False, 'error': 'transfer_encoding_unsupported'}, drain_unread=True)
             return
-        try:
-            n = int(str(raw_len).strip())
-        except (TypeError, ValueError):
+        cl_values = self.headers.get_all('Content-Length', [])
+        if len(cl_values) != 1:
             self._send(400, {'ok': False, 'error': 'invalid_content_length'}, drain_unread=True)
             return
-        if n < 0:
+        raw_len = str(cl_values[0]).strip()
+        if not raw_len.isascii() or not raw_len.isdigit():
             self._send(400, {'ok': False, 'error': 'invalid_content_length'}, drain_unread=True)
             return
+        n = int(raw_len)
         if n > STATE.auth.max_body_bytes:
             self._send(413, {'ok': False, 'error': 'too_large'}, drain_unread=True)
             return
         raw = self.rfile.read(n) if n else b''
+        if len(raw) != n:
+            self._send(400, {'ok': False, 'error': 'truncated_body'}, drain_unread=False)
+            return
         try:
             payload = json.loads(raw.decode('utf-8')) if raw else None
         except Exception:
@@ -372,7 +387,7 @@ def main():
     STATE.auth = ServiceAuth(token, a.port, allowed_origins=a.allow_origin,
                              max_body_bytes=a.max_body_bytes, max_concurrent=a.max_concurrent,
                              rate_limit_per_minute=a.rate_limit)
-    srv = ThreadingHTTPServer(('127.0.0.1', a.port), Handler)
+    srv = BridgeHTTPServer(('127.0.0.1', a.port), Handler)
     # The 128-bit bearer token is printed to stdout and stored in a file only the owner can read.
     sys.stdout.write(json.dumps({'ready': True, 'url': f'http://127.0.0.1:{a.port}', 'mode': mode,
                                  'token': token, 'token_file': token_file, 'token_generated': generated},

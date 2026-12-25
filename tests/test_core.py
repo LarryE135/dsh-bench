@@ -619,6 +619,75 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
         with self.assertRaises(preset_fidelity.PolicyError):
             preset_fidelity.load_policy(preset_fidelity.ALLOW_FILE, "dsh 9.9.9")
 
+    def test_preset_to_overlay_version_policy_and_disabled_tool_presentation(self):
+        import yaml
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import preset_to_overlay as p2o
+
+        # 1. Unknown dsh_version fails closed via pf.load_policy(pf.ALLOW_FILE, dsh_version)
+        with self.assertRaises(preset_fidelity.PolicyError):
+            p2o.translate_preset({}, dsh_version="9.9.9")
+
+        # 2. Version-matched policy (not hardcoded latest module constants) controls web_only, allow, and persona prefix
+        custom_allow = {
+            "schema": 1,
+            "sections": [
+                {
+                    "id": "dsh-0.2.2",
+                    "versions": ["0.2.2"],
+                    "factory_persona_prefix": "OLD PREFIX",
+                    "web_only": ["old-web-only"],
+                    "allow": {"old-allowed": {"reason": "old allow reason", "until": "0.3.0"}},
+                    "absent_allow": {},
+                },
+                {
+                    "id": "dsh-0.4.x",
+                    "versions": ["0.4.*"],
+                    "factory_persona_prefix": "NEW PREFIX",
+                    "web_only": ["new-web-only"],
+                    "allow": {"new-allowed": {"reason": "new allow reason", "until": "0.5.0"}},
+                    "absent_allow": {},
+                },
+            ],
+        }
+        prows = {
+            "old-web-only": {"id": "old-web-only", "config": {"x": 1}},
+            "old-allowed": {"id": "old-allowed", "config": {"y": 2}},
+            "persona": {"id": "persona", "config": {"prefix": "OLD PREFIX", "suffix": "1. Rule one."}},
+            "tool-presentation": {"id": "tool-presentation", "disabled": True, "config": {"mode": "ptc"}},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            allow_path = os.path.join(td, "fidelity_allow.yml")
+            with open(allow_path, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(custom_allow, fh, allow_unicode=True, sort_keys=False)
+            orig_allow = preset_fidelity.ALLOW_FILE
+            try:
+                preset_fidelity.ALLOW_FILE = allow_path
+                rows_old, expect_old, skipped_old = p2o.translate_preset(prows, dsh_version="0.2.2")
+                # Under 0.2.2 policy: old-web-only & old-allowed are skipped, OLD PREFIX matches factory so omitted
+                self.assertFalse(any(r["id"] in ("old-web-only", "old-allowed") for r in rows_old))
+                self.assertIn("old-web-only", [r for r, _ in skipped_old])
+                self.assertIn("old-allowed", [r for r, _ in skipped_old])
+                sp_old = next(r for r in rows_old if r["id"] == "system-prompt")
+                self.assertNotIn("personaPrefix", sp_old["config"])
+
+                # Under 0.4.1 policy: old-web-only & old-allowed are NOT skipped, OLD PREFIX != NEW PREFIX so preserved
+                rows_new, expect_new, _skipped_new = p2o.translate_preset(prows, dsh_version="0.4.1")
+                self.assertTrue(any(r["id"] == "old-web-only" for r in rows_new))
+                self.assertTrue(any(r["id"] == "old-allowed" for r in rows_new))
+                sp_new = next(r for r in rows_new if r["id"] == "system-prompt")
+                self.assertEqual(sp_new["config"]["personaPrefix"], "OLD PREFIX")
+
+                # 3. Disabled tool-presentation must NOT switch expect/overlay to PTC (matches preset_fidelity.py:295)
+                for rows, exp in ((rows_old, expect_old), (rows_new, expect_new)):
+                    self.assertFalse(exp["ptc"])
+                    self.assertIn("run_code", exp["toolsNone"])
+                    self.assertFalse(any(r["id"] in ("tool-executor-native", "tool-executor-ptc") for r in rows))
+            finally:
+                preset_fidelity.ALLOW_FILE = orig_allow
+
 
 class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
     def test_events_tool_timing_pruning_rework_and_compaction(self):
