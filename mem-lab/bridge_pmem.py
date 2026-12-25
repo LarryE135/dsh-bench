@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PMem append-only baseline. The template-driven retract demo is opt-in."""
-import argparse, hashlib, json, os, re, secrets, shutil, subprocess, sys, threading
+import argparse, hashlib, json, os, re, secrets, shutil, socket, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from lab_auth import ServiceAuth
 
@@ -157,28 +157,60 @@ def provision_token(token_file='', env_token='MEM_LAB_PMEM_TOKEN', env_token_fil
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write('%s - %s\n' % (self.address_string(), fmt % args)); sys.stderr.flush()
-    def _send(self, code, obj, extra_headers=None):
+    def _graceful_close_unread(self):
+        # RFC 9112 §9.6: half-close write end and drain a bounded prefix of any
+        # unread request body so Windows Winsock does not emit TCP RST on close()
+        # before the client reads a 4xx rejection.
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        old_timeout = None
+        try:
+            old_timeout = self.connection.gettimeout()
+            self.connection.settimeout(0.05)
+            remaining = 65536
+            while remaining > 0:
+                chunk = self.connection.recv(min(4096, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.connection.settimeout(old_timeout)
+            except OSError:
+                pass
+    def _send(self, code, obj, extra_headers=None, drain_unread=False):
         raw = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(raw)))
         self.send_header('Cache-Control', 'no-store')
+        if drain_unread:
+            self.send_header('Connection', 'close')
         for key, value in (extra_headers or {}).items():
+            if drain_unread and key.lower() == 'connection':
+                continue
             self.send_header(key, value)
         self.end_headers()
         try:
             self.wfile.write(raw)
-        except (BrokenPipeError, ConnectionResetError):
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
+        if drain_unread:
+            self._graceful_close_unread()
     def _admit(self):
         auth = getattr(STATE, 'auth', None)
         if auth is None:
-            self._send(503, {'ok': False, 'error': 'auth_not_configured'})
+            self._send(503, {'ok': False, 'error': 'auth_not_configured'}, drain_unread=(self.command == 'POST'))
             return False
         gate = auth.admit(self.headers)
         if gate:
             status, error, headers = gate
-            self._send(status, {'ok': False, 'error': error}, headers)
+            self._send(status, {'ok': False, 'error': error}, headers, drain_unread=(self.command == 'POST'))
             return False
         return True
     def do_GET(self):
@@ -202,22 +234,22 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_post(self):
         ct = (self.headers.get('Content-Type') or '').strip()
         if not re.match(r'^application/json\s*(?:;|$)', ct, re.I):
-            self._send(415, {'ok': False, 'error': 'require_application_json'}, {'Accept': 'application/json'})
+            self._send(415, {'ok': False, 'error': 'require_application_json'}, {'Accept': 'application/json'}, drain_unread=True)
             return
         raw_len = self.headers.get('Content-Length')
         if raw_len is None:
-            self._send(411, {'ok': False, 'error': 'length_required'})
+            self._send(411, {'ok': False, 'error': 'length_required'}, drain_unread=True)
             return
         try:
             n = int(str(raw_len).strip())
         except (TypeError, ValueError):
-            self._send(400, {'ok': False, 'error': 'invalid_content_length'})
+            self._send(400, {'ok': False, 'error': 'invalid_content_length'}, drain_unread=True)
             return
         if n < 0:
-            self._send(400, {'ok': False, 'error': 'invalid_content_length'})
+            self._send(400, {'ok': False, 'error': 'invalid_content_length'}, drain_unread=True)
             return
         if n > STATE.auth.max_body_bytes:
-            self._send(413, {'ok': False, 'error': 'too_large'})
+            self._send(413, {'ok': False, 'error': 'too_large'}, drain_unread=True)
             return
         raw = self.rfile.read(n) if n else b''
         try:

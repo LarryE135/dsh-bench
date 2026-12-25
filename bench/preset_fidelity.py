@@ -306,13 +306,57 @@ def preset_wants_ptc(prows):
     return False
 
 
-_JS_COMPACTION_RATIO_RX = re.compile(r"thresholdRatio:\s*\(\(\)=>\{.*?return\s+ur===ur\?ur:(\d+(?:\.\d+)?)\}\)\(\)", re.S)
-_JS_COMPACTION_RETAIN_RX = re.compile(r"retainTokens:\s*\(\(\)=>\{.*?return\s+ur===ur\?ur:(\d+)\}\)\(\)", re.S)
-_JS_COMPACTION_AUTO_RX = re.compile(r"auto:\s*\(\(\)=>\{.*?return\s+(true|false)\}\)\(\)", re.S)
+_RETAIN_TAIL_MIN_VER = semver_key("0.4.0-alpha.0")
+
+_JS_COMPACTION_RATIO_RX = re.compile(
+    r"thresholdRatio:\s*\(\(\)=>\{(?:(?!\}\)\(\)).)*?return\s+ur===ur\?ur:(\d+(?:\.\d+)?)\s*;?\s*\}\)\(\)",
+    re.S,
+)
+_JS_COMPACTION_RETAIN_RX = re.compile(
+    r"retainTokens:\s*\(\(\)=>\{(?:(?!\}\)\(\)).)*?return\s+ur===ur\?ur:(\d+)\s*;?\s*\}\)\(\)",
+    re.S,
+)
+_JS_COMPACTION_AUTO_RX = re.compile(
+    r"auto:\s*\(\(\)=>\{(?:(?!\}\)\(\)).)*?return\s+(true|false)\s*;?\s*\}\)\(\)",
+    re.S,
+)
+_JS_COMPACTION_RETAIN_TAIL_RX = re.compile(
+    r"if\s*\([^)]*Config\?\.dict\?\.retainTail[^)]*\)\s*o\.retainTail\s*=\s*u\?\.retainTail\s*(!==?\s*false|===?\s*true)",
+    re.S,
+)
+
+# 0.4.0–0.4.4 逐键 !!js 写法（compaction-basic.config.{thresholdRatio,retainTokens,auto}）
+_JS_KEY_RATIO_RX = re.compile(r"return\s+ur===ur\?ur:(\d+(?:\.\d+)?)\s*;?\s*\}\s*\)\s*\([^)]*\)\s*$", re.S)
+_JS_KEY_RETAIN_RX = re.compile(r"return\s+ur===ur\?ur:(\d+)\s*;?\s*\}\s*\)\s*\([^)]*\)\s*$", re.S)
+_JS_KEY_AUTO_RX = re.compile(r"return\s+(true|false)\s*;?\s*\}\s*\)\s*\([^)]*\)\s*$", re.S)
 
 
-def _parse_compaction_js_defaults(expr):
-    """静态提取 dsh-flash-presets v3.5+ compaction-basic !!js 表达式的默认常量（不执行 JS）。"""
+def _dsh_supports_retain_tail(dsh_version):
+    """DSH 0.4.0-alpha.0+ 支持 compaction-basic.retainTail。未传或无法识别版本返回 None。"""
+    if not dsh_version:
+        return None
+    ver = version_of(dsh_version) or str(dsh_version).strip()
+    vkey = semver_key(ver)
+    if vkey is None:
+        return None
+    return vkey >= _RETAIN_TAIL_MIN_VER
+
+
+def _compaction_conditional_retain_tail(r):
+    """若 compaction-basic 标量 !!js 声明了条件 retainTail 默认值，返回布尔默认值，否则 None。"""
+    if not isinstance(r, dict) or r.get("id") != "compaction-basic":
+        return None
+    c = r.get("config")
+    if not isinstance(c, str) or not c.startswith("JS:"):
+        return None
+    m = _JS_COMPACTION_RETAIN_TAIL_RX.search(c)
+    if not m:
+        return None
+    return m.group(1).startswith("!")
+
+
+def _parse_compaction_js_defaults(expr, dsh_version=None):
+    """静态提取 dsh-flash-presets 0.4.5+ compaction-basic 标量 !!js 表达式的默认常量（不执行 JS）。"""
     if not isinstance(expr, str) or not expr.startswith("JS:"):
         return None
     m_ratio = _JS_COMPACTION_RATIO_RX.search(expr)
@@ -320,21 +364,62 @@ def _parse_compaction_js_defaults(expr):
     m_auto = _JS_COMPACTION_AUTO_RX.search(expr)
     if not (m_ratio and m_retain and m_auto):
         return None
-    return {
-        "thresholdRatio": float(m_ratio.group(1)),
-        "retainTokens": int(m_retain.group(1)),
+    ratio = float(m_ratio.group(1))
+    retain = int(m_retain.group(1))
+    if not (0 < ratio <= 1) or retain < 0:
+        return None
+    out = {
+        "thresholdRatio": ratio,
+        "retainTokens": retain,
         "auto": m_auto.group(1) == "true",
     }
+    m_rt = _JS_COMPACTION_RETAIN_TAIL_RX.search(expr)
+    if m_rt and _dsh_supports_retain_tail(dsh_version) is True:
+        out["retainTail"] = m_rt.group(1).startswith("!")
+    return out
 
 
-def row_config(r):
+def _parse_compaction_js_dict(cfg):
+    """静态提取 dsh-flash-presets 0.4.0–0.4.4 逐键 !!js 写法的默认常量；任意未知或无法解析的 JS 值 fail-closed 抛 ValueError。"""
+    out = {}
+    for k, v in cfg.items():
+        if not (isinstance(v, str) and v.startswith("JS:")):
+            out[k] = v
+            continue
+        if k == "thresholdRatio":
+            m = _JS_KEY_RATIO_RX.search(v)
+            val = float(m.group(1)) if m else None
+            if val is None or not (0 < val <= 1):
+                raise ValueError(f"无法静态解析 compaction-basic.config.{k} 的 !!js 表达式：{v[:120]!r}")
+            out[k] = val
+        elif k == "retainTokens":
+            m = _JS_KEY_RETAIN_RX.search(v)
+            val = int(m.group(1)) if m else None
+            if val is None or val < 0:
+                raise ValueError(f"无法静态解析 compaction-basic.config.{k} 的 !!js 表达式：{v[:120]!r}")
+            out[k] = val
+        elif k == "auto":
+            m = _JS_KEY_AUTO_RX.search(v)
+            if not m:
+                raise ValueError(f"无法静态解析 compaction-basic.config.{k} 的 !!js 表达式：{v[:120]!r}")
+            out[k] = m.group(1) == "true"
+        else:
+            raise ValueError(f"无法静态解析 compaction-basic.config.{k} 的未知 !!js 字段：{v[:120]!r}")
+    return out
+
+
+def row_config(r, dsh_version=None):
     c = r.get("config")
+    rid = r.get("id")
     if isinstance(c, dict):
+        if rid == "compaction-basic" and any(isinstance(v, str) and v.startswith("JS:") for v in c.values()):
+            return _parse_compaction_js_dict(c)
         return c
-    if r.get("id") == "compaction-basic" and isinstance(c, str):
-        parsed = _parse_compaction_js_defaults(c)
-        if parsed is not None:
-            return parsed
+    if rid == "compaction-basic" and isinstance(c, str) and c.startswith("JS:"):
+        parsed = _parse_compaction_js_defaults(c, dsh_version=dsh_version)
+        if parsed is None:
+            raise ValueError(f"无法静态解析 compaction-basic.config 的 !!js 表达式：{c[:120]!r}")
+        return parsed
     return {}
 
 
@@ -358,7 +443,7 @@ def config_diffs(pc, hc):
     return diffs
 
 
-def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None):
+def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None, dsh_version=None):
     drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
@@ -422,7 +507,13 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             diffs.append(("disabled", f"disabled 预设={pdis} 实际={hdis}"))
         elif isinstance(pdis, tuple):
             pass  # 两边是同一个认不出的 !!js 表达式：算一致
-        judge(rid, diffs + config_diffs(_row_cfg(pr), _row_cfg(dr)))
+        pc = _row_cfg(pr, dsh_version=dsh_version)
+        hc = _row_cfg(dr, dsh_version=dsh_version)
+        if rid == "compaction-basic" and _dsh_supports_retain_tail(dsh_version) is None and "retainTail" in hc:
+            cond_rt = _compaction_conditional_retain_tail(pr)
+            if cond_rt is not None:
+                pc = dict(pc, retainTail=cond_rt)
+        judge(rid, diffs + config_diffs(pc, hc))
     # 审计 RT-06：双向比对——合成配置里多出预设没有的行不能静默通过。
     # 已停用的多出行只记录（extra-disabled）；启用着的、且不在 EQUIV/runner 基础行白名单里的行判 mismatch。
     if "persona" not in prows:
@@ -486,8 +577,12 @@ def main():
         return 2
     text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
     prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
-    buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
-                      policy["factory_persona_prefix"])
+    try:
+        buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
+                          policy["factory_persona_prefix"], dsh_version=ver)
+    except ValueError as ex:
+        print(f"预设解析失败：{ex}")
+        return 2
     lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}",
              f"# DSH {version_of(ver)}；放行表 {os.path.basename(a.allow_file)} 节 {policy['id']}", ""]
     for name, title in (("mismatch", "✘ MISMATCH（必须修，否则不许开跑）"), ("allowed", "! 已知差异（写明理由）"),
