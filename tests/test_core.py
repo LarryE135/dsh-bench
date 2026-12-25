@@ -396,6 +396,48 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
             self.assertEqual(expect["marker"], "FLASH OPERATING RULES")
             self.assertEqual(expect["mustHave"]["compaction-basic"], "thresholdRatio: 0.25")
 
+    def test_preset_to_overlay_v35_hybrid_and_js_compaction(self):
+        tools_dir = os.path.join(ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import preset_to_overlay as p2o
+        sample = """- insert:
+    - id: preset-flash-lean-ptc-v3-5
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: flash-lean-ptc-v3-5
+        plugins:
+          - id: persona
+            config:
+              suffix: |-
+                FLASH OPERATING RULES
+                1. Rule one.
+                2. Rule two.
+          - id: compaction-basic
+            config: !!js ((c0,p)=>{const o={thresholdRatio:(()=>{const ur=NaN;return ur===ur?ur:0.25})(),retainTokens:(()=>{const ur=NaN;return ur===ur?ur:20000})(),auto:(()=>{return true})()};return o})(ctx,process)
+          - id: tool-result-pruner
+            config:
+              thresholdChars: 8192
+          - id: tool-workflow
+            disabled: true
+          - id: tool-presentation
+            name: 'dsh-flash-presets/hybrid'
+"""
+        with tempfile.TemporaryDirectory() as td:
+            pf_path = os.path.join(td, "v35.patch.yml")
+            open(pf_path, "w", encoding="utf-8").write(sample)
+            prows = preset_fidelity.preset_rows("flash-lean-ptc-v3-5", "", pf_path)
+            rows, expect, skipped = p2o.translate_preset(prows)
+            yml = p2o.render_yaml("flash-lean-ptc-v3-5", "v35.patch.yml", rows, skipped)
+            buckets = preset_fidelity.compare(prows, yml, preset_fidelity.DEFAULT_ALLOW)
+            self.assertEqual(buckets["mismatch"], [])
+            self.assertTrue(expect["ptc"])
+            self.assertEqual(expect["toolsAny"], ["run_code"])
+            self.assertEqual(expect["toolsNone"], ["read"])
+            self.assertEqual(expect["mustHave"]["compaction-basic"], "thresholdRatio: 0.25")
+            cb_row = next(r for r in rows if r["id"] == "compaction-basic")
+            self.assertEqual(cb_row["config"], {"thresholdRatio": 0.25, "retainTokens": 20000, "auto": True})
+
 
 class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
     def test_events_tool_timing_pruning_rework_and_compaction(self):
