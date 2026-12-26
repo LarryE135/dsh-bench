@@ -133,7 +133,11 @@
   "provider_probe_s": 30,
   "provider_fail_threshold": 3,
   "adaptive_slots": true,
+  "host_memory_guard": true,
+  "host_commit_free_min_mb": 4096,
+  "host_physical_free_min_mb": 1024,
   "max_parallel": 6,
+  "grade_time_scale": null,
   "failure_rate_warn_pp": 10,
   "_failure_rate_warn_pp说明": "阶段对账时，各臂 timeout/exitN（有效失败样本）比例相差超过这么多个百分点就提示（审计 R-07）。只提示不判失败；不要用 retry 重抽这些样本",
   "slot_shards": 2

@@ -14,7 +14,6 @@
 
 用法：python tools/strip_xlsx_meta.py [tasks 目录]   # 默认 tasks；递归处理 workspace/ 与 hidden/ 下所有 xlsx/xlsm
 """
-import glob
 import os
 import re
 import sys

@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import contextlib
-import hmac
 import http.client
 import io
 import json
 import os
 import secrets
 import socket
-import sys
 import tempfile
 import threading
 import time

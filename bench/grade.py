@@ -5,7 +5,7 @@
 原则：全部客观自动判分，不用大模型当裁判（裁判本身有噪声，会掩盖两臂的小差距）。
 依赖：Python 3.10+；表格题需要 openpyxl；JS 题需要 Node 18+ 与 npm（首次会在缓存目录装一次 jest）。
 """
-import base64, contextlib, csv, glob, hashlib, io, json, math, os, re, secrets, shlex, shutil, stat, string, subprocess, sys, \
+import base64, contextlib, csv, hashlib, io, json, math, os, re, secrets, shlex, shutil, stat, string, subprocess, sys, \
     tempfile, threading, time, uuid
 import decimal
 

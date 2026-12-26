@@ -13,7 +13,6 @@ Gate semantics (hardened):
 import argparse
 import json
 import re
-import sys
 import unicodedata
 from pathlib import Path
 

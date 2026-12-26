@@ -1,6 +1,6 @@
 # 2026-12-22 四臂实跑的运行可靠性加固（1.3.2）
 
-本文对应 [1.3.2 发布前修订](CHANGELOG.md)。事实来源是正式实验 `758a5bde4ec3a1544b8ed340` 的账本、日志与工作区交付物 `deliverables/valley-fourarm-2026-12-22/POSTMORTEM_AND_NEXT_RUN.md`（复盘不随源码包发布）。本文不重写该次成绩，也不把事后改动说成已在该次运行中生效。
+本文对应 [1.3.2 发布前修订](../CHANGELOG.md)。事实来源是正式实验 `758a5bde4ec3a1544b8ed340` 的账本、日志与工作区交付物 `deliverables/valley-fourarm-2026-12-22/POSTMORTEM_AND_NEXT_RUN.md`（复盘不随源码包发布）。本文不重写该次成绩，也不把事后改动说成已在该次运行中生效。
 
 ## 1. 已观察到的两个流程问题
 

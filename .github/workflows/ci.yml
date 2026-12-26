@@ -90,7 +90,7 @@ jobs:
           LAB_ALLOW_NO_CHROME: '1'
         run: |
           python -m pip install "cryptography>=40"
-          for script in *.mjs shims/rofm-shim/index.js; do
+          for script in *.mjs lingshu/*.mjs shims/rofm-shim/index.js; do
             node --check "$script"
           done
           python -B -X utf8 -m unittest -v test_formal_readiness test_lab test_security lingshu.test_bridge revised_bank.test_dataset revised_bank.test_replay recheck.test_protocol recheck.test_retest recheck.test_campaign

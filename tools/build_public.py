@@ -2,7 +2,7 @@
 """从已下载的公开数据集里，按固定随机种子分层抽样，生成统一格式的题目目录。
 
 用法（重活放 /tmp）：
-    python build_public.py --raw /tmp/bench/raw --out /tmp/bench/tasks --pool 1.3
+    python tools/build_public.py --raw /tmp/bench/raw --out /tmp/bench/tasks --pool 1.3
 
 每道题一个目录：
     tasks/<task_id>/task.json     题面、来源、许可、判分方式（给 runner 和 grader 用）

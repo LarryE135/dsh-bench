@@ -25,7 +25,7 @@
      非劣效参考线取 --margin（默认读 config 的 margin）。
   6. 性价比指数 = (综合分_臂 / 综合分_标准) ÷ (平均每题费用_臂 / 平均每题费用_标准)；>1 表示同样的钱买到更多正确率。
 """
-import argparse, itertools, json, math, os, random, sys
+import argparse, itertools, math, os, random, sys
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
