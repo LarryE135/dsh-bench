@@ -179,7 +179,7 @@ def load_tasks_from_dir(tasks_dir, split="all", grader_cmd=None):
     return out
 
 
-def task_fingerprint(task, tdir=None, *, legacy_grader=None):
+def task_fingerprint(task, tdir=None, *, legacy_grader=None, public=False):
     """计算单题内容指纹（题面 + 判分器 + 全部输入文件），防止跨外部套件或改题后错误复用旧作答。"""
     tdir = os.path.abspath(tdir or (task.get("_task_dir") if isinstance(task, dict) else ""))
     h = hashlib.sha256()
@@ -218,7 +218,9 @@ def task_fingerprint(task, tdir=None, *, legacy_grader=None):
     h.update(json.dumps(fields, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
     h.update(b"\x00")
     h.update(b"hidden\x00")
-    h.update(_hidden_digest(tdir, tid).encode("ascii"))
+    # 分包传输先比对无答案包时的公开指纹。判分时仍使用包含真值的原始指纹。
+    hidden = hashlib.sha256(b"hidden:absent\x00").hexdigest() if public else _hidden_digest(tdir, tid)
+    h.update(hidden.encode("ascii"))
     h.update(b"\x00")
     if is_office:
         in_dir = os.path.join(tdir, "inputs")

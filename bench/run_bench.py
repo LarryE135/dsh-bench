@@ -16,7 +16,7 @@
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
 import argparse, glob, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
-import events, external_suite, grade, handoff, integrity, isolation, leakcheck, outcomes, prompting, provenance
+import events, external_suite, handoff, integrity, isolation, leakcheck, outcomes, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -26,6 +26,9 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+TEST_ONLY = os.path.isfile(os.path.join(ROOT, "distribution.json"))
+if not TEST_ONLY:
+    import grade
 ACTIVE = set()  # 正在运行的 DSH 进程（bench.py 收到 Ctrl+C 时用来结束它们）
 INTERRUPTED = set()  # 被中断收尾 kill_tree 掉的进程 pid（审计 R-02：Windows 上 taskkill /F 的退出码是 1，不能靠退出码判断）
 TAG_TOKENS = {}  # 记账代理端口 -> /__tag 令牌（审计 R-08；bench.py 起代理时登记）
@@ -308,6 +311,8 @@ def preflight(prompt, wdir, env, cmd, patches, keep_keys=None):
 
 
 def grading_mode(cfg):
+    if TEST_ONLY:
+        return "manual"
     m = str(cfg.get("grading", "after")).lower()
     return m if m in ("after", "manual", "inline") else "after"
 

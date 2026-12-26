@@ -1,5 +1,29 @@
 # 变更记录
 
+## 1.4.0 — 2026-12-26 · 精简诊断题单与独立离线评分
+
+### 判分与题库
+
+- 新增 54 道自建题，完整包共 224 道。新题单 `agent-mini` 和 `agent-focus` 从 v5、v6 中按四个维度各选 1 或 2 题。原有题单保持不变，包括 `know-mmlupro-1706` 的候补身份。
+
+### 运行与隔离
+
+- 精简测试包只采集作答，不含 `_answers.bin`、参考解或判分器。两轮任务共享时限，并在第二轮前封存初稿。交卷只传约定的交付物和必要的运行信息。
+- 修复非代码题的 Docker 评分调用。容器现在通过标准输入接收内存中的评分数据，避免表格与 JSON 题误报缺少评分文件。
+
+### 统计报告与发布
+
+- 分开提供 test 和 grader 两个精简包，另保留完整包。离线报告列出逐题得分、各维度通过数及未验证和重抽标记。精简题单只用于诊断。
+- 三份 ZIP 共用来源提交与校验清单。评分前核验版本、题目、遍次和文件摘要。默认在无网络的 Docker 容器中执行答卷代码。
+
+### 集成
+
+- 测试端复用 `pre`、并发控制、断点续跑和记账代理。评分端复用现有判分器，不需要模型密钥。测试端记录公开的 `task_sha`，评分时校验后补充含隐藏材料的指纹与 `grading_id`。
+
+### 行为变化与兼容性
+
+- 题库更新后请重新运行 `setup`。完整包保持旧版评分方式。两个精简包要求同一提交，默认单臂单遍，4 题试跑可续跑到 8 题。
+
 ## 1.3.2 — 2026-12-23 · 四臂实跑暴露的宿主内存与协议漂移防线
 
 ### 判分与题库
@@ -25,12 +49,6 @@
 - **Release 正文改为从 CHANGELOG 截取（`.github/workflows/release.yml`、新增 `tools/release_notes.py`）**：发版时截取 CHANGELOG.md 的「## X.Y.Z」段，前面加下载与校验命令（`dsh-bench-vX.Y.Z.zip`、`sha256sum -c SHA256SUMS.txt`）和 README 里「从 … 升级到 X.Y.Z」小节，用 `gh release create --notes-file` 发布，不再用 `--generate-notes`。找不到该版本段、段为空或顶部还是 Unreleased 时工作流失败；正文超过 GitHub 125000 字符上限时截断并附 CHANGELOG 链接。已存在的 Release 只补传附件、不改正文。新增 `tests/test_release_notes.py`。
 
 ### 集成
-
-- 新增 [`agent-v6` 应用挑战](docs/agent-v6.md)。8 题覆盖四个维度，含四道两轮交付和六类可换种子的文件题。随包增至 224 题，保留既有题单和判分口径。
-- 新增 [`agent-v5` 应用挑战](docs/agent-v5.md)。8 题覆盖四个维度，包含授权函两轮修订、口述记录辨析和 Excel 续页工具。随包增至 216 题，原题单不变。提供四类文件任务的数据轮换和独立复核。
-- **DSH-Bench 两轮衔接与高难边界挑战（`agent_v4`）**。新增 8 道 `agent_v4` 原创题（每维度 2 题，含 3 道两轮交付衔接任务、6 模块 MVCC/SSI 事务引擎、改进的深递归表达式引擎与免费绕行换乘边界题），随包 208 道；新增两轮交付封存模块 `bench/handoff.py` 与 `suites/agent-v4.json`。详见[设计说明](docs/agent-v4.md)。
-- **DSH-Bench 多阶段交付**。新增 18 道 `agent_v3` 原创题，随包 200 道。增加 8、18、32 题嵌套题单、12 道文件题的种子生成器与新增工作目录索引。升级后重新 setup。详见[运行说明](docs/agent-challenge.md)。
-- **DSH-Bench 长程工具任务**。新增 `agent_v2` 原创题 12 道，`agent-pilot` 8 题和 `agent-hard` 32 题固定套件，原五套题单不变。`pilot-report` 只使用基准臂预跑，列出逐题表现、运行失败与费用估算。报告区分多调用响应和实际执行并发。题库摘要已变，升级后请重新 `setup`。详见[设计与验证](docs/agent-hard.md)。
 
 - **2026-12-21 记忆插件跨会话评测最终定稿报告、主榜图与 P0/P1 关键测试数据归档（`mem-lab`）**：归档经多轮独立复核通过的 28 页综合技术报告（[Word 正式版](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.docx)、[PDF 校样](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.pdf)、[图文 Markdown](mem-lab/reports/2026-12-21/final-report/REPORT.zh-CN.md) 与 8 张 324 DPI 高分图表及 `verified.json` 离线复算数据）；补齐支撑主榜与分题型/预算/遍历/定速分析的 [P0 跨会话 20 款全景基线关键数据](mem-lab/reports/2026-12-21/README.md#二p0-跨会话-20-款全景基线关键测试数据p0-baseline)（`xs_rankings.csv`、`types.csv`、`xa_comparison.csv`、`budgets.csv`、`timing.csv`、`batches.csv`、`counts.json`、`jobs.csv`、`final-checksums.json`）；在根目录 [README.md](README.md)、[mem-lab/RESULTS.zh-CN.md](mem-lab/RESULTS.zh-CN.md) 与 [2026-12-21 归档总览](mem-lab/reports/2026-12-21/README.md) 直接挂出主榜双条形图 `leaderboard.png` 并严守 P0/P1 不跨轮拼接口径。
 

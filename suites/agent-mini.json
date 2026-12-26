@@ -1,0 +1,10 @@
+{
+ "name": "agent-mini",
+ "description": "4 题首次诊断，每维度 1 题，含一次两轮交付。",
+ "task_ids": [
+  "code-algo-echo-0",
+  "office-self-repertory-6101",
+  "know-case-rulings-5101",
+  "long-evidence-inquiry-5101"
+ ]
+}

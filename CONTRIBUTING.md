@@ -56,6 +56,19 @@ python bench/mock/rehearse.py --tasks 44 --three-arm   # 默认跨门槛端到�
 
 以上命令在 Linux / macOS / Windows（PowerShell、cmd）下写法相同：语法检查用 `compileall` 递归目录，不依赖 shell 展开 `*.py`（PowerShell 不展开通配符）。
 
+## 验证精简发行包
+
+先提交待发布改动。以下命令从同一 Git 提交构建完整包和两个精简包，以 1.4.0 为例。
+
+```sh
+python tools/pack_package.py --out dist/dsh-bench-v1.4.0.zip --sha256
+python tools/check_package.py --zip dist/dsh-bench-v1.4.0.zip
+python tools/pack_split.py --zip dist/dsh-bench-v1.4.0.zip
+python tools/check_split.py dist
+```
+
+`pack_split.py` 按白名单派生测试包与评分包，并更新三份 ZIP 的校验清单。`check_split.py` 使用本地模拟服务，检查 4 题扩展到 8 题、续跑、导出、验卷和空答卷评分。CI 与发版工作流还会独立打包两次比对字节，构建 `docker/Grader.Dockerfile` 并以 `--docker` 在断网容器内走完演练。
+
 **CI 实际跑什么（`.github/workflows/ci.yml`）**：
 
 - `package`（Ubuntu，Python 3.9/3.12 矩阵）：`compileall`、`check_package.py --versions-only`、`check_tasks.py`、`check_package.py`、`leakcheck.py`、`encoding_check.py` 与 `audit_*_exec.py`、`pytest -q tests/`；Python 3.12 额外实际执行两次 `tools/pack_package.py --sha256` 并用 `cmp`/`sha256sum -c`/`check_package.py --zip` 校验确定性与包结构（详见 `tests/test_audit_remediation_meta.py`）。

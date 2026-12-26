@@ -383,10 +383,9 @@ def link_node_modules(wdir, src):
 
 
 def unlink_node_modules(wdir):
-    import grade
     p = os.path.join(wdir, "node_modules")
     if os.path.islink(p) or (os.name == "nt" and os.path.isdir(p) and _is_junction(p)):
-        grade._unlink_dir(p)
+        _unlink_link(p, os.lstat(p))
 
 
 def _is_junction(p):

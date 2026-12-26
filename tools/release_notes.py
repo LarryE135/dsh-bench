@@ -185,11 +185,20 @@ def build_notes(version, changelog_text, readme_text=None, repo=DEFAULT_REPO, li
     parts = [f"## DSH-Bench {tag}（解压即用完整测试包）", ""]
     if title:
         parts += [title if title[-1] in "。.！!？?" else title + "。", ""]
+    if "`agent-focus`" in body and "grader" in body:
+        parts[0] = f"## DSH-Bench {tag}"
+        guide = f"https://github.com/{repo}/blob/{tag}/docs/split-release.md"
+        parts += [
+            f"- 测试机下载 **`dsh-bench-{tag}-test.zip`**，先跑 4 题，可续跑到 8 题。",
+            f"- 评分机下载 **`dsh-bench-{tag}-grader.zip`**，只接收导出的答卷，默认使用 Docker。",
+            f"- [分机评测步骤]({guide})。单包校验可用 `sha256sum --ignore-missing -c SHA256SUMS.txt`。",
+            "", "### 完整包（含评分材料，供开发与历史复现）", "",
+        ]
     parts += [
         f"下载下方 **`{zip_name}`**：",
         "",
         "```bash",
-        "sha256sum -c SHA256SUMS.txt          # 校验完整性（可选）",
+        "sha256sum -c SHA256SUMS.txt          # 校验完整性（已下载全部附件时）",
         f"unzip {zip_name} && cd dsh-bench-{tag}",
         "pip install -r requirements.txt",
         "./run.sh doctor                      # Windows 用 run.bat",

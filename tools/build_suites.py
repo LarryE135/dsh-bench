@@ -117,7 +117,27 @@ def main(argv=None):
                    for dim in ("编程", "日常办公", "知识", "长任务注意力"))):
         ap.error("agent_v6 应为四个维度各两题，请同步题目与 manifest")
 
+    mini = ["code-algo-echo-0", "office-self-repertory-6101",
+            "know-case-rulings-5101", "long-evidence-inquiry-5101"]
+    focus = mini + ["code-algo-mosaic-0", "pipe-batch-vouchers-6101",
+                    "know-case-conclave-6101", "long-evidence-prompts-6101"]
+    selected = {r["task_id"]: r["dimension"] for r in v5 + v6}
+    for ids, n in ((mini, 1), (focus, 2)):
+        if (len(set(ids)) != 4 * n or not set(ids) <= selected.keys() or
+                any(sum(selected[t] == dim for t in ids) != n for dim in set(selected.values()))):
+            ap.error("精简题单须由 agent_v5/v6 的四个维度等量组成")
+
     defs = {
+        "agent-mini": {
+            "name": "agent-mini",
+            "description": "4 题首次诊断，每维度 1 题，含一次两轮交付。",
+            "task_ids": mini,
+        },
+        "agent-focus": {
+            "name": "agent-focus",
+            "description": "8 题固定复测，含 agent-mini 四题，每维度 2 题，共 4 道两轮交付。",
+            "task_ids": focus,
+        },
         "agent-v6": {
             "name": "agent-v6",
             "description": "8 道应用挑战题，覆盖限时算法、规则推理、多次截稿与跨表决策，含 4 道两轮交付题。",

@@ -38,6 +38,11 @@ def _cut(s, marker):
 
 def ssb_range_text(task):
     """把判分区域写成人能读懂的样子（原始数据里的区域串有的丢了开头引号，如 worksheet2'!C3:C6）。"""
+    # 测试包在构建时固化公开的单元格范围，无需携带判分器。
+    ranges = os.path.join(PROMPTS, "workbook_ranges.json")
+    if os.path.isfile(ranges):
+        with open(ranges, encoding="utf-8") as f:
+            return json.load(f)[task["task_id"]]
     import grade
     rs = grade._ranges(task.get("answer_position") or "", task.get("answer_sheet"))
     by = {}

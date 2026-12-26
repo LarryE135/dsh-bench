@@ -212,6 +212,14 @@ jobs:
           OUT2="$RUNNER_TEMP/pack-check/dsh-bench-${TAG}.zip"
           python tools/pack_package.py --out "${OUT2}" --sha256
           cmp "${OUT}" "${OUT2}"
+          python tools/pack_split.py --zip "$OUT"
+          python tools/pack_split.py --zip "$OUT2"
+          for role in test grader; do
+            cmp "${OUT%.zip}-$role.zip" "${OUT2%.zip}-$role.zip"
+          done
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          docker build -f docker/Grader.Dockerfile -t localhost/dsh-grader:1 docker
+          python tools/check_split.py dist --docker
           git rev-parse HEAD > dist/SOURCE_COMMIT.txt
           printf 'zip=%s\n' "$OUT" >> "$GITHUB_OUTPUT"
           # 解压到干净目录实测：确认解压后无需 git 即可直接运行自检
@@ -230,12 +238,13 @@ jobs:
           ZIP: ${{ steps.pack.outputs.zip }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(cat dist/SOURCE_COMMIT.txt)"
+          assets=("${ZIP%.zip}-test.zip" "${ZIP%.zip}-grader.zip" "$ZIP" dist/SHA256SUMS.txt dist/SOURCE_COMMIT.txt)
           # 已有同名 Release（如手动 dispatch 补传附件）时只更新附件，不改已发布的正文
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${ZIP}" dist/SHA256SUMS.txt dist/SOURCE_COMMIT.txt --clobber
+            gh release upload "${TAG}" "${assets[@]}" --clobber
           else
             test -s "$RUNNER_TEMP/release/notes.md"
-            gh release create "${TAG}" "${ZIP}" dist/SHA256SUMS.txt dist/SOURCE_COMMIT.txt \
+            gh release create "${TAG}" "${assets[@]}" \
               --verify-tag --title "DSH-Bench ${TAG}" \
               --notes-file "$RUNNER_TEMP/release/notes.md"
           fi

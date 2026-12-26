@@ -493,6 +493,7 @@ def test_gf04_docker_noncode_mounts_sanitized_task_and_streams_hidden(tmp_path, 
     cmd = seen["cmd"]
     assert cmd[0] == "docker" and "--network" in cmd and "none" in cmd
     assert any(a.endswith(":/task:ro") for a in cmd) and any(a.endswith(":/work:rw") for a in cmd)
+    assert "-i" in cmd[:cmd.index("--stdin-grade")]  # forward hidden bytes via stdin
     assert "--stdin-grade" in cmd and cmd[cmd.index("--stdin-grade") + 1] == "/task"
     assert cmd[cmd.index("--stdin-grade") + 2] == "/work"
 

@@ -61,6 +61,13 @@ jobs:
           python tools/pack_package.py --out "$OUT_A" --sha256
           python tools/pack_package.py --out "$OUT_B" --sha256
           cmp "$OUT_A" "$OUT_B"
+          python tools/pack_split.py --zip "$OUT_A"
+          python tools/pack_split.py --zip "$OUT_B"
+          for role in test grader; do
+            cmp "${OUT_A%.zip}-$role.zip" "${OUT_B%.zip}-$role.zip"
+          done
+          docker build -f docker/Grader.Dockerfile -t localhost/dsh-grader:1 docker
+          python tools/check_split.py "$(dirname "$OUT_A")" --docker
           (cd "$(dirname "$OUT_A")" && sha256sum -c SHA256SUMS.txt)
           python tools/check_package.py --zip "$OUT_A"
 

@@ -1,0 +1,14 @@
+{
+ "name": "agent-focus",
+ "description": "8 题固定复测，含 agent-mini 四题，每维度 2 题，共 4 道两轮交付。",
+ "task_ids": [
+  "code-algo-echo-0",
+  "office-self-repertory-6101",
+  "know-case-rulings-5101",
+  "long-evidence-inquiry-5101",
+  "code-algo-mosaic-0",
+  "pipe-batch-vouchers-6101",
+  "know-case-conclave-6101",
+  "long-evidence-prompts-6101"
+ ]
+}

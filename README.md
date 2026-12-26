@@ -1,10 +1,10 @@
-# DSH-Bench v1.3
+# DSH-Bench v1.4
 
 **用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
-**新题预跑（开发版）**　[`agent-v6` 应用挑战](docs/agent-v6.md) 新增 8 题，考查限时程序、联动规则和修订追溯，含四道两轮交付。此前的 [`agent-v5`](docs/agent-v5.md)、[`agent-v4`](docs/agent-v4.md)、[`agent-v3`](docs/agent-challenge.md) 和更早题单全部保留。
+**首次运行**　从 [4 题诊断与 8 题复测](docs/split-release.md) 开始。测试机只安装 test 包，完成后将答卷交给另一台机器上的 grader 包离线计分。完整包保留原题库和多臂统计流程，包含答案。
 
-**第一批长程工具任务**　面向 DeepSeek V4.1 Flash 1214 一类模型，先用 `agent-pilot` 预跑 8 题，`pilot-report` 核查难度与费用，再用 `agent-hard` 做 32 题固定对照。见[设计依据、运行命令与结果解释](docs/agent-hard.md)。原五套题单保持不变。
+需要复现以前的挑战题时，完整包提供 [v6](docs/agent-v6.md)、[v5](docs/agent-v5.md)、[v4](docs/agent-v4.md)、[v3](docs/agent-challenge.md) 和 [agent-hard](docs/agent-hard.md)。用 `pilot-report` 可复核基准臂预跑的逐题表现与费用。
 
 | 要评测什么 | 入口 | 从哪里开始 |
 |---|---|---|
@@ -23,12 +23,12 @@
 - **关键测试数据归档**：[2026-12-21 完整归档索引](mem-lab/reports/2026-12-21/README.md) · [P0 20 款跨会话主表 CSV](mem-lab/reports/2026-12-21/p0-baseline/xs_rankings.csv) · [P1 撤回配对明细 CSV](mem-lab/reports/2026-12-21/p1-focus/withdrawal.csv) · [离线交叉复算主数据 verified.json](mem-lab/reports/2026-12-21/final-report/verified.json)
 - **口径与边界**：上图为 **P0 同协议跨会话直查 65 题（256 / 1024 Token 双档）** 全景基线；**P1 102 组定向复验**（撤回配对、Meow/Dot 接入与 60 轮长历史、MemU/ROFM/Suzu 去干预直查、灵枢同库探针）独立呈现、不跨轮拼接总排名。全部 80 个撤回目标的物理删除回执均为 `0/80`（仅 OpenViking 唯一实现 4/4 有对照未再返回）；详见 [评测结论汇总](mem-lab/RESULTS.zh-CN.md)。
 
-- **题库规模 + 外部套件挂载**：224 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6），另 8 道 C-Eval 可本地抓回，完整题单 232 道，分 13 套预置分级套件（`agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：224 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6），另 8 道 C-Eval 可本地抓回，完整题单 232 道，分 15 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
 
-版本：`1.3.2`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.4.0`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -80,12 +80,16 @@ python tools/preset_to_overlay.py \
 
 ## 2. 获取与环境
 
-### 方式一：直接下载解压即用包（推荐，无需 git）
+### 方式一：直接下载发行包
 
-前往 [Releases](https://github.com/LarryE135/dsh-bench/releases) 下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.3.2 为例，Release 发布后可用），解压后直接进入目录：
+[Releases](https://github.com/LarryE135/dsh-bench/releases) 提供三份独立 ZIP。首次评测建议只把以 `-test.zip` 结尾的包解压到测试机。将 `-grader.zip` 放在独立评分机，按[操作说明](docs/split-release.md)传递答卷。完整包内含评分材料，适合本地开发、多臂对比和历史复现。
+
+#### 完整包
+
+下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.4.0 为例，Release 发布后可用），解压后直接进入目录：
 
 ```bash
-unzip dsh-bench-v1.3.2.zip && cd dsh-bench-v1.3.2
+unzip dsh-bench-v1.4.0.zip && cd dsh-bench-v1.4.0
 pip install -r requirements.txt
 export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
 ./run.sh doctor                    # 自动生成 config.json 并自检环境
@@ -179,6 +183,10 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **中断和异常**：正常收尾的 `interrupted` 可按缺口补跑。强制中止可能留下登记无终态，归档失败可能记录 `archive_error`；先保留原件、日志与用量，按[异常恢复步骤](docs/calibration-workflow.md)核查。不要用重抽代替补评。
 - **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
 
+### 从 1.3.2 升级到 1.4.0
+
+解压到新目录，保留旧运行记录和原版本的评分包。题库已更新，请重新运行 `setup`。完整包沿用现有配置与评分方式。首次诊断可改用同一版本、同一提交的两个精简包，按[分机操作说明](docs/split-release.md)传递答卷。精简题单用于诊断，不与历史主测合并排名。
+
 ### 从 1.3.1 升级到 1.3.2
 
 完整变更见 [CHANGELOG.md](CHANGELOG.md) 1.3.2 段与[运行加固说明](docs/valley-run-hardening-2026-12-23.md)。本版不修改判分器、评分标准或历史成绩，但有两项运行行为变化：
@@ -241,7 +249,7 @@ dsh-bench/
 ├─ VERSION                当前版本号（唯一来源，README/Release 都以它为准）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
 ├─ configs/               场景配置模板（官方 API / 插件对照 / OpenAI / Anthropic / WB 网关）
-├─ suites/                分级套件定义（agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v1-core / plugin-stress / permissive / full）
+├─ suites/                分级套件定义（agent-mini / agent-focus / agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
 ├─ mem-bench/             独立记忆基准（cli.py / lab.cmd）；指南见 mem-bench/docs/README.md
 ├─ mem-lab/               记忆插件实验桥、离线盲标工具及脱敏汇总
@@ -354,7 +362,7 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 | 题量 | 随包 224 道 = 候选池 160（103 主测：编程 38 / 办公 25 / 知识 7 / 长任务注意力 33；+ 57 候补）+ 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 232 道 |
 | 一遍全跑 | 2 臂 × 103 题，历史条件为每臂 2 槽，约 1–2.5 小时；当前分片、限流和模型会改变实耗 |
 | 5 遍 | 历史参考约 7–12 小时，不是时限或费用承诺，建议按本机冒烟与首批耗时重新估算 |
-| 单题 token | 1 万–40 万；长任务题可达 60 万 |
+| 经典题单的单题 token | 1 万–40 万，长任务题可达 60 万。新挑战题的历史用量见[精简题单预算说明](docs/split-release.md) |
 
 ## 10. 数据来源与许可
 

@@ -1,0 +1,183 @@
+"""Inspect the actual distributions and move answer artifacts between isolated CLI processes."""
+from collections import Counter
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "bench"), str(ROOT / "tools")]
+import answers, exchange, external_suite, grade_runs, pack_split, suites  # noqa: E402
+
+
+def cli(root, *args, ok=True, script="exchange.py"):
+    p = subprocess.run([sys.executable, "-X", "utf8", str(root / "bench" / script), *args],
+                       cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=90)
+    assert (p.returncode == 0) == ok, (p.stdout, p.stderr)
+    return p.stdout + p.stderr
+
+
+@pytest.fixture(scope="module")
+def kits(tmp_path_factory):
+    def read(path):
+        return b"a" * 40 if path == "SOURCE_COMMIT" else (ROOT / path).read_bytes()
+
+    side = tmp_path_factory.mktemp("packs")
+    pair = pack_split.build(read, side / "build")
+    again = pack_split.build(read, side / "again")
+    for path, other in zip(pair, again):
+        assert path.read_bytes() == other.read_bytes()
+        with zipfile.ZipFile(path) as z:
+            z.extractall(side)
+    return tuple(side / path.stem for path in pair)
+
+
+def test_split_allowlist_and_equivalence(kits):
+    test, grader = kits
+    mini, focus = [suites.load_suite(name)["task_ids"] for name in exchange.SUITES]
+    assert focus[:4] == mini and len(focus) == len(set(focus)) == 8
+    for root in kits:
+        cli(root, "verify")
+        assert not any((root / d).exists() for d in ("tests", "tools", "runs", "mem-bench", "config.json"))
+        assert {p.name for p in (root / "tasks").iterdir() if p.is_dir()} == set(focus)
+    for name in ("_answers.bin", "grade.py", "answers.py", "grade_runs.py", "hidden", "reference",
+                 "golden.xlsx", "expected.json", "tests.json", "selftest.py"):
+        assert not list(test.rglob(name)), name
+    assert not (grader / "bench/usage_proxy.py").exists()
+    with zipfile.ZipFile(io.BytesIO(answers._xor((grader / "tasks/_answers.bin").read_bytes()))) as z:
+        assert {n.split("/")[0] for n in z.namelist()} == set(focus)
+    for ids in (mini, focus):
+        tasks = [external_suite.load_task_dir(test / "tasks" / tid) for tid in ids]
+        assert sorted(Counter(t["dimension"] for t in tasks).values()) == [len(ids) // 4] * 4
+        assert sum("revision_prompt" in t for t in tasks) == (1 if ids == mini else 4)
+        assert len({t["cluster"] for t in tasks}) == len(ids)
+    assert "agent-focus" in cli(test, "suites", script="bench.py")
+    cli(test, "grade", script="bench.py", ok=False)
+    cli(test, "score", ok=False)
+    cli(grader, "export", ok=False)
+
+
+def prepare(kits, folder):
+    test, _ = kits
+    runs = folder / "runs_pre"
+    ledger, payload = [], {}
+    cfg = folder / "cfg.json"
+    cfg.write_text('{"base_arm":"std","pre_repeats":1,"api_key":"NEVER_SEND"}', encoding="utf-8")
+    for i, (tid, (task, fp)) in enumerate(exchange.catalog("agent-mini").items()):
+        rid = f"{i:012x}"
+        work = runs / "_logs" / rid / "work"
+        work.mkdir(parents=True)
+        (work / "private.log").write_bytes(b"NEVER_SEND")
+        (work.parent / "session.json").write_bytes(b"NEVER_SEND")
+        name = exchange.filename(task)
+        if tid.startswith("know-"):
+            # A valid runner-sealed answer. A timeout still counts as a failure.
+            obj = json.loads(answers.hidden_from_pack(ROOT / "tasks", tid)["expected.json"])["json"]
+            payload[f"{rid}/{name}"] = json.dumps(obj).encode()
+            (work / name).write_bytes(payload[f"{rid}/{name}"])
+        ledger.append(dict(task_id=tid, rid=rid, rep=0, arm="std", model="model", task_sha=fp,
+                           experiment={"id": "b" * 24, "upstream": "NEVER_SEND"}, status="ok", wall_s=1,
+                           graded=True, events={"text": "NEVER_SEND"}, provider_msg="NEVER_SEND"))
+    path = runs / "attempts_std_r0.jsonl"
+    output = folder / "submission.zip"
+
+    def export(rows, ok=True):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        return cli(test, "export", "--config", cfg, "--runs", runs, "--out", output, ok=ok)
+
+    return ledger, export, output, payload
+
+
+def test_cross_machine_grading(kits, tmp_path):
+    _, grader = kits
+    rows, export, output, payload = prepare(kits, tmp_path)
+    rows[0]["status"] = "timeout"
+    rows[1]["unverified"] = True
+    export(rows)
+    assert b"NEVER_SEND" not in output.read_bytes()
+    with zipfile.ZipFile(output) as z:
+        assert set(z.namelist()) == set(payload) | {"submission.json"}
+    cli(grader, "score", output, "--check")
+    scores = tmp_path / "scores.json"
+    cli(grader, "score", output, "--host", "--out", scores)
+    result = json.loads(scores.read_bytes())
+    assert (result["total"], result["passed"], result["flagged"]) == (4, 1, True)
+    assert result["entries"][0]["status"] == "timeout"
+    for row in result["entries"]:
+        tdir = ROOT / "tasks" / row["task_id"]
+        assert row["grading_id"] == grade_runs._expected_grading_id(str(tdir))
+        assert row["task_sha"] == external_suite.task_fingerprint(external_suite.load_task_dir(tdir))
+        assert row["public_task_sha"] != row["task_sha"]
+    assert "已存在" in cli(grader, "score", output, "--host", "--out", scores, ok=False)
+
+
+def test_no_selective_export_or_mixing(kits, tmp_path):
+    rows, export, output, _ = prepare(kits, tmp_path)
+    assert "缺少" in export(rows[:-1], ok=False)
+    assert "重复" in export(rows + rows[:1], ok=False)
+    assert "缺少" in export([dict(rows[0], status="provider_error"), *rows[1:]], ok=False)
+    assert "指纹" in export([dict(rows[0], task_sha="bad"), *rows[1:]], ok=False)
+    assert "实验" in export([dict(rows[0], experiment={"id": "c" * 24}), *rows[1:]], ok=False)
+    assert "归档" in export([dict(rows[0], leak_suspect=True), *rows[1:]], ok=False)
+    assert "归档" in export([dict(rows[0], rid="f" * 12), *rows[1:]], ok=False)
+    sealed = tmp_path / "runs_pre" / "_logs" / rows[2]["rid"] / "work" / "delivery.json"
+    sealed.unlink()
+    assert "封存" in export(rows, ok=False)
+    assert not output.exists()
+
+
+def test_reject_tampered_transfer(kits, tmp_path, monkeypatch):
+    _, grader = kits
+    rows, export, output, payload = prepare(kits, tmp_path)
+    export(rows)
+    with zipfile.ZipFile(output) as z:
+        original = json.loads(z.read("submission.json"))
+    monkeypatch.setattr(exchange, "ROOT", grader)
+    info = exchange.verify("grader")
+    name = next(iter(payload))
+    for change in ("commit", "test_id", "version", "rep", "rid", "extra", "link", "hash", "missing", "fields"):
+        doc = json.loads(json.dumps(original))
+        row = doc["entries"][1]
+        if change in ("commit", "test_id", "version"):
+            doc[change] = "wrong"
+        if change == "rep":
+            row["rep"] = False
+        if change == "rid":
+            row["rid"] = doc["entries"][0]["rid"]
+        if change == "fields":
+            row["pass"] = True
+        path = tmp_path / f"{change}.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("submission.json", json.dumps(doc))
+            if change == "extra":
+                z.writestr("../outside", "unexpected")
+            if change != "missing":
+                member = zipfile.ZipInfo(name)
+                if change == "link":
+                    member.external_attr = stat.S_IFLNK << 16
+                z.writestr(member, b"wrong" if change == "hash" else payload[name])
+        with pytest.raises(ValueError):
+            exchange.load_submission(path, info)
+    assert not (tmp_path / "outside").exists()
+
+
+def test_modified_distribution_rejected(kits, tmp_path):
+    test, _ = kits
+    copy = tmp_path / "kit"
+    shutil.copytree(test, copy)
+    p = copy / "prompts/common.md"
+    before = p.read_bytes()
+    p.write_bytes(before + b"!")
+    assert "校验失败" in cli(copy, "verify", ok=False)
+    p.write_bytes(before)
+    (copy / "tasks/_answers.bin").write_bytes(b"collision")
+    assert "额外" in cli(copy, "verify", ok=False)
+    manifest = json.loads((copy / "distribution.json").read_bytes())
+    assert manifest["files"]["prompts/common.md"] == hashlib.sha256(before).hexdigest()

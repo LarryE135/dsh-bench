@@ -1,19 +1,43 @@
 """Capture two independent CLI turns as one answer. Neither turn sees the scoring directory."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import time
 
-import grade
 import isolation
+
+
+def read_file(work, name, limit):
+    """Read one top-level file without following links or opening devices."""
+    if name in ("", ".", "..") or any(c in name for c in "/\\:") or isolation.is_link_like(work):
+        raise ValueError("交付路径无效")
+    path = Path(work) / name
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    if isolation.is_link_like(path, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise ValueError("交付物必须是单独的普通文件")
+    with open(path, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0)
+                                                      | getattr(os, "O_NONBLOCK", 0))) as f:
+        current = os.fstat(f.fileno())
+        if not os.path.samestat(st, current) or current.st_nlink != 1:
+            raise ValueError("交付物已替换")
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("交付物过大")
+    return data
 
 
 def snapshot(work, name="draft.json"):
     """Read once. Reject aliases, duplicate keys, non-integral numbers and partial objects."""
-    if isolation.is_link_like(work):
+    try:
+        raw = read_file(work, name, limit=1 << 20)
+    except (OSError, ValueError):
         return None, None
-    raw, _ = grade._deliverable_bytes(work, name, limit=1 << 20)
     if raw is None:
         return None, None
     digest = hashlib.sha256(raw).hexdigest()

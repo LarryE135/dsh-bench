@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""交卷与离线评分。跨机器只传公开指纹、必要运行指标和指定的最终交付物。"""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+import external_suite
+import handoff
+import integrity
+import isolation
+import outcomes
+import provenance
+import suites
+
+ROOT = Path(__file__).resolve().parents[1]
+SUITES = ("agent-mini", "agent-focus")
+SCHEMA = "dsh-submission-1"
+MAX_FILE, MAX_TOTAL = 16 << 20, 128 << 20
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def filename(task):
+    if task.get("revision_prompt"):
+        return "delivery.json"
+    return {"lcb_stdio": "solution.py", "ssb_cells": "output.xlsx",
+            "self_json_strict": "result.json"}[task["grader"]]
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def verify(role=None):
+    raw = (ROOT / "distribution.json").read_bytes()
+    info = json.loads(raw)
+    require(info["role"] in ("test", "grader") and role in (None, info["role"]), "请使用对应角色的独立包")
+    if info["role"] == "test":
+        info["test_id"] = sha(raw)
+        require(not any((ROOT / "bench" / name).exists() for name in ("grade.py", "grade_runs.py", "answers.py")),
+                "测试目录混入评分文件，请在空目录重新解压")
+    require(not os.environ.get("DSHB_ANSWERS") and not os.environ.get("DSHB_KEY"), "分包不能指定外部答案")
+    for name, expected in info["files"].items():
+        path = ROOT / name
+        require(not isolation.is_link_like(path) and sha(path.read_bytes()) == expected, f"发行文件校验失败 {name}")
+    for name in ("tasks", "suites", "prompts"):
+        for path in (ROOT / name).rglob("*"):
+            require(not isolation.is_link_like(path) and (path.is_dir() or
+                    path.relative_to(ROOT).as_posix() in info["files"]), f"发现额外文件或链接 {path}")
+    return info
+
+
+def catalog(suite):
+    require(suite in SUITES, "未知题单")
+    ids = suites.load_suite(str(ROOT / "suites" / (suite + ".json")))["task_ids"]
+    rows = {}
+    for tid in ids:
+        task = external_suite.load_task_dir(ROOT / "tasks" / tid)
+        rows[tid] = (task, external_suite.task_fingerprint(task, public=True))
+    return rows
+
+
+def binding(info):
+    return {k: info[k] for k in ("version", "commit", "test_id")}
+
+
+def repeat_range(n):
+    require(type(n) is int and 1 <= n <= 100, "每次交卷需包含 1 到 100 遍")
+    return range(n)
+
+
+def select(runs, tasks, arm, experiment, repeats):
+    """Select complete cells without interpreting provider outages as wrong answers."""
+    integrity.require_intact(str(runs))
+    rows = [r for p in sorted(runs.glob("attempts_*.jsonl")) for r in integrity.iter_jsonl(p)
+            if r.get("task_id") in tasks and r.get("arm") == arm]
+    exp_ids = {provenance.experiment_id(r) for r in rows}
+    if experiment is None:
+        require(len(exp_ids) == 1, f"请确认已完成作答。多组实验请用 --experiment 指定其中之一 {sorted(exp_ids)}")
+        experiment = exp_ids.pop()
+    selected = {}
+    for row in rows:
+        if provenance.experiment_id(row) != experiment:
+            continue
+        tid, rep = row["task_id"], outcomes.checked_rep(row)
+        require(row.get("task_sha") == tasks[tid][1], f"{tid} 作答题目指纹不符")
+        require(rep in repeat_range(repeats), "遍次超出配置，不能选择性删去遍次")
+        key = tid, rep
+        if key in selected and outcomes.completed(selected[key]) and outcomes.completed(row):
+            raise ValueError(f"{tid} 第 {rep} 遍有重复答卷")
+        selected[key] = outcomes.resume_record(selected.get(key), row)
+    missing = [f"{t}/{i}" for t in tasks for i in repeat_range(repeats)
+               if (t, i) not in selected or not outcomes.completed(selected[t, i])]
+    require(not missing, "缺少已完成答卷，请续跑 " + ", ".join(missing[:8]))
+    return experiment, selected
+
+
+def export(info, runs, suite, arm, experiment, repeats, output):
+    tasks = catalog(suite)
+    require(runs.is_dir() and not isolation.is_link_like(runs), "未找到安全的作答目录")
+    with integrity.maintenance_lock(str(runs)):
+        experiment, rows = select(runs, tasks, arm, experiment, repeats)
+        models = {r["model"] for r in rows.values()}
+        require(len(models) == 1, "不能混用模型")
+        doc = dict(schema=SCHEMA, **binding(info), suite=suite, arm=arm, experiment=experiment,
+                   model=models.pop(), repeats=repeats, entries=[])
+        payloads = {}
+        for tid, (task, public_sha) in tasks.items():
+            for rep in repeat_range(repeats):
+                row = rows[tid, rep]
+                rid = row["rid"]
+                require(re.fullmatch("[0-9a-f]{12}", rid), "无效作答 ID")
+                require(not row.get("archive_issues") and not row.get("leak_suspect"),
+                        f"{tid} 存在归档异常或泄漏嫌疑，请先检查原件")
+                work = runs / "_logs" / rid / "work"
+                for parent in (runs, runs / "_logs", work.parent, work):
+                    require(parent.is_dir() and not isolation.is_link_like(parent), f"归档缺失或不安全 {rid}")
+                name = filename(task)
+                data = handoff.read_file(work, name, MAX_FILE)
+                # The runner always seals a two-turn answer, even when the model submitted nothing.
+                require(data is not None or name != "delivery.json", f"{tid} 缺少跑题器封存的交付记录")
+                # An intact work directory without a final file is a real failed answer.
+                if data is not None:
+                    payloads[f"{rid}/{name}"] = data
+                require(sum(map(len, payloads.values())) <= MAX_TOTAL, "答卷过大")
+                doc["entries"].append(dict(task_id=tid, task_sha=public_sha, rid=rid, rep=rep,
+                                           status=row["status"], wall_s=row["wall_s"],
+                                           unverified=row.get("unverified", False),
+                                           resampled=row.get("resampled", 0),
+                                           sha256=None if data is None else sha(data)))
+    validate(doc, info, tasks, payloads)
+    with zipfile.ZipFile(output, "x") as z:
+        payloads["submission.json"] = json.dumps(doc, ensure_ascii=False, sort_keys=True).encode()
+        for name, data in sorted(payloads.items()):
+            z.writestr(zipfile.ZipInfo(name), data)
+    print(f"已导出 {len(doc['entries'])} 份答卷，{len(doc['entries']) + 1 - len(payloads)} 份未交文件。{output}")
+
+
+def validate(doc, info, tasks, payloads):
+    require(doc["schema"] == SCHEMA and binding(doc) == binding(info), "版本、提交或测试包不匹配")
+    require(set(doc) == {"schema", "version", "commit", "test_id", "suite", "arm", "model", "experiment",
+                         "repeats", "entries"}, "答卷清单字段不符合约定")
+    for key in ("arm", "model", "experiment"):
+        require(isinstance(doc[key], str) and 0 < len(doc[key]) <= 256 and doc[key].isprintable(), "实验信息无效")
+    require(re.fullmatch("[0-9a-f]{24}", doc["experiment"]), "实验标识无效")
+    expected = {(t, i) for t in tasks for i in repeat_range(doc["repeats"])}
+    rids, names = set(), set()
+    require(type(doc["entries"]) is list and len(doc["entries"]) == len(expected), "答卷总数不符")
+    for row in doc["entries"]:
+        require(set(row) == {"task_id", "task_sha", "rid", "rep", "status", "wall_s", "unverified",
+                             "resampled", "sha256"}, "作答字段不符合约定")
+        tid, rep, rid = row["task_id"], row["rep"], row["rid"]
+        require(type(rep) is int and (tid, rep) in expected, "题号或遍次重复或越界")
+        expected.remove((tid, rep))
+        require(re.fullmatch("[0-9a-f]{12}", rid) and rid not in rids, "作答 ID 非法或重复")
+        rids.add(rid)
+        task, public_sha = tasks[tid]
+        require(row["task_sha"] == public_sha, f"{tid} 题目指纹不符")
+        require(isinstance(row["status"], str) and outcomes.completed(row), "作答状态无效")
+        require(type(row["unverified"]) is bool and type(row["resampled"]) is int and row["resampled"] >= 0,
+                "复测标志无效")
+        require(type(row["wall_s"]) in (int, float) and math.isfinite(row["wall_s"]) and row["wall_s"] >= 0,
+                "用时无效")
+        require(row["sha256"] is not None or not task.get("revision_prompt"), f"{tid} 缺少两轮交付记录")
+        if row["sha256"] is not None:
+            name = f"{rid}/{filename(task)}"
+            require(name in payloads and sha(payloads[name]) == row["sha256"], f"{tid} 交付物缺失或摘要不符")
+            names.add(name)
+    require(not expected and names == set(payloads), "存在遗漏或额外交付物")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "清单键重复")
+    return obj
+
+
+def load_submission(path, info):
+    # Stored members only. Never use an archive path to write to the filesystem.
+    require(path.stat().st_size <= MAX_TOTAL + (2 << 20), "交卷包过大")
+    with zipfile.ZipFile(path) as z:
+        files = z.infolist()
+        require(len(files) <= 801 and len(files) == len(set(z.namelist())), "成员重复或过多")
+        require(sum(f.file_size for f in files) <= MAX_TOTAL + (1 << 20), "成员总大小超限")
+        for entry in files:
+            require(entry.compress_type == zipfile.ZIP_STORED and entry.file_size == entry.compress_size
+                    and entry.file_size <= MAX_FILE and entry.orig_filename == entry.filename
+                    and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+                    and not entry.flag_bits & 1, "交卷包中有非法文件")
+        require(z.getinfo("submission.json").file_size <= 1 << 20, "清单过大")
+        doc = json.loads(z.read("submission.json"), object_pairs_hook=unique)
+        tasks = catalog(doc["suite"])
+        data = {f.filename: z.read(f) for f in files if f.filename != "submission.json"}
+    validate(doc, info, tasks, data)
+    return doc, tasks, data
+
+
+def score(bundle, host, image_name):
+    import grade_runs
+    doc, tasks, data = bundle
+    image = None
+    if not host:
+        image = isolation.docker("image", "inspect", "--format", "{{.Id}}", image_name, check=True).stdout.strip()
+        require(image, "请先构建评分镜像")
+    results, dimensions = [], {}
+    for row in doc["entries"]:
+        tid = row["task_id"]
+        task = tasks[tid][0]
+        dim = task["dimension"]
+        # Only after checking the public fingerprint, bind to this grader's private rubric.
+        fingerprint = external_suite.task_fingerprint(task)
+        att = dict(row, task_sha=fingerprint, graded=True)
+        with tempfile.TemporaryDirectory(prefix="dsh-submit-") as tmp:
+            work = Path(tmp) / "_logs" / row["rid"] / "work"
+            work.mkdir(parents=True)
+            name = filename(task)
+            if row["sha256"] is not None:
+                (work / name).write_bytes(data[f"{row['rid']}/{name}"])
+            result = grade_runs.grade_one(att, str(ROOT / "tasks"), tmp, use_docker=not host, image=image)
+        require(outcomes.usable(result) and result.get("grading_id"),
+                f"{tid} 评分未完成，请检查评分环境后重试。{result.get('detail', {}).get('grader_error', '')}")
+        result["dimension"] = dim
+        result["public_task_sha"] = row["task_sha"]
+        results.append({k: v for k, v in result.items() if k not in ("detail", "grader_node", "graded_at")})
+        cells = dimensions.setdefault(dim, {"passed": 0, "total": 0})
+        cells["passed"] += int(result["pass"])
+        cells["total"] += 1
+        print(f"{tid}  r{row['rep']}  {result['status']}  {'通过' if result['pass'] else '未通过'}")
+    passed = sum(r["pass"] for r in results)
+    diagnostic = any(r["resampled"] or r["unverified"] for r in results)
+    print(f"合计 {passed}/{len(results)}" + ("，含未验证或重抽记录" if diagnostic else ""))
+    return dict(doc, schema="dsh-scores-1", entries=results, dimensions=dimensions, passed=passed,
+                total=len(results), flagged=diagnostic, execution="host" if host else image)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    info = verify()
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("verify", help="校验当前分包")
+    if info["role"] == "test":
+        p = sub.add_parser("export", help="导出指定题单的完整答卷")
+        p.add_argument("--runs", type=Path, default=ROOT / "runs_pre")
+        p.add_argument("--config", type=Path, default=ROOT / "config.json")
+        p.add_argument("--suite", choices=SUITES, default=SUITES[0])
+        p.add_argument("--experiment")
+        p.add_argument("--out", type=Path, required=True)
+    else:
+        p = sub.add_parser("score", help="核验并离线评分，默认使用本地 Docker 镜像")
+        p.add_argument("submission", type=Path)
+        p.add_argument("--out", type=Path, default=Path("scores.json"))
+        p.add_argument("--image", default="localhost/dsh-grader:1", help="已预装的可信评分镜像")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument("--check", action="store_true", help="仅验卷，不执行答卷代码")
+        mode.add_argument("--host", action="store_true", help="仅用于可信答卷，会在宿主机执行提交的代码")
+    args = parser.parse_args()
+    if args.command == "verify":
+        print(f"DSH-Bench {info['version']} {info['role']} {info['commit']} 校验通过")
+    elif args.command == "export":
+        import run_bench
+        cfg = run_bench.load_cfg(args.config)
+        export(info, args.runs, args.suite, cfg.get("base_arm") or "std", args.experiment,
+               cfg.get("pre_repeats", 2), args.out)
+    else:
+        bundle = load_submission(args.submission, info)
+        print(f"已核验 {len(bundle[0]['entries'])} 份答卷")
+        if args.check:
+            return
+        require(not args.out.exists(), "输出已存在，请指定新的 --out 路径")
+        report = score(bundle, args.host, args.image)
+        with args.out.open("x", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2, allow_nan=False)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, OverflowError, subprocess.SubprocessError,
+            zipfile.BadZipFile) as exc:
+        sys.exit(f"交卷或评分失败。{exc}")

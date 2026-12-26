@@ -24,7 +24,10 @@ for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import external_suite, grade, host_resources, integrity, isolation, leakcheck, outcomes, provenance, run_bench, suites, usage_proxy  # noqa: E402
+import external_suite, host_resources, integrity, isolation, leakcheck, outcomes, provenance, run_bench, suites, usage_proxy  # noqa: E402
+
+if not run_bench.TEST_ONLY:
+    import grade
 
 TASKS = os.path.join(ROOT, "tasks")
 CONFIG = os.path.join(ROOT, "config.json")
@@ -48,6 +51,8 @@ def tasks_dir_of(cfg=None, a=None):
         if not os.path.isabs(p):
             base = (cfg or {}).get("_dir") or ROOT
             p = os.path.abspath(os.path.join(base, p))
+        if run_bench.TEST_ONLY and is_external_dir(p):
+            raise SystemExit("测试包仅支持内置精简题单")
         return p
     return TASKS
 
@@ -142,9 +147,11 @@ def validate_launch(cfg):
     number("provider_retry", 3, 0, 100)
     number("margin", 5, 0, 100, integer=False)
     number("failure_rate_warn_pp", 10, 0, 100, integer=False)
+    if run_bench.TEST_ONLY and (cfg.get("grading") != "manual" or cfg.get("external_grader_cmd")):
+        raise SystemExit("测试包只采集答卷，请使用 grading=manual 并移除外部评分命令")
     if cfg.get("grade_time_scale") is not None:
         number("grade_time_scale", 1, .25, 20, integer=False)
-    else:
+    elif not run_bench.TEST_ONLY:
         try:
             grade.time_scale()
         except RuntimeError as ex:
@@ -287,7 +294,9 @@ def cmd_doctor(a):
             "agent 的环境里看不到这些目录（常见是建在测试包里的 .venv/bin 或 .venv\\Scripts），里面的 python/pytest/node 对 agent 不可用，"
             "编程题会系统性偏低。把 venv 建到中性路径（例如 D:\\E1\\venv、~/e1/venv），或者给测试包换一个中性目录名")
     tdir = tasks_dir_of(cfg, a)
-    if is_external_dir(tdir):
+    if run_bench.TEST_ONLY:
+        row(True, f"精简测试包已核验，共 {len(run_bench.load_tasks(TASKS, 'all'))} 题，评分材料独立存放")
+    elif is_external_dir(tdir):
         ext = external_suite.summarize_dir(tdir, grader_cmd=cfg.get("external_grader_cmd"))
         row(ext["n_tasks"] > 0, f"外部套件目录：{ext['name']}（{ext['n_tasks']} 题，layouts={ext['layouts']}，graders={ext['graders']}）",
             "检查 --suite-dir 路径下是否包含标准 task.json 或 task_manifest.json + inputs/")
@@ -750,7 +759,10 @@ def cmd_setup(a):
     json.dump(info, open(os.path.join(out, "setup.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=str)
     if info.get("js_ready") is False:
         print(f" {WARN} JS 依赖未就绪：含新增 JS 作答的批次会在访问上游前停止。")
-    if allok and fid_skipped:
+    if run_bench.TEST_ONLY and allok:
+        opt = " --unverified" if fid_skipped else ""
+        print(f"下一步请预览计划。python bench/bench.py pre --plan{opt}")
+    elif allok and fid_skipped:
         print("预设保真未验证，不发通行证；仅供诊断：python bench/bench.py smoke --plan --unverified")
     else:
         print("\n" + ("设置完成。先预览：python bench/bench.py smoke --plan" if allok else "设置失败：先排除上面的错误，不要启动正式评测。"))
@@ -1474,6 +1486,8 @@ def _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks):
                 if err_r:
                     print(f" {BAD} 自动评分后仍有 {len(err_r)} 份答卷存在 grader_error（例如 {err_r[0]}）。")
                 return False
+        elif mode == "manual" and run_bench.TEST_ONLY:
+            print("\n作答完成。用 python bench/exchange.py export --suite <本次题单> --out answers.zip 导出答卷。")
         elif mode == "manual":
             print(f"\n作答完成，尚未评分。评分：python bench/bench.py grade --runs {os.path.basename(out_dir)}（可以在另一台工具齐全的机器上做）")
         return True
@@ -1745,6 +1759,8 @@ def cmd_pre(a):
     if type(count) is not int or count < 1 or (cfg.get("base_arm") or "std") not in active_arms(cfg):
         print(f" {BAD} 请启用有效的预跑基准臂，并设置正整数 pre_repeats")
         return 2
+    if run_bench.TEST_ONLY and count > 100:
+        raise SystemExit("精简包一次最多支持 100 遍")
     if a.slots < 0:
         print(f" {BAD} --slots 不能为负数")
         return 2
@@ -2407,8 +2423,14 @@ def main():
     ap.add_argument("--config", default=None, help="指定配置文件路径（默认仓库根目录 config.json）")
     ap.add_argument("--suite-dir", default=None, help="挂载外部题目套件目录（兼容标准 task.json 与公开/私有办公套件 task_manifest.json）")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
-                 "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot", "pilot-report"):
+    commands = ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
+                 "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot", "pilot-report")
+    if run_bench.TEST_ONLY:
+        import exchange
+        exchange.verify("test")
+        commands = ("doctor", "setup", "pre", "leakcheck", "suites")
+        ap.description = "DSH-Bench 精简测试包，使用 pre 作答，再用 exchange.py export 导出。"
+    for name in commands:
         sp = sub.add_parser(name)
         if name == "manifest":
             sp.add_argument("--add-workspaces", action="store_true", help="为新增题目登记工作目录哈希，保留已有题目校验值")
@@ -2471,6 +2493,11 @@ def main():
             sp.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
             sp.add_argument("--dry", action="store_true", help="只看结果，不改题单")
     a = ap.parse_args()
+    if run_bench.TEST_ONLY and a.cmd == "pre":
+        a.suite = a.suite or "agent-mini"
+        if a.suite not in exchange.SUITES or a.batch:
+            ap.error("精简测试包仅支持 --suite agent-mini 或 agent-focus")
+        a.suite = os.path.join(ROOT, "suites", a.suite + ".json")
     if a.config is not None:
         CONFIG = os.path.abspath(os.path.expanduser(a.config))
         if not os.path.isfile(CONFIG):

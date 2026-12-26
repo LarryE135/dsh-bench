@@ -90,7 +90,8 @@ def _grade_in_docker(tdir, cp, image=None, grader_version=None):
             "grading_id": gid, "grader_version": grader_version,
         }, ensure_ascii=False)
         cmd = [
-            "docker", "run", "--rm", "--name", name, "--network", "none",
+            # docker run needs -i to forward the in-memory payload to --stdin-grade.
+            "docker", "run", "--rm", "-i", "--name", name, "--network", "none",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
             *isolation.docker_user(), *grade.docker_resource_args(),
             "--tmpfs", f"/tmp:rw,size={grade.DOCKER_TMP_SIZE}",
