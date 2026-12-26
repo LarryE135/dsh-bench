@@ -59,6 +59,10 @@ def test_split_allowlist_and_equivalence(kits):
         assert sum("revision_prompt" in t for t in tasks) == (1 if ids == mini else 4)
         assert len({t["cluster"] for t in tasks}) == len(ids)
     assert "agent-focus" in cli(test, "suites", script="bench.py")
+    help_text = cli(test, "pre", "--help", script="bench.py")
+    assert "agent-mini" in help_text and "agent-focus" in help_text
+    assert "--batch" not in help_text and "--suite-dir" not in help_text
+    cli(test, "pre", "--suite", "agent-v6", script="bench.py", ok=False)
     cli(test, "grade", script="bench.py", ok=False)
     cli(test, "score", ok=False)
     cli(grader, "export", ok=False)

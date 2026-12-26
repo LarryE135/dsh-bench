@@ -96,6 +96,10 @@ def provider_failure(ev_path, err_path):
                 return f"{code or 'provider'} status={status or '-'}"
             if status is not None:
                 return None  # 400 等非瞬时错误；不能凭错误说明中的数字/片段重试。
+            if (code == "MALFORMED_RESPONSE" and
+                    error.get("message") == "DeepSeek Messages stream: message_stop without settled blocks and stop reason"):
+                # The stream ended before its content blocks were closed. Do not retry model output errors.
+                return code + ": " + error["message"]
             text = f"{code or ''}: {error.get('message') or ''}"
         elif isinstance(error, str):
             text = error

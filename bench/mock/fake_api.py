@@ -63,6 +63,7 @@ class H(BaseHTTPRequestHandler):
             send({"type": "content_block_stop", "index": i})
         send({"type": "content_block_start", "index": n_tools, "content_block": {"type": "text", "text": ""}})
         send({"type": "content_block_delta", "index": n_tools, "delta": {"type": "text_delta", "text": "done"}})
+        send({"type": "content_block_stop", "index": n_tools})
         send({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
               "usage": {"output_tokens": out, "input_tokens": miss, "cache_read_input_tokens": hit}})
         send({"type": "message_stop"})

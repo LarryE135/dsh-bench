@@ -202,7 +202,8 @@ def cmd_doctor(a):
     # 平台是实验条件。桌面端（Windows）与 WSL 的编程题得分常有差距，主要来自 agent 手边的工具链
     # （有没有 python/pytest/node/git、默认 shell、默认编码），所以这里用“清洗后的评测环境”实际探一遍。
     host = isolation.host_platform(cfg)
-    row(True, f"运行平台：{host}（写进每条结果的 host 字段；不同平台的结果请分开出报告：report --platform {host}）")
+    row(True, f"运行平台：{host}" if run_bench.TEST_ONLY else
+        f"运行平台：{host}（写进每条结果的 host 字段；不同平台的结果请分开出报告：report --platform {host}）")
     try:
         env = isolation.clean_env(cfg, isolation.dsh_home(cfg), leakcheck.RX)
         for name, cmd in (("python", ["python", "--version"]), ("pytest", ["python", "-m", "pytest", "--version"]),
@@ -220,6 +221,8 @@ def cmd_doctor(a):
         row(None, f"没能探测 agent 工具链：{ex!r}"[:120])
     for mod, why in (("openpyxl", "表格题判分"), ("pytest", "Python 编程题判分"),
                      ("yaml", "预设保真检查（pyyaml）"), ("matplotlib", "评分卡画图（可选）")):
+        if run_bench.TEST_ONLY and mod == "matplotlib":
+            continue
         try:
             __import__(mod); row(True, f"Python 包 {mod}")
         except ImportError:
@@ -242,6 +245,7 @@ def cmd_doctor(a):
         for d in (os.path.expanduser(os.environ.get("DSH_HOME", "~/.dsh")), isolation.dsh_home(cfg, cfg.get("isolation") == "docker"))
     )
     row(True if has_key else None, f"模型凭据 {key_env}（provider={spec['kind']}，环境变量或 DSH_HOME/.credentials.yaml / .env）",
+        f"作答前请设置环境变量 {key_env}" if run_bench.TEST_ONLY else
         f"没找到也可能存在网页设置里；smoke 步骤会实际验证。设置方法：环境变量 {key_env}=...")
     soff = shutil.which("soffice") or shutil.which("libreoffice")
     row(True if soff else None, "LibreOffice（可选：表格题里 agent 只写公式没存结果时用来重算）", "不装也能跑；题面已要求写数值")
@@ -1486,9 +1490,7 @@ def _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks):
                 if err_r:
                     print(f" {BAD} 自动评分后仍有 {len(err_r)} 份答卷存在 grader_error（例如 {err_r[0]}）。")
                 return False
-        elif mode == "manual" and run_bench.TEST_ONLY:
-            print("\n作答完成。用 python bench/exchange.py export --suite <本次题单> --out answers.zip 导出答卷。")
-        elif mode == "manual":
+        elif mode == "manual" and not run_bench.TEST_ONLY:
             print(f"\n作答完成，尚未评分。评分：python bench/bench.py grade --runs {os.path.basename(out_dir)}（可以在另一台工具齐全的机器上做）")
         return True
     if bad and mode == "inline" and any(k in ("ok", "work_missing") or outcomes.FAILURE.fullmatch(str(k)) for k in bad):
@@ -1787,8 +1789,13 @@ def cmd_pre(a):
             print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
             return 2
     cfg = gated(cfg, a)
-    return 0 if run_slots(cfg, [(cfg.get("base_arm") or "std", r) for r in split_reps(reps, a.slots or len(reps))], split,
-                          os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir) else 1
+    ok = run_slots(cfg, [(cfg.get("base_arm") or "std", r) for r in split_reps(reps, a.slots or len(reps))], split,
+                   os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir)
+    if ok and run_bench.TEST_ONLY and not a.plan:
+        suite = os.path.splitext(os.path.basename(a.suite))[0]
+        config_arg = f' --config "{CONFIG}"' if a.config else ""
+        print(f"\n作答完成。导出答卷请运行 python bench/exchange.py export --suite {suite}{config_arg} --out {suite}.zip")
+    return 0 if ok else 1
 
 
 def cmd_pilot_report(a):
@@ -2296,7 +2303,8 @@ def cmd_suites(a):
     if not rows:
         print("没有找到任何套件（suites/*.json）。")
         return 1
-    print("== 可用分级套件（用于 pre / stage1 / stage2 / interim / report 的 --suite 参数）")
+    print("== 精简题单（使用 pre --suite 选择，默认 agent-mini）" if run_bench.TEST_ONLY else
+          "== 可用分级套件（用于 pre / stage1 / stage2 / interim / report 的 --suite 参数）")
     for r in rows:
         dims = " / ".join(f"{k}:{v}" for k, v in sorted(r["dims"].items()))
         lics = "，".join(f"{k}:{v}" for k, v in sorted(r["licenses"].items()))
@@ -2421,7 +2429,8 @@ def main():
     global CONFIG
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None, help="指定配置文件路径（默认仓库根目录 config.json）")
-    ap.add_argument("--suite-dir", default=None, help="挂载外部题目套件目录（兼容标准 task.json 与公开/私有办公套件 task_manifest.json）")
+    if not run_bench.TEST_ONLY:
+        ap.add_argument("--suite-dir", default=None, help="挂载外部题目套件目录（兼容标准 task.json 与公开/私有办公套件 task_manifest.json）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     commands = ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
                  "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot", "pilot-report")
@@ -2434,7 +2443,7 @@ def main():
         sp = sub.add_parser(name)
         if name == "manifest":
             sp.add_argument("--add-workspaces", action="store_true", help="为新增题目登记工作目录哈希，保留已有题目校验值")
-        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot", "pilot-report"):
+        if not run_bench.TEST_ONLY and name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot", "pilot-report"):
             sp.add_argument("--suite-dir", dest="sub_suite_dir", default=None, help="挂载外部题目套件目录")
         if name in ("pre", "smoke", "stage1", "stage2"):
             sp.add_argument("--plan", action="store_true", help="仅作本地预检、统计待作答数，不探测上游、不作答、不评分（需已 setup）")
@@ -2457,12 +2466,15 @@ def main():
             sp.add_argument("--slots", type=int, default=0, help="并行槽数，默认每个重复一个槽")
         if name in ("stage1", "stage2"):
             sp.add_argument("--only", nargs="+", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
-        if name in ("pre", "stage1", "stage2", "interim", "report", "snapshot", "pilot-report"):
+        if run_bench.TEST_ONLY and name == "pre":
+            sp.add_argument("--suite", choices=exchange.SUITES, default="agent-mini",
+                            help="默认 agent-mini，改为 agent-focus 可补齐到 8 题")
+        elif name in ("pre", "stage1", "stage2", "interim", "report", "snapshot", "pilot-report"):
             sp.add_argument("--suite", required=name == "pilot-report", help="套件名或题单路径（如 agent-v3-pilot / agent-v3 / agent-challenge / v1-core）")
         if name == "pilot-report":
             sp.add_argument("--experiment", help="选择 runs_pre 里的基准臂实验")
             sp.add_argument("--json", action="store_true", help="输出 JSON，始终只读预跑结果，不改题单")
-        if name in ("pre", "stage1", "stage2"):
+        if not run_bench.TEST_ONLY and name in ("pre", "stage1", "stage2"):
             sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6）")
         if name == "grade":
             sp.add_argument("--runs", default=None, help="只评某个目录：runs_smoke / runs_pre / runs；默认三个都评")
@@ -2494,9 +2506,6 @@ def main():
             sp.add_argument("--dry", action="store_true", help="只看结果，不改题单")
     a = ap.parse_args()
     if run_bench.TEST_ONLY and a.cmd == "pre":
-        a.suite = a.suite or "agent-mini"
-        if a.suite not in exchange.SUITES or a.batch:
-            ap.error("精简测试包仅支持 --suite agent-mini 或 agent-focus")
         a.suite = os.path.join(ROOT, "suites", a.suite + ".json")
     if a.config is not None:
         CONFIG = os.path.abspath(os.path.expanduser(a.config))

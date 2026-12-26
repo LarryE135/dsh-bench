@@ -69,6 +69,13 @@ python tools/check_split.py dist
 
 `pack_split.py` 按白名单派生测试包与评分包，并更新三份 ZIP 的校验清单。`check_split.py` 使用本地模拟服务，检查 4 题扩展到 8 题、续跑、导出、验卷和空答卷评分。CI 与发版工作流还会独立打包两次比对字节，构建 `docker/Grader.Dockerfile` 并以 `--docker` 在断网容器内走完演练。
 
+CI 的 Python 3.12 任务还会用真实 DSH CLI 校验默认 Standard 预设，并检查计划预览和重复运行是否产生额外请求。本机已安装 DSH 0.2.2-rc.5 和 Docker 时，可按以下命令复验。模型请求只发往本地模拟服务。
+
+```sh
+docker build -f docker/Grader.Dockerfile -t localhost/dsh-grader:1 docker
+python tools/check_split.py dist --dsh --docker
+```
+
 **CI 实际跑什么（`.github/workflows/ci.yml`）**：
 
 - `package`（Ubuntu，Python 3.9/3.12 矩阵）：`compileall`、`check_package.py --versions-only`、`check_tasks.py`、`check_package.py`、`leakcheck.py`、`encoding_check.py` 与 `audit_*_exec.py`、`pytest -q tests/`；Python 3.12 额外实际执行两次 `tools/pack_package.py --sha256` 并用 `cmp`/`sha256sum -c`/`check_package.py --zip` 校验确定性与包结构（详见 `tests/test_audit_remediation_meta.py`）。

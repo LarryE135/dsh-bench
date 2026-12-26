@@ -9,7 +9,9 @@ python bench/bench.py suites
 python bench/bench.py doctor
 ```
 
-首次运行会生成 `config.json`。默认用 DeepSeek 官方接口和 `DEEPSEEK_API_KEY`。请根据实际服务调整模型、供应商和推理档位，密钥通过环境变量提供。默认 `std` 单臂、单遍、单槽。保留 `grading=manual`。首次配置会安装依赖，预检不会向上游发送作答请求。
+首次运行 `doctor` 会生成 `config.json`。默认用 DeepSeek 官方接口和 `DEEPSEEK_API_KEY`。请根据实际服务调整模型、供应商和推理档位，密钥通过环境变量提供。默认 `std` 单臂、单遍、单槽。保留 `grading=manual`。若默认端口被占用，修改 `arms.std.proxy_port` 后重跑体检。
+
+本版在 DSH 0.2.2-rc.5 上验证了 Standard 预设。`setup` 会检查同版出厂配置和本机请求路由，预览不发送付费请求。使用独立测试账号或虚拟机。默认 `env` 模式下被测程序能访问当前账号的文件，`setup` 还会把已有的 DSH 凭据复制到专用目录。不要分享这些目录。
 
 ```sh
 python bench/bench.py setup
@@ -23,6 +25,14 @@ python bench/bench.py pre --suite agent-mini --max-new 4
 python bench/exchange.py export --suite agent-mini --out mini.zip
 ```
 
-要扩展到 8 题，保留原配置和 `runs_pre`，将两条命令中的题单改为 `agent-focus`，输出改为 `focus.zip`。先用 `--plan` 确认只剩 4 份，同一实验下会复用已完成的题。换模型、修改插件或变更题目会改变复用条件。配置多遍时请按实际待作答数调整限额。自定义配置需给导出命令传相同的 `--config`。
+要扩展到 8 题，保留原配置和 `runs_pre`，先用 `--plan` 确认只剩 4 份。同一实验下会复用已完成的题。
+
+```sh
+python bench/bench.py pre --suite agent-focus --plan
+python bench/bench.py pre --suite agent-focus --max-new 4
+python bench/exchange.py export --suite agent-focus --out focus.zip
+```
+
+换模型、修改插件或变更题目会改变复用条件。配置多遍时请按实际待作答数调整限额。如果本地已有多次实验，导出时用 `--experiment` 指定计划中显示的实验标识。自定义配置时，作答命令把 `--config 路径` 放在 `pre` 前，导出命令放在 `export` 后。
 
 只把导出的 ZIP 交给评分方。里面包含模型名、实验标识、题目与交付文件、状态、用时等必要字段。不会复制会话、请求日志、配置和工作区。交付文件本身由模型生成，外发前请检查内容。保留本地账本供复核用量。

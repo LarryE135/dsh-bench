@@ -536,6 +536,36 @@ def test_r09_setup_passes_config_to_fidelity():
     assert '"--config", CONFIG, "--dsh-version"' in src
 
 
+def test_factory_services_must_match_independent_profile(tmp_path):
+    clean = ("- id: timer\n  name: factory-timer\n  config: {interval: 5}\n"
+             "- id: session-log-deepseek\n  name: logger\n")
+    cli = tmp_path / "factory.py"
+    dump = clean + "- id: agent\n- id: data\n- id: tool-web\n"
+    cli.write_text(
+        "import os, sys\nfrom pathlib import Path\n"
+        "assert not list(Path(os.environ['DSH_HOME']).iterdir())\n"
+        "assert sys.argv[1:] == ['--profile','clean','--from-default-profile','headless','--dump-config']\n"
+        f"print({dump!r})\n",
+        encoding="utf-8")
+    cfg = {"dsh_command": [sys.executable, str(cli)], "env": {"DSH_HOME": str(tmp_path)}}
+    factory = pf.factory_headless_rows(cfg)
+    actual = clean + "  config: {enabled: false}\n"
+    assert not pf.compare({}, actual, {}, factory=factory)["mismatch"]
+    for changed, rid in (
+        (actual.replace("factory-timer", "replacement"), "timer"),
+        (actual.replace("interval: 5", "interval: 6"), "timer"),
+        (actual + "- id: new-plugin\n", "new-plugin"),
+        (actual.replace("false", "true"), "session-log-deepseek"),
+        (actual.replace("false", "0"), "session-log-deepseek"),
+        (clean, "session-log-deepseek"),
+    ):
+        assert [r for r, _ in pf.compare({}, changed, {}, factory=factory)["mismatch"]] == [rid]
+    assert pf.compare({"timer": {"config": {"interval": 9}}}, actual, {}, factory=factory)["mismatch"]
+    cli.write_text("print('- id: timer')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="headless"):
+        pf.factory_headless_rows(cfg)
+
+
 def test_r18_absent_allow_is_separate_from_allow():
     prows = {"tool-office": {"id": "tool-office"}}
     dump = DUMP_HEAD
@@ -1014,6 +1044,10 @@ def test_recheck_pinned_stage_rejects_shared_tag_and_accepts_timeout_without_res
 @pytest.mark.parametrize('event, expected', [
     ({'type': 'final', 'reason': {'kind': 'error', 'error': {
         'code': 'TRANSPORT', 'message': 'DeepSeek Messages transport failed'}}}, 'provider_error'),
+    ({'type': 'final', 'reason': {'kind': 'error', 'error': {
+        'code': 'MALFORMED_RESPONSE', 'message': 'DeepSeek Messages stream: message_stop without settled blocks and stop reason'}}}, 'provider_error'),
+    ({'type': 'final', 'reason': {'kind': 'error', 'error': {
+        'code': 'MALFORMED_RESPONSE', 'message': 'invalid tool argument'}}}, 'exit1'),
     ({'type': 'final', 'reason': {'kind': 'error', 'error': {'code': 'INVALID_REQUEST', 'status': 400}}}, 'exit1'),
     ({'type': 'tool_result', 'data': {'status': 503, 'output': 'too many requests'}}, 'exit1'),
     ({'type': 'final', 'text': 'TRANSPORT: too many requests'}, 'exit1'),

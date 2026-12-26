@@ -67,7 +67,8 @@ jobs:
             cmp "${OUT_A%.zip}-$role.zip" "${OUT_B%.zip}-$role.zip"
           done
           docker build -f docker/Grader.Dockerfile -t localhost/dsh-grader:1 docker
-          python tools/check_split.py "$(dirname "$OUT_A")" --docker
+          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+          PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH" python tools/check_split.py "$(dirname "$OUT_A")" --dsh --docker
           (cd "$(dirname "$OUT_A")" && sha256sum -c SHA256SUMS.txt)
           python tools/check_package.py --zip "$OUT_A"
 

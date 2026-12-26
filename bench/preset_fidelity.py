@@ -21,7 +21,7 @@
   python preset_fidelity.py --arm std --preset standard --dump ../runs/_setup/std.dump.txt
   python preset_fidelity.py --arm v3-5 --preset flash-lean-ptc-v3-5 --preset-file <presets/flash-lean-ptc-v3-5.patch.yml> --dump ...
 """
-import argparse, json, os, re, subprocess, sys
+import argparse, json, os, re, subprocess, sys, tempfile
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -242,6 +242,22 @@ def presets_dump(cfg, path, dsh_version=None):
     return p.stdout
 
 
+def factory_headless_rows(cfg):
+    """读取同一 CLI 在独立目录生成的出厂配置，不安装实验插件，不加载实验覆盖层。"""
+    import run_bench
+    cmd = run_bench.resolve_dsh(cfg) + ["--profile", "clean", "--from-default-profile", "headless", "--dump-config"]
+    with tempfile.TemporaryDirectory(prefix="wh-") as home:
+        env = {**os.environ, **(cfg.get("env") or {}), "DSH_HOME": home, "DSH_TELEMETRY_MODE": "DISABLED"}
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+        except (OSError, subprocess.SubprocessError) as ex:
+            raise ValueError(f"无法读取出厂 headless 配置：{ex}") from ex
+    rows = {rid: parse_entry(lines) for rid, lines in split_rows(p.stdout).items()}
+    if p.returncode or len(rows) < 5 or any("__parse_error__" in row for row in rows.values()):
+        raise ValueError(f"出厂 headless 配置不可用（退出码 {p.returncode}，{len(rows)} 行）")
+    return rows
+
+
 def find_preset_file(preset_id, cfg=None, arm=None):
     """flash 预设由 dsh-flash-presets 插件随包提供，不在 web profile 的 dump 里（dump 只有 4 个内置预设）。
     审计 R-09：只在**这一臂自己的 profile** 的 node_modules 下找（cfg.dsh_home + 该臂 profile），
@@ -443,7 +459,8 @@ def config_diffs(pc, hc):
     return diffs
 
 
-def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None, dsh_version=None):
+def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None,
+            dsh_version=None, *, factory=None):
     drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
@@ -515,7 +532,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                 pc = dict(pc, retainTail=cond_rt)
         judge(rid, diffs + config_diffs(pc, hc))
     # 审计 RT-06：双向比对——合成配置里多出预设没有的行不能静默通过。
-    # 已停用的多出行只记录（extra-disabled）；启用着的、且不在 EQUIV/runner 基础行白名单里的行判 mismatch。
+    # 预设只列出部分插件。其余启用行要逐项核对同版 CLI 的无插件、无覆盖层出厂配置。
     if "persona" not in prows:
         sp = (drows.get("system-prompt") or {}).get("config") or {}
         bad_persona = []
@@ -533,6 +550,17 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         if eff_disabled(dr.get("disabled"), is_win) is True:
             buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
             continue
+        base = (factory or {}).get(rid)
+        if base is not None and "__parse_error__" not in base:
+            reason = "与同版出厂 headless 配置一致"
+            if rid == "session-log-deepseek":
+                # common.patch.yml 必须关闭上传，不能把未覆盖的出厂值判为通过。
+                base = dict(base, config={**(base.get("config") or {}), "enabled": False})
+                reason = "公共覆盖层已关闭会话日志上传，其余设置与出厂一致"
+            # 避免把数值 0 与 YAML false 当作相同配置。
+            if json.dumps(dr, sort_keys=True) == json.dumps(base, sort_keys=True):
+                buckets["aligned"].append((rid, reason))
+                continue
         buckets["mismatch"].append((rid, "合成配置多出预设没有的启用行（headless base/覆盖层带来的配置漂移）"))
     return buckets
 
@@ -578,8 +606,10 @@ def main():
     text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
     prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
     try:
+        # 离线传入预设文件时可能没有 DSH，仍然严格拒绝未经核实的额外启用行。
+        factory = None if a.preset_file else factory_headless_rows(cfg)
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
-                          policy["factory_persona_prefix"], dsh_version=ver)
+                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory)
     except ValueError as ex:
         print(f"预设解析失败：{ex}")
         return 2
