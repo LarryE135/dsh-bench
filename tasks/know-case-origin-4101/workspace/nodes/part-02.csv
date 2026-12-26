@@ -1,0 +1,13 @@
+﻿node_id,kind,hs_code,country,exw_cents,wholly_obtained,procs
+M09,raw,280122,E,349,1,-
+P09,prod,500130,A,4028,0,weave
+P97,prod,850199,A,1150,0,solder
+M95,raw,730210,X,300,0,-
+SUB06,sub,850183,A,1548,0,solder
+M08,raw,390139,C,418,1,-
+M03,raw,840162,A,96,1,-
+M13,raw,500141,X,126,0,-
+P04,prod,390139,B,4300,0,assemble
+P03,prod,390198,E,1573,0,solder
+M14,raw,850140,D,384,1,-
+P12,prod,500167,D,1946,0,assemble

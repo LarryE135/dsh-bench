@@ -20,6 +20,8 @@ TEMPLATE_OF = {"mcq": "choice", "exact_int": "integer", "lcb_stdio": "algo_stdio
 def template_name(task):
     if task.get("prompt_raw"):
         return None
+    if task["grader"] == "ssb_cells" and task.get("batch") in ("agent_v3", "agent_v4", "agent_v5", "agent_v6"):
+        return "workbook"
     return TEMPLATE_OF.get(task["grader"], "office" if task["grader"].startswith("self_o_") else None)
 
 
@@ -84,6 +86,17 @@ def render(task):
     deliver = _read(tpl).format(**v) if tpl else "请按上方任务说明交付全部指定文件；完成后简短确认即可。"
     minutes = max(1, round(task.get("timeout_s", 1200) / 60))
     return _read("common").format(minutes=minutes, body=body, deliver=deliver)
+
+
+def revision(task):
+    """Render separately. The first command must never contain the update."""
+    if "revision_prompt" not in task:
+        return None
+    text = task["revision_prompt"]
+    if (task["grader"] != "self_json_strict" or task.get("prompt_raw")
+            or not isinstance(text, str) or not text.strip()):
+        raise ValueError("两次交付需要 self_json_strict 和非空追加指令")
+    return render(dict(task, prompt=text))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""多维能力评分卡：把各臂的逐题结果算成 10 个能力轴的分数，画成雷达图 + “相对标准”的分差图，并输出表格。
+"""多维能力评分卡：包含 11 个能力轴，按各臂实际覆盖的轴计分，画成雷达图 + “相对标准”的分差图，并输出表格。
 
 用法：
     python scorecard.py --runs runs --base std --out scorecard            # 生成 scorecard.png / .md / .json
@@ -50,6 +50,7 @@ AXES = [  # (轴名, 所属维度, 判定函数：根据 task_id 前缀)
     ("长文阅读", "长任务注意力", "long-lb2-"),
     ("仓库检索", "长任务注意力", "long-needle-"),
     ("长链路执行", "长任务注意力", "long-chain-"),
+    ("跨文件重建", "长任务注意力", "long-evidence-"),
 ]
 DIMS = ["编程", "日常办公", "知识", "长任务注意力"]
 EXTERNAL = "外部套件"
@@ -57,6 +58,8 @@ SEED = 20261103
 
 
 def axis_of(tid):
+    if tid.startswith("code-algo-"):
+        return "算法编程"
     for name, dim, pre in AXES:
         if tid.startswith(pre):
             return name
@@ -387,7 +390,7 @@ def main():
     ap.add_argument("--pre-experiment", help="难度加权所用的独立预跑实验标识")
     ap.add_argument("--font", default=None); ap.add_argument("--demo", action="store_true")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（与 analyze.py 口径一致）")
-    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1，与 analyze.py 口径一致）")
+    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6，与 analyze.py 口径一致）")
     ap.add_argument("--suite", default=None, help="只统计某个套件的题（与 analyze.py 口径一致）")
     ap.add_argument("--suite-dir", help="只统计与当前题库指纹匹配的成绩")
     ap.add_argument("--experiment", help="选择实验标识，旧记录可用 legacy")

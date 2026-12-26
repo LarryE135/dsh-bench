@@ -1,0 +1,14 @@
+{
+ "task_id": "code-algo-tandem-0",
+ "cluster": "code-algo-tandem",
+ "dimension": "编程",
+ "batch": "agent_v6",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "tandem",
+ "source": "自建算法",
+ "source_id": "algo/tandem#0",
+ "license": "自建（CC0）",
+ "grader": "lcb_stdio",
+ "prompt": "从字幕流中取多个窗口，找出每个窗口里恰好重复一次的字串。第一行 n q，第二行一个只含小写英文字母的长为 n 的字符串。随后 q 行，每行两个整数 l r，表示下标从 1 开始、两端都包含的窗口。\n每个窗口独立统计。考虑所有非空连续字串，按内容去重。保留在窗口内恰好有两个不同起点的字串，要求两次出现都完整落在窗口内，允许重叠，窗口外的出现不计。一个字串长度记作 h，两个起点之差的绝对值记作 d。\n按询问顺序每行输出三个空格分隔的十进制整数，依次为保留的不同字串数、它们的 h 之和、它们的 h*d 之和。均不取模。没有时输出 0 0 0。例如 aaaa 整段只有 aaa 合格。\n1≤n≤12800，1≤q≤24000，1≤l≤r≤n。只用 Python 标准库。样例见 example.in 和 example.out。"
+}

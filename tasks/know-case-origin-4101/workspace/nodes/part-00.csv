@@ -1,0 +1,14 @@
+﻿node_id,kind,hs_code,country,exw_cents,wholly_obtained,procs
+P92,prod,500199,A,1000,0,weave
+M02,raw,500164,B,103,1,-
+P00,prod,730190,E,2240,0,assemble
+SUB01,sub,840193,C,1856,0,forge
+P01,prod,840149,C,2403,0,solder
+SUB04,sub,730120,X,1605,0,refine
+SUB08,sub,730114,A,1639,0,assemble
+M96,raw,280310,D,200,1,-
+M11,raw,280118,E,172,1,-
+P91,prod,840199,A,1000,0,forge
+SUB03,sub,850188,D,1054,0,assemble
+P93,prod,850199,A,1150,0,solder
+P06,prod,280123,B,1789,0,solder

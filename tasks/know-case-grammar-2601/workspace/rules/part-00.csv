@@ -1,0 +1,8 @@
+﻿id,out,left,right,cost
+R21,C,C,C,0
+R28,A,S,C,0
+R17,B,C,A,0
+R11,A,B,B,1
+R23,S,C,S,2
+R27,B,S,B,1
+R06,S,A,S,1

@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-stream-0",
+ "license": "自建（CC0）",
+ "batch": "agent_v2",
+ "role": "suite",
+ "dimension": "编程",
+ "source": "自建工程维护",
+ "source_id": "repo/stream#0",
+ "stratum": "stream",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_stream.py"
+ ],
+ "prompt": "计量服务从多个分区合并读数。夜间回放会重复入账，部分窗口提前封口，从 JSON 断点恢复后也与一次性执行不一致。 需求和边界条件见 docs/contract.md。请保留公开接口，修复 meter/ 中的实现，并运行 python -m unittest discover -s tests 核验。",
+ "timeout_s": 1800
+}

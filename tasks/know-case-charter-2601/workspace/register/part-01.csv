@@ -1,0 +1,15 @@
+﻿id,area,kind,start,end,published,tier,action
+R14,SA,b,40,132,9,0,issue
+R16,NB,*,37,96,32,2,deny
+R34,NA,b,32,81,30,2,issue
+R46,SA,*,9,77,26,2,issue
+R04,SA,*,47,75,30,0,issue
+R15,N,*,50,120,25,2,defer
+R05,*,*,42,81,56,2,deny
+R52,N,a,7,66,64,2,deny
+R26,NB,b,14,62,12,1,defer
+R60,SB,*,13,93,9,0,defer
+R49,SB,*,7,37,66,0,defer
+R50,SA,b,11,97,22,1,deny
+R20,NA,b,20,83,41,0,deny
+R18,*,b,0,44,19,1,deny

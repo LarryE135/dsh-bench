@@ -63,12 +63,20 @@ def extract_usage(obj, acc):
         d = u.get("completion_tokens_details") or {}
         if isinstance(d, dict) and type(d.get("reasoning_tokens")) is int:
             acc["reasoning_tokens"] = d["reasoning_tokens"]
-    for ch in (obj.get("choices") or []) if isinstance(obj, dict) else []:
+    choices = (obj.get("choices") or []) if isinstance(obj, dict) else []
+    for ch in choices:
+        if len(choices) > 1 or ch.get("index", 0) != 0:
+            acc["multiple_choices"] = True
         tc = (ch.get("delta") or ch.get("message") or {}).get("tool_calls") or []
-        for t in tc:
-            acc.setdefault("_tool_idx", set()).add(t.get("index", t.get("id")))
+        for pos, t in enumerate(tc):
+            # SSE 参数分片共用同一 index。非流式消息有时只给 id。
+            acc.setdefault("_tool_idx", set()).add(t.get("index", t.get("id", pos)))
     if isinstance(obj, dict) and obj.get("type") == "content_block_start" and (obj.get("content_block") or {}).get("type") == "tool_use":
         acc.setdefault("_tool_idx", set()).add(obj.get("index"))
+    if isinstance(obj, dict) and obj.get("type") == "message":
+        for pos, block in enumerate(obj.get("content") or []):
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                acc.setdefault("_tool_idx", set()).add(pos)
 
 
 def derived_fields(acc):

@@ -26,6 +26,12 @@
 
 ### 集成
 
+- 新增 [`agent-v6` 应用挑战](docs/agent-v6.md)。8 题覆盖四个维度，含四道两轮交付和六类可换种子的文件题。随包增至 224 题，保留既有题单和判分口径。
+- 新增 [`agent-v5` 应用挑战](docs/agent-v5.md)。8 题覆盖四个维度，包含授权函两轮修订、口述记录辨析和 Excel 续页工具。随包增至 216 题，原题单不变。提供四类文件任务的数据轮换和独立复核。
+- **DSH-Bench 两轮衔接与高难边界挑战（`agent_v4`）**。新增 8 道 `agent_v4` 原创题（每维度 2 题，含 3 道两轮交付衔接任务、6 模块 MVCC/SSI 事务引擎、改进的深递归表达式引擎与免费绕行换乘边界题），随包 208 道；新增两轮交付封存模块 `bench/handoff.py` 与 `suites/agent-v4.json`。详见[设计说明](docs/agent-v4.md)。
+- **DSH-Bench 多阶段交付**。新增 18 道 `agent_v3` 原创题，随包 200 道。增加 8、18、32 题嵌套题单、12 道文件题的种子生成器与新增工作目录索引。升级后重新 setup。详见[运行说明](docs/agent-challenge.md)。
+- **DSH-Bench 长程工具任务**。新增 `agent_v2` 原创题 12 道，`agent-pilot` 8 题和 `agent-hard` 32 题固定套件，原五套题单不变。`pilot-report` 只使用基准臂预跑，列出逐题表现、运行失败与费用估算。报告区分多调用响应和实际执行并发。题库摘要已变，升级后请重新 `setup`。详见[设计与验证](docs/agent-hard.md)。
+
 - **2026-12-21 记忆插件跨会话评测最终定稿报告、主榜图与 P0/P1 关键测试数据归档（`mem-lab`）**：归档经多轮独立复核通过的 28 页综合技术报告（[Word 正式版](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.docx)、[PDF 校样](mem-lab/reports/2026-12-21/final-report/20款AI_Agent记忆插件跨会话基准评测技术报告_综合核验优化版.pdf)、[图文 Markdown](mem-lab/reports/2026-12-21/final-report/REPORT.zh-CN.md) 与 8 张 324 DPI 高分图表及 `verified.json` 离线复算数据）；补齐支撑主榜与分题型/预算/遍历/定速分析的 [P0 跨会话 20 款全景基线关键数据](mem-lab/reports/2026-12-21/README.md#二p0-跨会话-20-款全景基线关键测试数据p0-baseline)（`xs_rankings.csv`、`types.csv`、`xa_comparison.csv`、`budgets.csv`、`timing.csv`、`batches.csv`、`counts.json`、`jobs.csv`、`final-checksums.json`）；在根目录 [README.md](README.md)、[mem-lab/RESULTS.zh-CN.md](mem-lab/RESULTS.zh-CN.md) 与 [2026-12-21 归档总览](mem-lab/reports/2026-12-21/README.md) 直接挂出主榜双条形图 `leaderboard.png` 并严守 P0/P1 不跨轮拼接口径。
 
 - **2026-12-21 记忆插件 P1 定向复测修复与 102 组双封存归档（`mem-lab`）**：围绕独立复核与实机执行暴露的问题落地六项协议与桥接修复——新增 `xc06` 无撤回对照与全 5 次后测跨题残留扫描并单列 `deletion_receipt`；`recheck/protocol.py` 增加跨档公共前缀交集裁切消除短档末尾元数据碎片；`recheck/retest.py` 与 `panel.py`/`pipeline.py` 按 `(request, review_context, response_seal)` 联合哈希绑定盲评单元（100% 1-to-1 绑定）；`recheck/native_receipts.py` 与 `diagnostics.py` 显式区分 `written/ack_only/event_only/skipped` 写回执并核验原生引擎逐次 API 回执与 Suzu 维护计数；`recheck/controls.py` 去除 MemU 补字与 ROFM 模拟计量、修复 Suzu `未找到` 子串过滤与重试复用单次 `prepareCall` 缺陷，新增 Meow/Dot 事件路径与 60 轮长历史对照（28 组）及灵枢合成同库隔离探针 `sh07`；`campaign.py`/`pipeline.py` 支持 `--base` 双封存零改动继承补跑；CI 纳入 `recheck.test_campaign`。同步归档 [2026-12-21 P1 102 组脱敏报告与汇总数据](mem-lab/reports/2026-12-21/README.md)，更新 [阶段性结论](mem-lab/RESULTS.zh-CN.md) 与 [审计修复记录](docs/audit-2026-12-21-p1.md)。

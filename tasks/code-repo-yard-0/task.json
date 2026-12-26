@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-yard-0",
+ "role": "suite",
+ "batch": "agent_v3",
+ "stratum": "yard",
+ "dimension": "编程",
+ "license": "自建（CC0）",
+ "source": "自建工程维护",
+ "source_id": "repo/yard#0",
+ "timeout_s": 1800,
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_yard.py"
+ ],
+ "prompt": "堆场内的车会在窄道对穿或抢占同一装卸位。请替换逐车寻路，返回所有车同步执行的最优计划。 请读 docs/contract.md 和 docs/operations.md，修复 yard/ 中的实现，保留公开入口，用 python -m unittest discover -s tests 验证。"
+}

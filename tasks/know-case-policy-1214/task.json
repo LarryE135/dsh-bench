@@ -1,0 +1,14 @@
+{
+ "task_id": "know-case-policy-1214",
+ "role": "suite",
+ "batch": "agent_v2",
+ "cluster": "know-case-policy",
+ "dimension": "知识",
+ "license": "自建（CC0）",
+ "source": "自建跨文件分析",
+ "source_id": "know-case-policy#1214",
+ "stratum": "policy",
+ "grader": "self_json_strict",
+ "timeout_s": 1800,
+ "prompt": "用 manual/ 中已生效的最新手册核验 requests.csv 的每笔申请。公告分散在 bulletins/ 中。输出 decisions 为 case 到 [处理动作,引用公告 id 或 null] 的映射。counts 为动作到次数的映射（仅正数）。请按申请当时可见的依据作答。 请写入当前目录的 result.json，顶层只含上述字段，数值用 JSON 数字，保留字符串编号的前导零。CSV 文件均为带 BOM 的 UTF-8。"
+}

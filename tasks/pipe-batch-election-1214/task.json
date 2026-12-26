@@ -1,0 +1,14 @@
+{
+ "task_id": "pipe-batch-election-1214",
+ "role": "suite",
+ "batch": "agent_v2",
+ "cluster": "pipe-batch-election",
+ "dimension": "日常办公",
+ "license": "自建（CC0）",
+ "source": "自建跨文件分析",
+ "source_id": "pipe-batch-election#1214",
+ "stratum": "election",
+ "grader": "self_json_strict",
+ "timeout_s": 1800,
+ "prompt": "汇总 polls/ 内全部票并按 rules.md 逐轮复核。每个 voter 只保留最大 rev，若 cancel=1 即撤回整票。输出 withdrawn 为撤回人数，winner 为当选字母，rounds 按轮次记录 [在场人到得票权重的对象,耗尽权重,出局字母]。票为零的在场人也要列，结束轮的出局字母写 null。 请写入当前目录的 result.json，顶层只含上述字段，数值用 JSON 数字，保留字符串编号的前导零。CSV 文件均为带 BOM 的 UTF-8。"
+}

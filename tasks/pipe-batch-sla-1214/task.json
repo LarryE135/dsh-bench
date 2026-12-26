@@ -1,0 +1,14 @@
+{
+ "task_id": "pipe-batch-sla-1214",
+ "role": "suite",
+ "batch": "agent_v2",
+ "cluster": "pipe-batch-sla",
+ "dimension": "日常办公",
+ "license": "自建（CC0）",
+ "source": "自建跨文件分析",
+ "source_id": "pipe-batch-sla#1214",
+ "stratum": "sla",
+ "grader": "self_json_strict",
+ "timeout_s": 1800,
+ "prompt": "根据 tickets.csv 核算每个工单的服务分钟数。时间为统一分钟坐标，所有区间均左闭右开。只计 opened 到 closed 中属于该团队 shifts.csv 排班且未被 holds/ 中该工单任一暂停区间覆盖的部分。超出 budget 才违约。输出 teams 为 [team,工单总数,违约数,服务分钟总和,P95] 行列表，团队升序。P95 对团队所有工单升序取第 ceil(0.95*n) 项（1 起算）。输出 worst 为超时最多的 12 笔违约 [id,超时分钟]，按超时降序再按 id 升序。zero 为服务分钟数为零的工单数。 请写入当前目录的 result.json，顶层只含上述字段，数值用 JSON 数字，保留字符串编号的前导零。CSV 文件均为带 BOM 的 UTF-8。"
+}

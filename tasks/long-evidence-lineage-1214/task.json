@@ -1,0 +1,14 @@
+{
+ "task_id": "long-evidence-lineage-1214",
+ "role": "suite",
+ "batch": "agent_v2",
+ "cluster": "long-evidence-lineage",
+ "dimension": "长任务注意力",
+ "license": "自建（CC0）",
+ "source": "自建跨文件分析",
+ "source_id": "long-evidence-lineage#1214",
+ "stratum": "lineage",
+ "grader": "self_json_strict",
+ "timeout_s": 1800,
+ "prompt": "按 protocol/ 的两份规范复盘 regions/ 中拆散的作业轨迹。输出 blocked 为不能交付的 trace 升序列表，slow 为交付成功者中最慢的 8 条 [trace,N31 完成时刻,关键路径节点列表]，按完成时刻降序再按 trace 升序，hits 为热点节点到频数的映射（只列正数），total_ms 为所有成功 trace 的 N31 完成时刻之和。 请写入当前目录的 result.json，顶层只含上述字段，数值用 JSON 数字，保留字符串编号的前导零。CSV 文件均为带 BOM 的 UTF-8。"
+}

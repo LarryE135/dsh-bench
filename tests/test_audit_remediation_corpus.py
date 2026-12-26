@@ -382,7 +382,7 @@ def _tag_vals(txt, tag):
 
 def test_cf03_all_xlsx_metadata_sanitized():
     items = _xlsx_names_bytes()
-    assert len(items) == 40, len(items)  # 20 个 workspace input + 20 个答案桶 golden
+    assert len(items) == 56, len(items)  # 20 对 SSB，五题各两个输入与一个金标，另有一个续页样本
     for label, raw in items:
         z = zipfile.ZipFile(io.BytesIO(raw))
         assert z.testzip() is None, label
@@ -694,7 +694,7 @@ def test_bucket_and_manifest_consistency():
     names = z.namelist()
     covered = {n.split("/", 1)[0] for n in names}
     tids = [p.name for p in TASKS.iterdir() if p.is_dir() and not p.name.startswith("_")]
-    assert len(tids) == 170 and covered == set(tids), (len(tids), len(covered))
+    assert len(tids) == 224 and covered == set(tids), (len(tids), len(covered))
     for tid in tids:
         assert not (TASKS / tid / "hidden").exists(), f"{tid} 明文 hidden/ 应已收回答案桶"
     # check_tasks 的 xlsx 脱敏门禁在真实题库上应为 0 问题

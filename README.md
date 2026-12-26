@@ -2,6 +2,10 @@
 
 **用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
+**新题预跑（开发版）**　[`agent-v6` 应用挑战](docs/agent-v6.md) 新增 8 题，考查限时程序、联动规则和修订追溯，含四道两轮交付。此前的 [`agent-v5`](docs/agent-v5.md)、[`agent-v4`](docs/agent-v4.md)、[`agent-v3`](docs/agent-challenge.md) 和更早题单全部保留。
+
+**第一批长程工具任务**　面向 DeepSeek V4.1 Flash 1214 一类模型，先用 `agent-pilot` 预跑 8 题，`pilot-report` 核查难度与费用，再用 `agent-hard` 做 32 题固定对照。见[设计依据、运行命令与结果解释](docs/agent-hard.md)。原五套题单保持不变。
+
 | 要评测什么 | 入口 | 从哪里开始 |
 |---|---|---|
 | 工具面、预设与插件的成本、耗时和正确率 | [DSH-Bench](bench/bench.py) | 在仓库根目录按下文运行 `run.sh` 或 `run.bat` |
@@ -19,7 +23,7 @@
 - **关键测试数据归档**：[2026-12-21 完整归档索引](mem-lab/reports/2026-12-21/README.md) · [P0 20 款跨会话主表 CSV](mem-lab/reports/2026-12-21/p0-baseline/xs_rankings.csv) · [P1 撤回配对明细 CSV](mem-lab/reports/2026-12-21/p1-focus/withdrawal.csv) · [离线交叉复算主数据 verified.json](mem-lab/reports/2026-12-21/final-report/verified.json)
 - **口径与边界**：上图为 **P0 同协议跨会话直查 65 题（256 / 1024 Token 双档）** 全景基线；**P1 102 组定向复验**（撤回配对、Meow/Dot 接入与 60 轮长历史、MemU/ROFM/Suzu 去干预直查、灵枢同库探针）独立呈现、不跨轮拼接总排名。全部 80 个撤回目标的物理删除回执均为 `0/80`（仅 OpenViking 唯一实现 4/4 有对照未再返回）；详见 [评测结论汇总](mem-lab/RESULTS.zh-CN.md)。
 
-- **题库规模 + 外部套件挂载**：170 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测），另 8 道 C-Eval 可本地抓回，完整题单 178 道，分 5 套预置分级套件（`quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：224 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6），另 8 道 C-Eval 可本地抓回，完整题单 232 道，分 13 套预置分级套件（`agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
@@ -237,7 +241,7 @@ dsh-bench/
 ├─ VERSION                当前版本号（唯一来源，README/Release 都以它为准）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
 ├─ configs/               场景配置模板（官方 API / 插件对照 / OpenAI / Anthropic / WB 网关）
-├─ suites/                分级套件定义（quick / v1-core / plugin-stress / permissive / full）
+├─ suites/                分级套件定义（agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
 ├─ mem-bench/             独立记忆基准（cli.py / lab.cmd）；指南见 mem-bench/docs/README.md
 ├─ mem-lab/               记忆插件实验桥、离线盲标工具及脱敏汇总
@@ -252,7 +256,7 @@ dsh-bench/
 │  ├─ analyze.py          配对统计：题级+簇级 bootstrap、按题符号检验、工具耗时归因与结构化 JSON 导出
 │  ├─ html_report.py      单文件零依赖交互式 HTML 报告（Pareto 前沿 / 能力轴 / 工具归因 / 分歧浏览器）
 │  ├─ outcomes.py         作答、评分和续跑共用的状态与账本规则
-│  ├─ scorecard.py        多维评分卡（10 轴雷达 + 分差图 + JSON；--adjust holm 做多重比较校正）
+│  ├─ scorecard.py        多维评分卡（多轴雷达 + 分差图 + JSON；--adjust holm 做多重比较校正）
 │  ├─ suites.py           分级套件与独立簇映射
 │  ├─ snapshot.py         冻结基线快照导出/加载
 │  ├─ check_tasks.py      题单 / tasks / 答案桶 / 套件 / 工作区哈希一致性校验
@@ -282,7 +286,7 @@ dsh-bench/
 ### 判分隔离与防改测试（canary）
 
 - **判分时的可见范围**：判分器按题把答卷副本放进临时目录；隐藏测试/真值不从候选可写磁盘读取。Python 单元测试由可信测试进程在内存加载隐藏测试，候选解答放在隔离子进程，经 JSON/句柄 RPC 代理调用；JS 6 道高信任题由可信 Node 主线程 + `worker_threads` worker 运行候选。测试断言、期望、报告与结果协议均在可信进程，候选 patch `unittest`、`globalThis.test` 或改写 JUnit/Jest 文件不影响成绩。宿主模式仍不隔离同一用户的任意文件读取权限，不要在日常账号下运行不可信插件或答卷。
-- **隔离分级（`detail.high_trust`）**：26 道单元测试题中 **21 道真隔离为高信任**（Python 15/19 + JS 6/7）；`grep`、`paasio`（同进程 mock/MagicMock 语义）与 JS `promises`（回调/定时器）以及用候选自己的类构造期望对象的 `dot-dsl`、`pov` 共 **5 道**保留诊断路径但标 `high_trust=false`（`isolation` 分别为 `in-process-legacy`、`in-process-hardened`、`rpc-worker-candidate-expected`）。`bench/outcomes.usable` 拒绝这些记录进入正式计分，`analyze` 会在报告 `meta.warnings` 与 Markdown 明确告警并排除，故它们不能伪造正式结论。
+- **隔离分级（`detail.high_trust`）**：30 道单元测试题中 **25 道真隔离为高信任**（Python 19/23 + JS 6/7）；`grep`、`paasio`（同进程 mock/MagicMock 语义）与 JS `promises`（回调/定时器）以及用候选自己的类构造期望对象的 `dot-dsl`、`pov` 共 **5 道**保留诊断路径但标 `high_trust=false`（`isolation` 分别为 `in-process-legacy`、`in-process-hardened`、`rpc-worker-candidate-expected`）。`bench/outcomes.usable` 拒绝这些记录进入正式计分，`analyze` 会在报告 `meta.warnings` 与 Markdown 明确告警并排除，故它们不能伪造正式结论。
 - **Docker 判分**：编程题的判分进程留在宿主机，被测代码在只挂判分临时目录（`/work`）的一次性断网容器里，由容器里的 `grade.py --exec-server` 逐个起进程、回传输出与用时；容器里没有 `/task` 和 `_answers.bin`。非代码题只读挂载脱敏后的 `/task`（无 `hidden/`、跳过点开头文件和目录链接），隐藏真值与 golden 经 stdin base64 进入容器内 `grade.py --stdin-grade` 内存，不再与交付物同容器可读。判分容器带 `--memory`/`--pids-limit`/`--cpus`/`--ulimit nofile,fsize` 与 `/tmp` tmpfs 限额；`/work` 是 bind mount，无 Docker 原生磁盘配额，依赖 `fsize`、tmpfs 与宿主存储驱动（见 `docker/README.md`）。宿主机判分可另设 `DSHB_GRADE_UID` 把被测进程换成另一个用户。
 - **哨兵用例（canary）与完整性**：单元测试型题目仍注入随机命名、随机字面量的哨兵（4 条必败、2 条必过）；RPC 模式另在每个候选用例快照 `unittest`/测试加载器/`builtins`/`sys.path` 等完整性，篡改记 `tampered` 判错。JSON 报告不再被信任为唯一成绩来源，父进程核对 token、预期用例集合、哨兵和协议一致性。Docker 非代码判分读取交付物前拒绝 symlink、硬链（`nlink != 1`）、非普通文件与目录外路径。
 - **超时**：超时用例的 detail 带 `timeout=true`、`elapsed_s`、`cpu_s`、`limit_s`；墙钟超时按整棵进程树 CPU 重跑一次：Windows 用 Job Object 聚合所有后代，POSIX 用 `wait4` rusage + `/proc` 后代采样；CPU 无法可靠统计（`cpu_unreliable=true`）时保守判超时，只有非超时、CPU 可靠且不超限才放行。慢机可用 `grade_time_scale` / `DSHB_GRADE_TIME_SCALE` / `grade_runs.py --time-scale` 放宽时限，系数用 `python bench/grade.py --calibrate` 测。
@@ -326,7 +330,7 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 - **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器。当前路由的密钥与 `cfg.env` 只以 `-e 名字` 经 docker CLI 进程环境传递（值不进 `docker run` argv）；`provider_config.extra_headers` 与带 userinfo 的 upstream 认证写入宿主私有 0600 临时文件并只读挂载进记账代理容器，`docker run` 命令行与容器 `Config.Args` 不含这些明文。仍不要分享容器环境、未经检查的运行日志或 `docker inspect` 输出。
 - **env 模式**：`clean_env` 按前缀剥离 `DSHB_*` / `DSHBENCH_*`；JS 题的 `node_modules` 链到一份只读副本，运行后核对指纹，被改动的运行记为 `nodekit_tampered`；`grading: inline` 会在公共临时目录解出明文答案，所以 env 模式下只允许 `max_parallel: 1`。
 - **预设保真放行表 `bench/fidelity_allow.yml`**：setup 的保真检查按实际 `dsh --version` 选一节（`versions` 通配），**一节都对不上就失败**（返回 2，不发通行证）——换 DSH 版本必须有人看过差异、在这个文件里加一节并逐条写理由（`reason`）和复核版本上限（`until`，DSH 版本命名空间）。每条 `allow` / `absent_allow` 的 `reason` 与 `until` 都是必填且 `until` 必须是合法 `X.Y.Z` 版本号：`tools/check_package.py` 的打包体检做静态校验，运行时 `load_policy` 在实际 DSH 版本达到或超过 `until` 时 fail-closed（抛错、不发通行证）。`allow` 放行“行在、取值不同”（可逐键 `keys`），`absent_allow` 单独放行“预设要求、合成配置里没有”的行。
-- **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 160 题（主测 103+候补 57）/ 题目目录共 170 题（另有 plugin_v1 套件 10 题）」。
+- **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 160 题（主测 103+候补 57）/ 题目目录共 224 题（另有 agent_v2 套件 12 题，agent_v3 套件 18 题，agent_v4 套件 8 题，agent_v5 套件 8 题，agent_v6 套件 8 题，plugin_v1 套件 10 题）」。
 
 ## 8. 常见问题
 
@@ -347,7 +351,7 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 | 项 | 参考值（单机、32 核、本机记账代理） |
 |---|---|
-| 题量 | 随包 170 道 = 候选池 160（103 主测：编程 38 / 办公 25 / 知识 7 / 长任务注意力 33；+ 57 候补）+ 10 道插件压测；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 178 道 |
+| 题量 | 随包 224 道 = 候选池 160（103 主测：编程 38 / 办公 25 / 知识 7 / 长任务注意力 33；+ 57 候补）+ 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 232 道 |
 | 一遍全跑 | 2 臂 × 103 题，历史条件为每臂 2 槽，约 1–2.5 小时；当前分片、限流和模型会改变实耗 |
 | 5 遍 | 历史参考约 7–12 小时，不是时限或费用承诺，建议按本机冒烟与首批耗时重新估算 |
 | 单题 token | 1 万–40 万；长任务题可达 60 万 |
@@ -370,8 +374,8 @@ python bench/check_tasks.py                   # 抓回后会提示「已本地�
 ```
 
 抓回来的题按题号前缀写进了 `.gitignore`，不会被误提交；抓取与使用都发生在你自己的机器上、没有再分发，
-署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以本包随附 170 道（候选池 160 + 插件压测 10），
-加上这 8 道之后的完整题单是 178 道。GPQA Diamond 同理（门控数据集，`./run.sh gpqa` 现场生成）。
+署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以本包随附 224 道（候选池 160 + 插件压测 10 + agent_v2 12 + agent_v3 18 + agent_v4 8 + agent_v5 8 + agent_v6 8），
+加上这 8 道之后的完整题单是 232 道。GPQA Diamond 同理（门控数据集，`./run.sh gpqa` 现场生成）。
 
 **注意**：LiveCodeBench 的 33 道题面版权归 LeetCode / AtCoder，**仅限评测研究**——这 33 道仍在包里，引用分数时请按研究用途对待。商业用途请先自行核对。
 

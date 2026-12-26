@@ -7,6 +7,11 @@
 | 文件 | 内容 | 旧文件名（1.3.1 之前） |
 |---|---|---|
 | [design.md](design.md) | 设计说明：题目构成、判分规则、配对与统计、公平性、许可 | `docs/设计.md` |
+| [agent-v6.md](agent-v6.md) | 限时算法、关联条件、追溯修订与多情形排期，含 6 种数据变体 | — |
+| [agent-v5.md](agent-v5.md) | 限时算法、语义判断、记录合并和 Excel 交付，含 4 种数据变体 | — |
+| [agent-v4.md](agent-v4.md) | 8 道高难边界与两轮衔接挑战题（`agent-v4`）及两轮封存交付说明 | — |
+| [agent-challenge.md](agent-challenge.md) | 18 道多阶段交付新题、8 题预跑和 32 题对照 | — |
+| [agent-hard.md](agent-hard.md) | 面向新模型的长程工具任务、分步预跑、结果解释与换种子复测 | — |
 | [technical.md](technical.md) | 技术说明：每一步做什么、为什么 | `docs/技术.md` |
 | [calibration-workflow.md](calibration-workflow.md) | 流程与校准：开跑前必须钉死的条件 | `docs/流程-校准.md` |
 | [valley-run-hardening-2026-12-23.md](valley-run-hardening-2026-12-23.md) | 2026-12-22 四臂实跑后的运行可靠性加固：宿主内存准入（`host_memory_guard`）与续跑条件冻结 | — |

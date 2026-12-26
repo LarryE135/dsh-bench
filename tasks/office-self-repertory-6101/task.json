@@ -1,0 +1,17 @@
+{
+ "task_id": "office-self-repertory-6101",
+ "cluster": "office-self-repertory",
+ "dimension": "日常办公",
+ "batch": "agent_v6",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "repertory",
+ "source": "自建应用挑战",
+ "source_id": "office-self-repertory#6101",
+ "license": "自建（CC0）",
+ "grader": "ssb_cells",
+ "prompt": "给九个巡演团各排一周剧目，兼做临时换剧预案。取数自 档期.xlsx，按 巡演说明.txt 与 赞助信.txt 核算。每个团单独优化。把结果作为值写进模板的排期和换剧两页。",
+ "answer_sheet": "排期",
+ "answer_position": "'排期'!B2:I10,'换剧'!B2:G163",
+ "ext": "xlsx"
+}

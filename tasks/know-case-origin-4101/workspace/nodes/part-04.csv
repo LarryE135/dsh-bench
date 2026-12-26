@@ -1,0 +1,13 @@
+﻿node_id,kind,hs_code,country,exw_cents,wholly_obtained,procs
+P07,prod,390194,A,4234,0,weave
+P96,prod,730199,A,1000,0,repack|sort
+SUB09,sub,840167,C,1211,0,assemble
+M07,raw,840161,A,250,1,-
+M00,raw,500115,B,190,1,-
+M93,raw,500110,X,50,0,-
+SUB05,sub,390190,D,1576,0,weave
+M94,raw,280210,B,300,1,-
+M10,raw,840150,C,275,1,-
+M17,raw,390151,Y,92,0,-
+SUB02,sub,840117,C,993,0,refine
+P10,prod,390139,C,2214,0,weave

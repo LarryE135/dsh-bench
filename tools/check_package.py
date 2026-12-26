@@ -10,8 +10,7 @@
   4. 每道题的题面都能渲染、模板变量都填上了；
   5. 版本一致：README 的「版本：」行、下载示例里的 dsh-bench-vX.Y.Z、标题 vX.Y 与 CHANGELOG 顶部条目都和 VERSION 一致（下游 #7）；
   6. 第三方许可证全文（LICENSES/）都在，打成 zip 后也都在（审计 S-23）；
-  7. README / THIRD-PARTY-DATA / docs/design.md 里的题量口径与实际题目一致（随包 170 = 候选池 160 + 插件压测 10，
-     + C-Eval 8 = 178；自建 64 = 54 v1 + 10 插件压测，主测 31，下游 #14）；
+  7. README / THIRD-PARTY-DATA / docs/design.md 里的题量口径与实际题目一致，包括独立套件批次；
   8. bench/fidelity_allow.yml 的每条放行（allow / absent_allow）都必须写 reason 与 until，until 是合法版本号且未过期
      （审计 MT-F4；运行时 bench/preset_fidelity.py 还会按实际 DSH 版本复查到期）。
 
@@ -153,11 +152,15 @@ def task_counts(pkg):
     except (OSError, ValueError):
         withheld = 0
     own = sum("CC0" in (r.get("license") or "") for r in rows)
-    own_suite = sum(r.get("role") == "suite" and "CC0" in (r.get("license") or "") for r in rows)
+    own_suite = {b: sum(r.get("role") == "suite" and r.get("batch") == b and "CC0" in r["license"]
+                        for r in rows) for b in ("plugin_v1", "agent_v2", "agent_v3", "agent_v4", "agent_v5", "agent_v6")}
     own_main = sum(r.get("role") == "main" and "CC0" in (r.get("license") or "") for r in rows)
     return {"shipped": shipped, "pool": pool, "suite": shipped - pool, "withheld": withheld, "full": shipped + withheld,
             "self": own, "third_party": shipped + withheld - own,
-            "self_main": own_main, "self_v1": own - own_suite, "self_plugin": own_suite}
+            "self_main": own_main, "self_v1": own - sum(own_suite.values()),
+            "self_plugin": own_suite["plugin_v1"], "self_agent": own_suite["agent_v2"],
+            "self_v3": own_suite["agent_v3"], "self_v4": own_suite["agent_v4"],
+            "self_v5": own_suite["agent_v5"], "self_v6": own_suite["agent_v6"]}
 
 
 def _self_count_errors(rel, text, c):
@@ -169,11 +172,16 @@ def _self_count_errors(rel, text, c):
         (r"自建[^。\n]{0,12}?全量\s*(\d+)", c["self"], "自建全量"),
         (r"自建[^。\n]{0,12}?共\s*(\d+)", c["self"], "自建总题数"),
         (r"(?<![\d.])(\d+)\s*道\s*v1", c["self_v1"], "自建 v1 题数"),
-        (r"(?<![\d.])(\d+)\s*道插件压测", c["suite"], "插件压测题数"),
+        (r"(?<![\d.])(\d+)\s*道插件压测", c["self_plugin"], "插件压测题数"),
+        (r"(?<![\d.])(\d+)\s*道 agent_v2", c["self_agent"], "agent_v2 题数"),
+        (r"(?<![\d.])(\d+)\s*道 agent_v3", c["self_v3"], "agent_v3 题数"),
+        (r"(?<![\d.])(\d+)\s*道 agent_v4", c["self_v4"], "agent_v4 题数"),
+        (r"(?<![\d.])(\d+)\s*道 agent_v5", c["self_v5"], "agent_v5 题数"),
+        (r"(?<![\d.])(\d+)\s*道 agent_v6", c["self_v6"], "agent_v6 题数"),
     ]
     for rx, want, label in checks:
         for n in sorted({int(x) for x in re.findall(rx, text)} - {want}):
-            bad.append(f"{rel} 写的{label}是 {n}，实际是 {want}（自建 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']}；"
+            bad.append(f"{rel} 写的{label}是 {n}，实际是 {want}（自建 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']} + agent_v2 {c['self_agent']} + agent_v3 {c['self_v3']} + agent_v4 {c['self_v4']} + agent_v5 {c['self_v5']} + agent_v6 {c['self_v6']}，"
                        f"主测自建 {c['self_main']}）")
     return bad
 
@@ -188,14 +196,14 @@ def check_counts(pkg):
     except OSError as ex:
         return [f"读不到 manifest：{ex}"]
     required = {c["shipped"], c["pool"], c["full"]}
-    allowed = required | {c["third_party"]}
+    allowed = required | {c["third_party"], c["self"]}
     for rel in ("README.md", "THIRD-PARTY-DATA.md"):
         try:
             text = _read(pkg, rel)
         except OSError:
             continue
-        for n in sorted({int(x) for x in re.findall(r"(?<![\d.])(1\d\d) *道", text)} - allowed):
-            bad.append(f"{rel} 写了「{n} 道」，与实际口径不符（随包 {c['shipped']} = 候选池 {c['pool']} + 插件压测 {c['suite']}，"
+        for n in sorted({int(x) for x in re.findall(r"(?<![\d.])([1-9]\d\d) *道", text)} - allowed):
+            bad.append(f"{rel} 写了「{n} 道」，与实际口径不符（随包 {c['shipped']} = 候选池 {c['pool']} + 独立套件题 {c['suite']}，"
                        f"完整题单 {c['full']}）")
         for need in sorted(required):
             if str(need) not in text:
@@ -204,7 +212,7 @@ def check_counts(pkg):
         # 表格式「自建（…） | 64 |」也要与自建总数一致
         for m in re.finditer(r"^\|[^|\n]*自建[^|\n]*\|\s*(\d+)\s*\|", text, re.M):
             if int(m.group(1)) != c["self"]:
-                bad.append(f"{rel} 自建题表格写的是 {m.group(1)}，实际是 {c['self']}（v1 {c['self_v1']} + 插件压测 {c['self_plugin']}）")
+                bad.append(f"{rel} 自建题表格写的是 {m.group(1)}，实际是 {c['self']}")
     try:
         design = _read(pkg, "docs/design.md")
     except OSError as ex:
@@ -216,12 +224,15 @@ def check_counts(pkg):
             bad.append("docs/design.md 的许可表缺少「| 自建题 |」一行")
         else:
             nums = {int(x) for x in re.findall(r"(?<![A-Za-z0-9.])(\d+)(?![A-Za-z0-9.])", row)}
-            allowed_self = {c["self_main"], c["self"], c["self_v1"], c["self_plugin"]}
+            allowed_self = {c["self_main"], c["self"], c["self_v1"], c["self_plugin"], c["self_agent"], c["self_v3"], c["self_v4"], c["self_v5"], c["self_v6"]}
             if nums - allowed_self:
                 bad.append(f"docs/design.md 的自建题一行写了 {sorted(nums - allowed_self)}，与口径不符"
-                           f"（主测自建 {c['self_main']} / 全量 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']}）")
+                           f"（主测自建 {c['self_main']} / 全量 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']} + agent_v2 {c['self_agent']} + agent_v3 {c['self_v3']} + agent_v4 {c['self_v4']} + agent_v5 {c['self_v5']} + agent_v6 {c['self_v6']}）")
             for need, label in ((c["self_main"], "主测自建题数"), (c["self"], "自建全量"),
-                                (c["self_v1"], "自建 v1 题数"), (c["self_plugin"], "插件压测题数")):
+                                (c["self_v1"], "自建 v1 题数"), (c["self_plugin"], "插件压测题数"),
+                                (c["self_agent"], "agent_v2 题数"), (c["self_v3"], "agent_v3 题数"),
+                                (c["self_v4"], "agent_v4 题数"), (c["self_v5"], "agent_v5 题数"),
+                                (c["self_v6"], "agent_v6 题数")):
                 if need not in nums:
                     bad.append(f"docs/design.md 的自建题一行没有写到{label} {need}")
     return bad

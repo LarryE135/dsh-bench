@@ -552,6 +552,22 @@ def complete_repeats(common, A, B, config, arm, base, requested, baseline=None, 
     return set(common) - invalid, issues
 
 
+def paired_outcomes(aligned, candidate, base):
+    """每个遍次对齐的题版本计一次，保留两个极端以及同率的部分成功。"""
+    counts = dict(n=len(aligned), both_perfect=0, both_zero=0, mixed_tie=0, higher=0, lower=0)
+    for item in aligned:
+        a, b = candidate[item], base[item]
+        if a != b:
+            counts["higher" if a > b else "lower"] += 1
+        elif a == 1:
+            counts["both_perfect"] += 1
+        elif a == 0:
+            counts["both_zero"] += 1
+        else:
+            counts["mixed_tie"] += 1
+    return counts
+
+
 def clears_margin(lower, margin):
     """下限必须严格越界；消除通过率相减和簇求和在边界附近的浮点噪声（单位：百分点）。"""
     return lower > -margin and not math.isclose(lower, -margin, rel_tol=0, abs_tol=1e-10)
@@ -777,7 +793,9 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                     m["api_s"] += dur
             else:
                 m["timing_missing_requests"] += 1
-            m["tool_calls"] += u.get("tool_calls", 0) or 0
+            calls = u.get("tool_calls")
+            if type(calls) is int and calls > 0:
+                m["tool_calls"] += calls
             # 按协议核对计价所需的完整输入+输出 token 字段；缺任一侧（如只有输入缺输出）时保留请求/耗时，但记为缺账
             # 只读上游原样回的顶层字段；代理推导的 derived.prompt_cache_miss_tokens（审计 R-21）只是给外部脚本的参考值，
             # 不当上游值计价——这里的 usage_token_counts 已经能从 prompt_tokens − 命中 算出同一个数
@@ -785,6 +803,12 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             st_code = u.get("status")
             is_ok_http = st_code is None or (type(st_code) is int and 200 <= st_code < 300)
             if is_ok_http and not u.get("incomplete"):
+                # 只统计可确认的单条响应。多个 choice 不是同一轮的多个工具。
+                if (st_code is not None and type(calls) is int and calls > 0
+                        and not u.get("multiple_choices") and not u.get("usage_decode_error")):
+                    m["tool_turns"] += 1
+                    m["multi_tool_turns"] += int(calls > 1)
+                    m["max_tool_batch"] = max(m["max_tool_batch"], calls)
                 # 旧用量日志即使没有 HTTP 状态也可按已知 token 计价，但不能证明服务端版本。
                 if st_code is not None and isinstance(u.get("resp_model"), str) and u["resp_model"].strip():
                     served[u["tag"]].add(u["resp_model"])
@@ -995,6 +1019,17 @@ def active_wall(r):
     return float(r.get("wall_s") or 0.0)
 
 
+def tool_batches(rows):
+    """代理观察到的携带工具调用的完整 2xx 响应。不能由此推断执行器并发度。"""
+    samples = [r["usage"] for r in rows if not r.get("usage_log_error")
+               and (r.get("usage") or {}).get("tool_turns")]
+    total = int(sum(u["tool_turns"] for u in samples))
+    multi = int(sum(u["multi_tool_turns"] for u in samples))
+    return {"tool_turns": total, "multi_tool_turns": multi,
+            "multi_tool_rate": multi / total if total else None,
+            "max_tool_batch": max((int(u["max_tool_batch"]) for u in samples), default=None)}
+
+
 def diagnostics(recs):
     """从代理、运行日志与事件流计算插件级诊断指标（轮次、工具密度、首轮/峰值上下文、API vs 本地工具耗时、
     代理早压缩信号，以及 v1.3 事件级工具耗时、裁切返工率与真实压缩事件）。"""
@@ -1085,6 +1120,7 @@ def diagnostics(recs):
 
     return {
         "n_runs": len(rs),
+        **tool_batches(rs),
         "n_with_u": len(with_u),
         "turns_p50": pct(turns, 0.5), "turns_p90": pct(turns, 0.9),
         "tools_p50": pct(tools, 0.5), "tools_p90": pct(tools, 0.9),
@@ -1422,7 +1458,7 @@ def main():
     ap.add_argument("--interim", action="store_true", help="仅作期中诊断，不给正式非劣效结论")
     ap.add_argument("--conf", type=float, default=0.95, help="置信水平；期中检查用 0.99")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（windows / wsl / linux）")
-    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1）")
+    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6）")
     ap.add_argument("--suite", default=None, help="只统计某个套件的题（如 v1-core / quick / plugin-stress / permissive / full）")
     ap.add_argument("--suite-dir", help="只统计指定题库中与当前题目指纹匹配的成绩")
     ap.add_argument("--experiment", help="选择运行记录中的实验标识，旧记录可用 legacy")
@@ -2001,6 +2037,7 @@ def main():
                 time_notes.append(warn_time)
             report_data["paired"].append({
                 "arm": arm, "power": power, "n_items": len(acc_items), "n_clusters": n_clusters,
+                "outcomes": paired_outcomes(aligned, pa, pb),
                 "cost_n_items": len(ccom), "wall_n_items": len(timed_items),
                 "decision_conf": decision_conf, "design_issues": issues,
                 "delta_pp": round(d, 2), "item_ci": [_jnum(round(lo, 2)), _jnum(round(hi, 2))],
@@ -2026,6 +2063,16 @@ def main():
             cluster_cell = f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | {cluster_cell} | {ni} | "
                      f"{b}/{c}, {_fmt_p(mp)} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
+        if report_data["paired"]:
+            L.append("\n### 逐题通过率分布\n")
+            L.append("只统计遍次对齐的题，每题计一次。运行失败按错计。两臂全对或全错的题仍参与主终点。"
+                     "大量同分时，区间可能很窄，需同时核对题库是否仍有区分度。\n")
+            L.append("| 候选臂 | 对齐题 | 双方全对 | 双方全错 | 同率且部分通过 | 候选更高 | 基准更高 |")
+            L.append("|---|---:|---:|---:|---:|---:|---:|")
+            for pair in report_data["paired"]:
+                counts = pair["outcomes"]
+                L.append(f"| {pair['arm']} | {counts['n']} | {counts['both_perfect']} | {counts['both_zero']} | "
+                         f"{counts['mixed_tie']} | {counts['higher']} | {counts['lower']} |")
         for note in design_notes + time_notes + ratio_warn:
             warn(note)
         same_pairs = all(s == pair_sets[0] for s in pair_sets) and not absent
@@ -2093,6 +2140,17 @@ def main():
                 f"{dg['tools_per_turn']:.2f} | {dg['first_p50']/1e3:.1f}k | {dg['peak_p50']/1e3:.1f}k/{dg['peak_p90']/1e3:.1f}k | "
                 f"{comp_cell} | {dg['timed_runs']}/{dg['n_runs']} | {api_cell} | {loc_cell} |"
             )
+        if any(dg["tool_turns"] for dg in diag_by_arm.values()):
+            L.append("\n每轮工具调用批量只统计代理观测到的完整 2xx 单选响应。分母为携带工具调用的响应数，"
+                     "分子为一次发出至少两个调用的响应数。执行是否重叠还取决于执行器，PTC 单次调用也可能内部并发。\n")
+            L.append("| 臂 | 多调用响应 / 工具响应 | 比例 | 单次最多调用 |")
+            L.append("|---|---:|---:|---:|")
+            for arm, dg in diag_by_arm.items():
+                if dg["tool_turns"]:
+                    L.append(f"| {arm} | {dg['multi_tool_turns']} / {dg['tool_turns']} | "
+                             f"{dg['multi_tool_rate']:.1%} | {dg['max_tool_batch']} |")
+                else:
+                    L.append(f"| {arm} | — | — | — |")
         if any(dg.get("queue_h") or dg.get("backoff_h") for dg in diag_by_arm.values()):
             L.append("\n> 不计入本地工具耗时的等待：" + "；".join(
                 f"{arm} 熔断排队 {dg.get('queue_h', 0.0):.2f} h、供应商退避 {dg.get('backoff_h', 0.0):.2f} h"

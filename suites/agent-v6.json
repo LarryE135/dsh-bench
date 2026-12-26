@@ -1,0 +1,14 @@
+{
+ "name": "agent-v6",
+ "description": "8 道应用挑战题，覆盖限时算法、规则推理、多次截稿与跨表决策，含 4 道两轮交付题。",
+ "task_ids": [
+  "code-algo-mosaic-0",
+  "code-algo-tandem-0",
+  "know-case-conclave-6101",
+  "know-case-folio-6101",
+  "long-evidence-appeals-6101",
+  "long-evidence-prompts-6101",
+  "office-self-repertory-6101",
+  "pipe-batch-vouchers-6101"
+ ]
+}

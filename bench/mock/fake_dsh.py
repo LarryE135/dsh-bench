@@ -100,7 +100,9 @@ def find_task(repo, prompt):
         if not os.path.isfile(tp):
             continue
         t = json.load(open(tp, encoding="utf-8"))
-        if prompting.render(t) == prompt:
+        if prompting.render(t) == prompt or prompting.revision(t) == prompt:
+            if "revision_prompt" in t:
+                t["_is_revision"] = prompting.revision(t) == prompt
             matches.append(t)
     if len(matches) > 1:
         inputs = _inputs(os.getcwd())
@@ -130,6 +132,13 @@ def write_answer(repo, task, mode):
     sys.path.insert(0, os.path.join(repo, "bench"))
     import answers, selftest
     with answers.view(os.path.join(repo, "tasks", tid)) as v:
+        if "revision_prompt" in task:
+            phase = "revision" if task["_is_revision"] else "draft"
+            with open(os.path.join(v, "hidden", "expected.json"), encoding="utf-8") as f:
+                obj = json.load(f)["json"][phase]
+            with open("result.json" if phase == "revision" else "draft.json", "w", encoding="utf-8") as f:
+                json.dump(obj, f)
+            return
         selftest.oracle(json.load(open(os.path.join(v, "task.json"), encoding="utf-8")), v, os.getcwd())
 
 

@@ -1,10 +1,10 @@
 # 第三方数据：来源、许可与再分发条件
 
-DSH-Bench 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公/长任务 + 10 道插件压测）+ **114 道来自 6 个公开数据集**。
+DSH-Bench 的完整题单是 232 道：**118 道自建**（CC0：54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6）+ **114 道来自 6 个公开数据集**。
 其中 C-Eval 的 8 道因为 **CC BY-NC-SA 4.0**（非商用 + 相同方式共享）**不随仓库发布**，
 只披露题号（`manifest/upstream.json`）；要用 `python bench/fetch_data.py --provider ceval` 抓回本地。
-**所以本包直接可跑的是 170 道**（候选池 160 = 103 v1 主测 + 57 候补，另 10 道插件压测；100% 商业友好套件见 `suites/permissive.json`，共 90 题）。
-逐题的对应关系见 `manifest/manifest.csv`（`source` / `source_id` / `license` 三列，170 行无空值）；
+**所以本包直接可跑的是 224 道**（候选池 160 = 103 v1 主测 + 57 候补，另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6；100% 商业友好套件见 `suites/permissive.json`，共 90 题）。
+逐题的对应关系见 `manifest/manifest.csv`（`source` / `source_id` / `license` 三列，224 行无空值）；
 不随包发布的 8 道见 `manifest/upstream.json`（`source_id` + 内容哈希）。
 
 | 来源 | 题数 | 维度 | 许可 | 再分发 / 使用条件 |
@@ -15,11 +15,11 @@ DSH-Bench 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公
 | MMLU-Pro（test） | 16 | 知识 | MIT（HF 数据集卡；GitHub 代码仓库是 Apache-2.0） | 保留许可声明原文（`LICENSES/MIT-MMLU-Pro.txt`） |
 | C-Eval Hard 子集 | 8（**不随包发布**） | 知识 | **CC BY-NC-SA 4.0** | **非商用**；署名 + 相同方式共享。只披露题号，`bench/fetch_data.py` 本地抓回 |
 | LongBench v2（length=short） | 17 | 长任务注意力 | Apache-2.0 | 随分发物附许可证全文（`LICENSES/Apache-2.0.txt`），标明改动；上游未提供 NOTICE 文件 |
-| 自建（office / long-chain / long-needle / code-repo / pipe-batch） | 64 | 编程 / 办公 / 长任务 | CC0 | 无限制 |
+| 自建（office / long-chain / long-needle / code-repo / code-algo / pipe-batch / long-evidence / know-case） | 118 | 编程 / 办公 / 长任务 / 知识 | CC0 | 无限制 |
 
 ## 本仓库怎么处理这些差异
 
-1. **`LICENSE` 的 MIT 只覆盖代码与 64 道自建题**，不覆盖第三方题面；文件末尾的「范围说明」写明了这点。
+1. **`LICENSE` 的 MIT 只覆盖代码与 118 道自建题**，不覆盖第三方题面；文件末尾的「范围说明」写明了这点。
 2. **`NOTICE`** 逐个数据集给出出处、版本、许可与署名要求；**`LICENSES/`** 放 Apache-2.0、MIT（Exercism / MMLU-Pro）与 CC BY-SA 4.0 的许可证全文，
    `tools/pack_package.py` 打的发布包里同样带上，`tools/check_package.py` 会检查它们没有缺。
 3. **`manifest.csv` 的 license 列**是逐题事实来源；`selftest`/CI 检查它不为空。
@@ -32,10 +32,10 @@ DSH-Bench 的完整题单是 178 道：**64 道自建**（CC0：54 道 v1 办公
 
 ## 如果你要再分发
 
-- 只发**自建 64 题 + 代码**：可以，MIT/CC0。
+- 只发**自建 118 题 + 代码**：可以，MIT/CC0。
 - 发**商业友好套 `suites/permissive.json`（90 题）**：不含 LCB 研究题与 C-Eval 非商用题。
-- 发**本包全部 170 题**：需要同时满足上表每一行的条件，尤其 LCB 的研究用途限制。
-- 发**含 C-Eval 的全量 178 题**：那 8 道是非商用 + 相同方式共享，抓回后由**你自己的使用范围**承担这两条义务，
+- 发**本包全部 224 题**：需要同时满足上表每一行的条件，尤其 LCB 的研究用途限制。
+- 发**含 C-Eval 的全量 232 题**：那 8 道是非商用 + 相同方式共享，抓回后由**你自己的使用范围**承担这两条义务，
   不要再放进公开仓库。
 - 发**衍生题单**（改过题目/增删题）：SpreadsheetBench 与 C-Eval 的 SA 条款要求衍生作品沿用相同许可。
 

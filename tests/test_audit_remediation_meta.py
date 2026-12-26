@@ -81,9 +81,9 @@ def job_runs(job):
 
 def test_mt_f3_task_counts_include_self_composition():
     c = check_package.task_counts(str(ROOT))
-    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (170, 160, 10, 178)
-    assert (c["self"], c["self_v1"], c["self_plugin"], c["self_main"]) == (64, 54, 10, 31)
-    assert c["self_v1"] + c["self_plugin"] == c["self"]
+    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (224, 160, 64, 232)
+    assert (c["self"], c["self_v1"], c["self_plugin"], c["self_agent"], c["self_v3"], c["self_v4"], c["self_v5"], c["self_v6"], c["self_main"]) == (118, 54, 10, 12, 18, 8, 8, 8, 31)
+    assert c["self_v1"] + c["self_plugin"] + c["self_agent"] + c["self_v3"] + c["self_v4"] + c["self_v5"] + c["self_v6"] == c["self"]
     assert check_package.check_counts(str(ROOT)) == []
 
 
@@ -91,28 +91,28 @@ def test_mt_f3_design_md_stale_self_total_is_caught(tmp_path):
     pkg = make_meta_pkg(tmp_path)
     design = pkg / "docs" / "design.md"
     good = design.read_text(encoding="utf-8")
-    assert "全量 64 = 54 道 v1 办公/长任务 + 10 道插件压测" in good
-    stale = good.replace("全量 64 = 54 道 v1 办公/长任务 + 10 道插件压测", "全量 54")
+    assert "全量 118 = 54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6" in good
+    stale = good.replace("全量 118 = 54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6", "全量 54")
     assert stale != good
     design.write_text(stale, encoding="utf-8")
     bad = check_package.check_counts(str(pkg))
     assert any("自建全量" in b and "54" in b for b in bad), bad
-    assert any("没有写到自建全量 64" in b for b in bad), bad
+    assert any("没有写到自建全量 118" in b for b in bad), bad
     # 主测自建数写错也要报
     design.write_text(good.replace("| 自建题 | 31（", "| 自建题 | 32（"), encoding="utf-8")
     assert any("主测自建题数" in b or "32" in b for b in check_package.check_counts(str(pkg)))
     # 只写对总数、漏掉拆分口径也不行
-    design.write_text(good.replace("全量 64 = 54 道 v1 办公/长任务 + 10 道插件压测", "全量 64"), encoding="utf-8")
+    design.write_text(good.replace("全量 118 = 54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6", "全量 118"), encoding="utf-8")
     bad = check_package.check_counts(str(pkg))
     assert any("自建 v1 题数 54" in b or "插件压测题数 10" in b for b in bad), bad
 
 
 def test_mt_f3_self_claims_in_readme_and_third_party_are_caught(tmp_path):
     for i, (rel, old, new) in enumerate((
-        ("THIRD-PARTY-DATA.md", "**64 道自建**", "**54 道自建**"),
-        ("THIRD-PARTY-DATA.md", "| 自建（office / long-chain / long-needle / code-repo / pipe-batch） | 64 |",
-         "| 自建（office / long-chain / long-needle / code-repo / pipe-batch） | 54 |"),
-        ("THIRD-PARTY-DATA.md", "只发**自建 64 题 + 代码**", "只发**自建 54 题 + 代码**"),
+        ("THIRD-PARTY-DATA.md", "**118 道自建**", "**54 道自建**"),
+        ("THIRD-PARTY-DATA.md", "| 自建（office / long-chain / long-needle / code-repo / code-algo / pipe-batch / long-evidence / know-case） | 118 |",
+         "| 自建（office / long-chain / long-needle / code-repo / code-algo / pipe-batch / long-evidence / know-case） | 54 |"),
+        ("THIRD-PARTY-DATA.md", "只发**自建 118 题 + 代码**", "只发**自建 54 题 + 代码**"),
         ("README.md", "自建", "自建 54 题\n\n自建"),
     )):
         pkg = make_meta_pkg(tmp_path / f"case-{i}")

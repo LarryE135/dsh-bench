@@ -1,0 +1,24 @@
+{
+ "name": "agent-v3",
+ "description": "18 道多阶段任务，覆盖工程、办公、资料应用和长程重建。难度待实测。",
+ "task_ids": [
+  "code-repo-grid-0",
+  "code-repo-outbox-0",
+  "code-repo-rollout-0",
+  "code-repo-splice-0",
+  "code-repo-timeline-0",
+  "code-repo-yard-0",
+  "know-case-catalog-2601",
+  "know-case-charter-2601",
+  "know-case-grammar-2601",
+  "know-case-instrument-2601",
+  "long-evidence-branches-2601",
+  "long-evidence-parcels-2601",
+  "long-evidence-repair-2601",
+  "long-evidence-transit-2601",
+  "office-self-rebates-2601",
+  "office-self-roster-2601",
+  "pipe-batch-bundles-2601",
+  "pipe-batch-clearing-2601"
+ ]
+}

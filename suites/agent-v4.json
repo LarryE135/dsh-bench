@@ -1,0 +1,14 @@
+{
+ "name": "agent-v4",
+ "description": "8 道高难边界与两轮衔接挑战题（每维度 2 题，含 3 道两轮交付任务与多模块并发工程题）。难度待实测。",
+ "task_ids": [
+  "code-repo-grid-1",
+  "code-repo-mvcc-0",
+  "know-case-origin-4101",
+  "know-case-statute-4101",
+  "long-evidence-recovery-4101",
+  "long-evidence-transit-4101",
+  "office-self-staffing-4101",
+  "pipe-batch-budgetrev-4101"
+ ]
+}

@@ -189,7 +189,7 @@ def test_s05_compute_holm_widens_delta_interval_and_reports_adjusted_p():
     plain = scorecard.compute(_scores(), {}, "std", n_boot=400)
     holm = scorecard.compute(_scores(), {}, "std", n_boot=400, adjust="holm")
     assert plain["adjust"]["method"] == "none" and plain["adjust"]["delta_conf"] == pytest.approx(0.95)
-    assert holm["adjust"]["delta_conf"] == pytest.approx(1 - 0.05 / 10)
+    assert holm["adjust"]["delta_conf"] == pytest.approx(1 - 0.05 / len(scorecard.AXES))
     axis = "算法编程"
     lo0, hi0 = plain["delta"]["ptc"][axis][1]
     lo1, hi1 = holm["delta"]["ptc"][axis][1]
@@ -512,14 +512,14 @@ def test_s16_difficulty_weighting_requires_pre_and_filters_it(tmp_path):
 
 
 def test_s16_docstring_axis_count_matches():
-    assert len(scorecard.AXES) == 10 and "10 个能力轴" in scorecard.__doc__ and "8 个能力轴" not in scorecard.__doc__
+    assert len(scorecard.AXES) == 11 and "11 个能力轴" in scorecard.__doc__ and "8 个能力轴" not in scorecard.__doc__
 
 
 # ---------------------------------------------------------------- S-18 / #14 题量口径
 
 def test_s18_task_count_wording_consistent(tmp_path):
     c = check_package.task_counts(str(ROOT))
-    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (170, 160, 10, 178)
+    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (224, 160, 64, 232)
     assert check_package.check_counts(str(ROOT)) == []
     for rel in ("README.md", "THIRD-PARTY-DATA.md", "docs/design.md", "docs/technical.md"):
         assert "168 道" not in (ROOT / rel).read_text(encoding="utf-8"), rel

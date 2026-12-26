@@ -44,7 +44,8 @@ bench.py stage1 --suite v1-core [--plan | --max-new N]
 | `bench/outcomes.py` | 同一作答 ID 的续跑与计分视图、作答失败归零和有效性判定 |
 | `bench/analyze.py` | 配对统计：题级 + 簇级 bootstrap、按候选臂数校正、按题符号检验、工具耗时与裁切返工归因，输出 `report.md` / `disagreements.md` / JSON |
 | `bench/html_report.py` | 单文件零依赖交互式 HTML 报告生成器（`report.html`：Pareto 前沿、多维能力轴、工具归因、分歧题筛选浏览器） |
-| `bench/scorecard.py` | 多维评分卡（10 轴雷达 + 分差图、整簇符号翻转，支持 `--platform`/`--batch`/`--suite`/`--baseline`），`--demo` 可看假数据样式 |
+| `bench/pilot.py` | `pilot-report` 核对基准臂预跑结果、用量和正式规模，见[长程工具任务](agent-hard.md) |
+| `bench/scorecard.py` | 多维评分卡（按实际覆盖轴绘制的雷达图 + 分差图、整簇符号翻转，支持 `--platform`/`--batch`/`--suite`/`--baseline`），`--demo` 可看假数据样式 |
 | `bench/suites.py` | 分级套件（`suites/*.json`）加载、指纹计算与独立题面簇映射 |
 | `bench/snapshot.py` | 冻结基线快照导出/加载（支持仅跑新插件臂与基线对比） |
 | `bench/preset_fidelity.py` | 保真核对：把「预设应有的样子」和「覆盖层合成出来的样子」逐行比 |
@@ -108,12 +109,12 @@ runs/
 
 ### 3.1 task.json 字段
 
-随包 170 道题（160 候选池 + 10 插件压测）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
+随包 224 道题（160 候选池 + 10 插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
 注意字段名是 `task_id` / `grader`，不是 `id` / `grade` —— 外部脚本按后者写会直接 KeyError。
 
 | 字段 | 出现范围 | 说明 |
 |---|---|---|
-| `task_id` | 全部 170 | 目录名，也是 `manifest.csv` 的行键 |
+| `task_id` | 全部 224 | 目录名，也是 `manifest.csv` 的行键 |
 | `dimension` | 全部 | 编程 / 长任务注意力 / 日常办公 / 知识 |
 | `source` / `source_id` | 全部 | 题源与题源内 ID（自建题为 `self`） |
 | `license` | 全部 | 见 `THIRD-PARTY-DATA.md`；非商用与仅研究题在 README 第 10 节单独标注 |
@@ -125,9 +126,9 @@ runs/
 | `answer_sheet` / `answer_position` | `ssb_cells` | 工作表与判分区域；**13 题 `answer_sheet` 为 null、3 题区域串丢了开头引号**（靠 strip 兜住，见审计 P2-9） |
 | `repo_chars` | 18 道 needle | 仓库字符数；`long-chain-*` 缺这个字段（审计 P2-6） |
 | `context_chars` | 17 道 lb2 | 长文字符数 |
-| `batch` | 24 道 hard2 | 生成批次；csv 里有、部分 task.json 没有 |
+| `batch` | base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 | 生成批次；csv 里有、部分 task.json 没有 |
 
-`manifest/manifest.csv`（170 行 + 表头）是唯一权威索引，`manifest.jsonl` 与 `tasks/` 由它派生。
+`manifest/manifest.csv`（224 行 + 表头）和 `manifest.jsonl` 由 `python bench/bench.py manifest` 从 `tasks/` 同步。加入新题可用 `python bench/bench.py manifest --add-workspaces` 同时为新增目录登记逐文件摘要，已有摘要不变。
 `manifest/workspace_files.json` 记录每题 `workspace/` 的文件清单；空目录里放了一个 `.gitkeep`，
 否则 zip 与 git 都不保留空目录 —— 早期打包曾因此丢掉 24 道知识题的工作目录。
 

@@ -1,0 +1,14 @@
+{
+ "name": "agent-pilot",
+ "description": "agent-hard 的固定子集（8 题）。仅作诊断，先用 pre 预跑。",
+ "task_ids": [
+  "code-repo-dispatch-0",
+  "code-repo-stream-0",
+  "pipe-batch-stock-1214",
+  "know-case-policy-1214",
+  "long-evidence-restore-1214",
+  "code-repo-ledger-0",
+  "office-ssb-47766",
+  "long-chain-44-103"
+ ]
+}

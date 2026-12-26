@@ -1,0 +1,14 @@
+{
+ "task_id": "know-case-lab-1214",
+ "role": "suite",
+ "batch": "agent_v2",
+ "cluster": "know-case-lab",
+ "dimension": "知识",
+ "license": "自建（CC0）",
+ "source": "自建跨文件分析",
+ "source_id": "know-case-lab#1214",
+ "stratum": "lab",
+ "grader": "self_json_strict",
+ "timeout_s": 1800,
+ "prompt": "按 protocol.md 和 instruments.csv 审核 samples/ 中的仪器读数。输出 checks 为每个 batch 到 [剔除极值之前的有效数,取整均值,状态] 的映射，invalid 为拒绝原因到样本数的映射（仅正数），retest 为所有需要 repeat 的批号的字典升序列表。 请写入当前目录的 result.json，顶层只含上述字段，数值用 JSON 数字，保留字符串编号的前导零。CSV 文件均为带 BOM 的 UTF-8。"
+}

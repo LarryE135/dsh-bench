@@ -15,8 +15,8 @@
   6. 结果写 runs/results_<臂>_r<首个重复号>.jsonl；ID→(臂,题,第几次) 只记在 runs/_map.jsonl；
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
-import argparse, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
-import events, external_suite, grade, integrity, isolation, leakcheck, outcomes, prompting, provenance
+import argparse, glob, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
+import events, external_suite, grade, handoff, integrity, isolation, leakcheck, outcomes, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -454,6 +454,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
             if pending is not None and (arm_name, tid, rep, want_sha[tid]) not in pending:
                 continue  # 预算检查后不因题库或断点变化擅自增加作答
             status = None
+            followup = paired_answer = paired_info = None
             submitted = saved = False
             try:
                 rid = isolation.new_id(); tdir = t.get("_task_dir") or os.path.join(tasks_dir, tid)
@@ -470,6 +471,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     base_url, sess, store = isolation.base_url(cfg, proxy_port, False), os.path.join(sdir, "s"), os.path.join(sdir, "t")
                 patches = isolation.materialize_patches(cfg, arm_name, sdir, base_url, sess, store)
                 prompt = prompting.render(t)
+                followup = prompting.revision(t)
                 if docker:
                     cmd = isolation.docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt,
                                                javascript=t["grader"] == "polyglot_javascript",
@@ -480,7 +482,10 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     run_env = env
                 # 臂自己的覆盖层（例如 v3 规则原文）是对照臂的“处理”本身，按插件原样交给模型，不参与拦截；公共层和本次运行层要查
                 n_common = len(cfg.get("common_patches", []))
-                leaks = leakcheck.filter_allowed(tid, preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg)), leakcheck.load_allow(tasks_dir))
+                checks = preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg))
+                if followup:
+                    leakcheck.hits(followup, "prompt:revision", checks)
+                leaks = leakcheck.filter_allowed(tid, checks, leakcheck.load_allow(tasks_dir))
                 ev_path, err_path = os.path.join(ldir, "events.jsonl"), os.path.join(ldir, "stderr.txt")
                 t0 = time.time()
                 # 审计 R-03：wall_s 只算最后一次真正跑 DSH 的时间；熔断排队、供应商退避、之前失败的尝试分开记
@@ -510,8 +515,15 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         started = time.monotonic()
                         try:
                             submitted = True
-                            status = run_proc(cmd, wdir, run_env, t.get("timeout_s", 1200), ev_path, err_path,
-                                              on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
+                            def invoke(argv, seconds, out, err):
+                                return run_proc(argv, wdir, run_env, seconds, out, err,
+                                                on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
+
+                            if followup:
+                                status, paired_answer, paired_info = handoff.run_pair(
+                                    invoke, cmd, wdir, t["timeout_s"], ev_path, err_path, followup, stop)
+                            else:
+                                status = invoke(cmd, t.get("timeout_s", 1200), ev_path, err_path)
                         finally:
                             wall = time.monotonic() - started
                             attempts_wall.append(round(wall, 1))
@@ -523,7 +535,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             break
                         if status != "exit1":
                             break
-                        ptext = provider_failure(ev_path, err_path)
+                        suffix = ".revision" if paired_info and len(paired_info["phases"]) == 2 else ""
+                        ptext = provider_failure(ev_path + suffix, err_path + suffix)
                         if not ptext:
                             break
                         if retried >= max_retry:
@@ -552,6 +565,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                             isolation.safe_remove_tree(state)
                             os.mkdir(state)  # 残留旧会话或存储时停止，禁止带入下一次作答。
                         kit = stage_workspace(t, tdir, wdir, docker, cfg) or kit
+                        if followup:
+                            paired_answer = paired_info = None
+                            for path in (ev_path, err_path):
+                                if os.path.exists(path + ".revision"):
+                                    os.remove(path + ".revision")
                         for _p in (ev_path, err_path):
                             try: open(_p, "w").close()
                             except OSError: pass
@@ -563,6 +581,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     log(f"  ! [{arm_name} r{rep}] {tid:40s} JS 工具包被改动：{'；'.join(kit_problems)}（记 nodekit_tampered，副本已作废重建）")
                 # 没真正跑过的（启动前被拦 / dry-run / 供应商不可用）不判分：否则会以“空答卷判错”的名义混进正确率
                 graded = (status in ("ok", "timeout") or str(status).startswith("exit")) and status not in ("provider_error", "interrupted")
+                grade_dir = wdir
+                if followup and graded:
+                    # Seal the two deliverables outside the candidate tree, also for deferred grading.
+                    grade_dir = os.path.join(ldir, "work")
+                    handoff.write_answer(grade_dir, paired_answer)
                 if deferred:  # 这里不评分；答案在整个作答阶段都不会被解出来
                     g = {"pass": None, "frac": None, "detail": {"pending": True} if graded else {"skipped": status}}
                 elif not graded:
@@ -570,7 +593,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 else:
                     # 作答已结束。评分器异常必须保留原 rid 和答卷，不能记成可自动重抽的 crash。
                     try:
-                        g = grade.grade(tdir, wdir, grader_cmd=cfg.get("external_grader_cmd"),
+                        g = grade.grade(tdir, grade_dir, grader_cmd=cfg.get("external_grader_cmd"),
                                         grader_version=cfg.get("external_grader_version"))
                     except Exception as ex:
                         g = {"pass": None, "frac": None, "detail": {"grader_error": repr(ex)[:300]}}
@@ -593,13 +616,15 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 if deferred or "grader_error" in g["detail"]:  # 待评、补评的答卷不能删，也不能留在原地
                     kw = "move"
                 if kw == "move":  # 跑完把工作目录挪到 runner 侧，免得被后面的运行在隔壁目录看到
-                    dst_work = os.path.join(ldir, "work")
+                    dst_work = os.path.join(ldir, "artifacts" if followup else "work")
                     if os.path.lexists(dst_work):
                         isolation.safe_remove_tree(dst_work)
                     archive_issues += [f"work: {p}" for p in isolation.safe_archive_tree(wdir, dst_work)]
                     isolation.safe_remove_tree(wdir)
                 elif kw == "delete":
                     isolation.safe_remove_tree(wdir)
+                    if followup and graded:
+                        isolation.safe_remove_tree(grade_dir)
                 if kw in ("move", "delete"):
                     try:
                         os.rmdir(os.path.dirname(wdir))  # 顺手清理空的 <tmp>/w/<rid>/ 父目录
@@ -634,6 +659,8 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                        "max_parallel": max(1, int(cfg.get("max_parallel", 4))) if GATE is not None else 1,
                        "slots_per_arm": cfg.get("_slots_per_arm", 1), "slot_shards": cfg.get("_active_shards", 1),
                        "unverified": unverified, "plan": cfg.get("_plan")}
+                if paired_info:
+                    rec["handoff"] = paired_info
                 if not deferred:
                     rec = outcomes.normalize(rec)
                 if suspect:
@@ -659,7 +686,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         isolation.unlink_node_modules(wdir)
                         if ldir:
                             os.makedirs(ldir, exist_ok=True)
-                            target = os.path.join(ldir, "work")
+                            target = os.path.join(ldir, "artifacts" if followup else "work")
                             if not os.path.exists(target):
                                 isolation.safe_archive_tree(wdir, target)
                                 isolation.safe_remove_tree(wdir)

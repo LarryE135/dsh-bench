@@ -1,4 +1,8 @@
 ﻿task_id,role,batch,dimension,source,source_id,stratum,grader,license,timeout_s
+code-algo-canopy-0,suite,agent_v5,编程,自建算法,algo/canopy#0,canopy,lcb_stdio,自建（CC0）,1800
+code-algo-echo-0,suite,agent_v5,编程,自建算法,algo/echo#0,echo,lcb_stdio,自建（CC0）,1800
+code-algo-mosaic-0,suite,agent_v6,编程,自建算法,algo/mosaic#0,mosaic,lcb_stdio,自建（CC0）,1800
+code-algo-tandem-0,suite,agent_v6,编程,自建算法,algo/tandem#0,tandem,lcb_stdio,自建（CC0）,1800
 code-lcb-3708,main,base,编程,LiveCodeBench code_generation_lite release_v6 (2025-01~2025-04),3708,easy,lcb_functional,CC（数据集卡）；题面版权归 LeetCode/AtCoder，仅限评测研究,1500
 code-lcb-3733,main,base,编程,LiveCodeBench code_generation_lite release_v6 (2025-01~2025-04),3733,hard,lcb_functional,CC（数据集卡）；题面版权归 LeetCode/AtCoder，仅限评测研究,1500
 code-lcb-3737,main,base,编程,LiveCodeBench code_generation_lite release_v6 (2025-01~2025-04),3737,medium,lcb_functional,CC（数据集卡）；题面版权归 LeetCode/AtCoder，仅限评测研究,1500
@@ -53,11 +57,35 @@ code-poly-python-rest-api,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-be
 code-poly-python-scale-generator,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-benchmark, 源自 Exercism)",python/scale-generator,python,polyglot_python,MIT（Exercism 各语言 track）,1500
 code-poly-python-variable-length-quantity,main,base,编程,"Aider Polyglot (Aider-AI/polyglot-benchmark, 源自 Exercism)",python/variable-length-quantity,python,polyglot_python,MIT（Exercism 各语言 track）,1500
 code-repo-acl-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/acl#0,acl,repo_python,自建（CC0）,1800
+code-repo-build-0,suite,agent_v2,编程,自建工程维护,repo/build#0,build,repo_python,自建（CC0）,1800
 code-repo-cache-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/cache#0,cache,repo_python,自建（CC0）,1800
+code-repo-dispatch-0,suite,agent_v2,编程,自建工程维护,repo/dispatch#0,dispatch,repo_python,自建（CC0）,1800
+code-repo-grid-0,suite,agent_v3,编程,自建工程维护,repo/grid#0,grid,repo_python,自建（CC0）,1800
+code-repo-grid-1,suite,agent_v4,编程,自建工程维护,repo/grid#1,grid,repo_python,自建（CC0）,1800
 code-repo-ledger-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/ledger#0,ledger,repo_python,自建（CC0）,1800
 code-repo-migrate-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/migrate#0,migrate,repo_python,自建（CC0）,1800
+code-repo-mvcc-0,suite,agent_v4,编程,自建工程维护,repo/mvcc#0,mvcc,repo_python,自建（CC0）,1800
+code-repo-outbox-0,suite,agent_v3,编程,自建工程维护,repo/outbox#0,outbox,repo_python,自建（CC0）,1800
 code-repo-query-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/query#0,query,repo_python,自建（CC0）,1800
+code-repo-resolver-0,suite,agent_v2,编程,自建工程维护,repo/resolver#0,resolver,repo_python,自建（CC0）,1800
+code-repo-rollout-0,suite,agent_v3,编程,自建工程维护,repo/rollout#0,rollout,repo_python,自建（CC0）,1800
 code-repo-scheduler-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/scheduler#0,scheduler,repo_python,自建（CC0）,1800
+code-repo-splice-0,suite,agent_v3,编程,自建工程维护,repo/splice#0,splice,repo_python,自建（CC0）,1800
+code-repo-stream-0,suite,agent_v2,编程,自建工程维护,repo/stream#0,stream,repo_python,自建（CC0）,1800
+code-repo-timeline-0,suite,agent_v3,编程,自建工程维护,repo/timeline#0,timeline,repo_python,自建（CC0）,1800
+code-repo-yard-0,suite,agent_v3,编程,自建工程维护,repo/yard#0,yard,repo_python,自建（CC0）,1800
+know-case-catalog-2601,suite,agent_v3,知识,自建多阶段交付,know-case-catalog#2601,catalog,self_json_strict,自建（CC0）,1800
+know-case-charter-2601,suite,agent_v3,知识,自建多阶段交付,know-case-charter#2601,charter,self_json_strict,自建（CC0）,1800
+know-case-conclave-6101,suite,agent_v6,知识,自建应用挑战,know-case-conclave#6101,conclave,self_json_strict,自建（CC0）,1800
+know-case-folio-6101,suite,agent_v6,知识,自建应用挑战,know-case-folio#6101,folio,self_json_strict,自建（CC0）,1800
+know-case-grammar-2601,suite,agent_v3,知识,自建多阶段交付,know-case-grammar#2601,grammar,self_json_strict,自建（CC0）,1800
+know-case-instrument-2601,suite,agent_v3,知识,自建多阶段交付,know-case-instrument#2601,instrument,self_json_strict,自建（CC0）,1800
+know-case-lab-1214,suite,agent_v2,知识,自建跨文件分析,know-case-lab#1214,lab,self_json_strict,自建（CC0）,1800
+know-case-origin-4101,suite,agent_v4,知识,自建多轮挑战,know-case-origin#4101,origin,self_json_strict,自建（CC0）,1800
+know-case-policy-1214,suite,agent_v2,知识,自建跨文件分析,know-case-policy#1214,policy,self_json_strict,自建（CC0）,1800
+know-case-rulings-5101,suite,agent_v5,知识,自建应用挑战,know-case-rulings#5101,rulings,self_json_strict,自建（CC0）,1800
+know-case-signals-5101,suite,agent_v5,知识,自建应用挑战,know-case-signals#5101,signals,self_json_strict,自建（CC0）,1800
+know-case-statute-4101,suite,agent_v4,知识,自建多轮挑战,know-case-statute#4101,statute,self_json_strict,自建（CC0）,1800
 know-mmlupro-10359,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",10359,computer science,mcq,MIT,600
 know-mmlupro-10366,reserve,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",10366,computer science,mcq,MIT,600
 know-mmlupro-11576,main,base,知识,"MMLU-Pro (TIGER-Lab/MMLU-Pro, test)",11576,engineering,mcq,MIT,600
@@ -90,6 +118,18 @@ long-chain-36-101,main,hard2,长任务注意力,自建长链路多步指令,chai
 long-chain-38-105,reserve,hard2,长任务注意力,自建长链路多步指令,chain/K=38#105,K38,self_chain,自建（CC0）,2400
 long-chain-40-102,main,hard2,长任务注意力,自建长链路多步指令,chain/K=40#102,K40,self_chain,自建（CC0）,2400
 long-chain-44-103,main,hard2,长任务注意力,自建长链路多步指令,chain/K=44#103,K44,self_chain,自建（CC0）,2400
+long-evidence-appeals-6101,suite,agent_v6,长任务注意力,自建应用挑战,long-evidence-appeals#6101,appeals,self_json_strict,自建（CC0）,1800
+long-evidence-branches-2601,suite,agent_v3,长任务注意力,自建多阶段交付,long-evidence-branches#2601,branches,self_json_strict,自建（CC0）,1800
+long-evidence-inquiry-5101,suite,agent_v5,长任务注意力,自建应用挑战,long-evidence-inquiry#5101,inquiry,self_json_strict,自建（CC0）,1800
+long-evidence-lineage-1214,suite,agent_v2,长任务注意力,自建跨文件分析,long-evidence-lineage#1214,lineage,self_json_strict,自建（CC0）,1800
+long-evidence-parcels-2601,suite,agent_v3,长任务注意力,自建多阶段交付,long-evidence-parcels#2601,parcels,self_json_strict,自建（CC0）,1800
+long-evidence-prompts-6101,suite,agent_v6,长任务注意力,自建应用挑战,long-evidence-prompts#6101,prompts,self_json_strict,自建（CC0）,1800
+long-evidence-recovery-4101,suite,agent_v4,长任务注意力,自建多轮挑战,long-evidence-recovery#4101,recovery,self_json_strict,自建（CC0）,1800
+long-evidence-repair-2601,suite,agent_v3,长任务注意力,自建多阶段交付,long-evidence-repair#2601,repair,self_json_strict,自建（CC0）,1800
+long-evidence-restore-1214,suite,agent_v2,长任务注意力,自建跨文件分析,long-evidence-restore#1214,restore,self_json_strict,自建（CC0）,1800
+long-evidence-transit-2601,suite,agent_v3,长任务注意力,自建多阶段交付,long-evidence-transit#2601,transit,self_json_strict,自建（CC0）,1800
+long-evidence-transit-4101,suite,agent_v4,长任务注意力,自建多轮挑战,long-evidence-transit#4101,transit,self_json_strict,自建（CC0）,1800
+long-evidence-weave-5101,suite,agent_v5,长任务注意力,自建应用挑战,long-evidence-weave#5101,weave,self_json_strict,自建（CC0）,1800
 long-lb2-66ebc95f5a08c7b9b35df497,main,base,长任务注意力,"LongBench v2 (zai-org/LongBench-v2, length=short)",66ebc95f5a08c7b9b35df497,easy,mcq,Apache-2.0,1200
 long-lb2-66ebd9895a08c7b9b35e0c7c,main,base,长任务注意力,"LongBench v2 (zai-org/LongBench-v2, length=short)",66ebd9895a08c7b9b35e0c7c,hard,mcq,Apache-2.0,1200
 long-lb2-66ec09ec821e116aacb19620,main,hard2,长任务注意力,"LongBench v2 (zai-org/LongBench-v2, length=short)",66ec09ec821e116aacb19620,hard,mcq,Apache-2.0,1200
@@ -141,8 +181,13 @@ office-self-minutes-0,main,base,日常办公,自建办公文件任务,o_minutes#
 office-self-minutes-1,reserve,base,日常办公,自建办公文件任务,o_minutes#1,o_minutes,self_o_minutes,自建（CC0）,1200
 office-self-organize-0,main,base,日常办公,自建办公文件任务,o_organize#0,o_organize,self_o_organize,自建（CC0）,1200
 office-self-organize-1,reserve,base,日常办公,自建办公文件任务,o_organize#1,o_organize,self_o_organize,自建（CC0）,1200
+office-self-pooling-5101,suite,agent_v5,日常办公,自建应用挑战,office-self-pooling#5101,pooling,ssb_cells,自建（CC0）,1800
+office-self-rebates-2601,suite,agent_v3,日常办公,自建多阶段交付,office-self-rebates#2601,rebates,ssb_cells,自建（CC0）,1800
 office-self-region-0,main,base,日常办公,自建办公文件任务,o_region#0,o_region,self_o_region,自建（CC0）,1200
 office-self-region-1,reserve,base,日常办公,自建办公文件任务,o_region#1,o_region,self_o_region,自建（CC0）,1200
+office-self-repertory-6101,suite,agent_v6,日常办公,自建应用挑战,office-self-repertory#6101,repertory,ssb_cells,自建（CC0）,1800
+office-self-roster-2601,suite,agent_v3,日常办公,自建多阶段交付,office-self-roster#2601,roster,ssb_cells,自建（CC0）,1800
+office-self-staffing-4101,suite,agent_v4,日常办公,自建多轮挑战,office-self-staffing#4101,staffing,ssb_cells,自建（CC0）,1800
 office-self-units-0,main,base,日常办公,自建办公文件任务,o_units#0,o_units,self_o_units,自建（CC0）,1200
 office-self-units-1,reserve,base,日常办公,自建办公文件任务,o_units#1,o_units,self_o_units,自建（CC0）,1200
 office-ssb-105-24,main,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),105-24,Sheet-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
@@ -165,7 +210,16 @@ office-ssb-57113,reserve,base,日常办公,SpreadsheetBench Verified-400 (KAKA22
 office-ssb-58109,main,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),58109,Cell-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
 office-ssb-585-41,main,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),585-41,Sheet-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
 office-ssb-59902,reserve,base,日常办公,SpreadsheetBench Verified-400 (KAKA22/SpreadsheetBench),59902,Cell-Level Manipulation,ssb_cells,CC BY-SA 4.0,1200
+pipe-batch-budgetrev-4101,suite,agent_v4,日常办公,自建多轮挑战,pipe-batch-budgetrev#4101,budgetrev,self_json_strict,自建（CC0）,1800
+pipe-batch-bundles-2601,suite,agent_v3,日常办公,自建多阶段交付,pipe-batch-bundles#2601,bundles,self_json_strict,自建（CC0）,1800
 pipe-batch-cfgdiff-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/cfgdiff#0,cfgdiff,self_o_region,自建（CC0）,1200
+pipe-batch-clearing-2601,suite,agent_v3,日常办公,自建多阶段交付,pipe-batch-clearing#2601,clearing,self_json_strict,自建（CC0）,1800
 pipe-batch-codeindex-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/codeindex#0,codeindex,self_json_strict,自建（CC0）,1200
+pipe-batch-election-1214,suite,agent_v2,日常办公,自建跨文件分析,pipe-batch-election#1214,election,self_json_strict,自建（CC0）,1800
+pipe-batch-freight-1214,suite,agent_v2,日常办公,自建跨文件分析,pipe-batch-freight#1214,freight,self_json_strict,自建（CC0）,1800
 pipe-batch-logagg-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/logagg#0,logagg,self_o_region,自建（CC0）,1200
 pipe-batch-reconcile-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/reconcile#0,reconcile,self_o_region,自建（CC0）,1200
+pipe-batch-sheets-5101,suite,agent_v5,日常办公,自建应用挑战,pipe-batch-sheets#5101,sheets,repo_python,自建（CC0）,1800
+pipe-batch-sla-1214,suite,agent_v2,日常办公,自建跨文件分析,pipe-batch-sla#1214,sla,self_json_strict,自建（CC0）,1800
+pipe-batch-stock-1214,suite,agent_v2,日常办公,自建跨文件分析,pipe-batch-stock#1214,stock,self_json_strict,自建（CC0）,1800
+pipe-batch-vouchers-6101,suite,agent_v6,日常办公,自建应用挑战,pipe-batch-vouchers#6101,vouchers,self_json_strict,自建（CC0）,1800

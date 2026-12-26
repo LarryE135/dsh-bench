@@ -1,5 +1,7 @@
 # 流程与校准
 
+新一批应用挑战见 [agent-v6 运行与复核](agent-v6.md)。此前的挑战套件见 [agent-v5](agent-v5.md)、[agent-v4](agent-v4.md)、[agent-v3](agent-challenge.md) 和 [agent-pilot 与 agent-hard](agent-hard.md)。这条路线在 `runs_pre` 用基准臂诊断，`pilot-report` 不改题目角色。正式阶段另用 `runs`，沿用预先固定的题单和停止点。
+
 ## 首次真实测试：按步骤决定是否继续
 
 以下命令从项目根目录执行。Windows 可用 `python -X utf8` 或 `.\run.bat`，WSL 可用 `python3` 或 `./run.sh`。示例中的 `python` 指已装好依赖的解释器。每一步先看退出码和警告，不要把整页当作一条脚本执行。用独立配置时把 `--config 路径` 放在每个子命令前，不能省略。

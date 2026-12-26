@@ -43,6 +43,7 @@ HARD_TERMS = [
     r"the correct (?:option|answer|choice) is", r"正确(?:答案|选项)是",
     # 本仓库题号：code-lcb-3708、office-ssb-414-20、long-chain-12-1、know-mmlupro-1706、pipe-batch-logagg-0
     r"\b(?:code|office|long|know|pipe)-(?:lcb|poly|repo|ssb|self|lb2|needle|chain|mmlupro|ceval|gpqa|batch)-[a-z0-9_]+(?:-[a-z0-9_]+)*\b",
+    r"\b(?:long-evidence|know-case|code-algo)-[a-z0-9_]+-[0-9]+\b",
 ]
 SOFT_TERMS = [
     # 测试本身
@@ -366,6 +367,9 @@ def check_task(tdir, allow=None):
         return []
     found = []
     hits(prompting.render(t), "prompt", found)
+    followup = prompting.revision(t)
+    if followup:
+        hits(followup, "prompt:revision", found)
     wsrc = os.path.join(tdir, "inputs") if t.get("_layout") == "office_manifest" else os.path.join(tdir, "workspace")
     if os.path.isdir(wsrc):
         scan_dir(wsrc, found, label_root=False)

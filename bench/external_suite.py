@@ -201,6 +201,10 @@ def task_fingerprint(task, tdir=None, *, legacy_grader=None):
         prompt_text = str(task.get("prompt") or "")
     h.update(prompt_text.encode("utf-8", "replace"))
     h.update(b"\0")
+    if "revision_prompt" in task:
+        h.update(b"second-turn-v1\0")
+        h.update(prompting.revision(task).encode("utf-8"))
+        h.update(b"\0")
     # 审计 G-F08：判分相关字段 + hidden/ 真值内容都进指纹；改隐藏测试/金标准/判分规则后 task_sha 一定变化。
     fields = {}
     if isinstance(task, dict):

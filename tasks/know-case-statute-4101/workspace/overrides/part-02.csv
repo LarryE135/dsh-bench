@@ -1,0 +1,16 @@
+﻿seq,attacker_rule,target_rule,posted,since,mode
+49,R080,R082,72,6,revoke_defeat
+52,R007,R021,54,13,defeat
+50,R042,R017,5,26,defeat
+47,R027,R032,63,13,revoke_defeat
+8,R019,R021,41,50,defeat
+67,R043,R046,0,48,revoke_defeat
+41,R032,R034,29,31,defeat
+71,R901,R902,5,0,defeat
+72,R902,R903,5,0,defeat
+15,R054,R078,65,6,revoke_defeat
+5,R037,R061,13,5,defeat
+26,R071,R072,59,23,defeat
+48,R017,R018,48,34,defeat
+46,R009,R013,21,31,revoke_defeat
+21,R044,R039,30,54,revoke_defeat

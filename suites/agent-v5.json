@@ -1,0 +1,14 @@
+{
+ "name": "agent-v5",
+ "description": "8 道应用挑战题，覆盖限时算法、跨文档语义判断、信息推理、多路记录合并和 Excel 交付。",
+ "task_ids": [
+  "code-algo-canopy-0",
+  "code-algo-echo-0",
+  "know-case-rulings-5101",
+  "know-case-signals-5101",
+  "long-evidence-inquiry-5101",
+  "long-evidence-weave-5101",
+  "office-self-pooling-5101",
+  "pipe-batch-sheets-5101"
+ ]
+}

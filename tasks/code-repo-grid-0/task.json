@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-grid-0",
+ "role": "suite",
+ "batch": "agent_v3",
+ "stratum": "grid",
+ "dimension": "编程",
+ "license": "自建（CC0）",
+ "source": "自建工程维护",
+ "source_id": "repo/grid#0",
+ "timeout_s": 1800,
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_grid.py"
+ ],
+ "prompt": "修复内嵌的表格表达式引擎。切换条件后某些格子仍取旧值，未选分支中的环也会中断整张表。 请读 docs/contract.md 和 docs/operations.md，修复 calc/ 中的实现，保留公开入口，用 python -m unittest discover -s tests 验证。"
+}

@@ -1,0 +1,14 @@
+{
+ "name": "agent-v3-pilot",
+ "description": "每个维度选两道新题，供基准臂在预跑阶段诊断。",
+ "task_ids": [
+  "code-repo-outbox-0",
+  "code-repo-splice-0",
+  "office-self-rebates-2601",
+  "pipe-batch-clearing-2601",
+  "know-case-instrument-2601",
+  "know-case-grammar-2601",
+  "long-evidence-parcels-2601",
+  "long-evidence-repair-2601"
+ ]
+}

@@ -743,7 +743,7 @@ def test_downstream10_code_tasks_have_reference_solutions():
     code = {p.name for p in TASKS.iterdir() if (p / "task.json").is_file()
             and json.loads((p / "task.json").read_text(encoding="utf-8"))["grader"] in grade.CODE_GRADERS}
     assert code - have == KNOWN_NO_REFERENCE
-    assert len(code & have) == 59
+    assert len(code & have) == 76
 
 
 def test_downstream10_selftest_reference_and_cheats(tmp_path):

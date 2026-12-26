@@ -1,0 +1,4 @@
+﻿treaty,partners,mode,rollup,de_minimis_bps
+T1,A|B|C,diagonal,1,1000
+T2,A|B|D,full,1,800
+T3,A|E,diagonal,0,1000

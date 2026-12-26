@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-outbox-0",
+ "role": "suite",
+ "batch": "agent_v3",
+ "stratum": "outbox",
+ "dimension": "编程",
+ "license": "自建（CC0）",
+ "source": "自建工程维护",
+ "source_id": "repo/outbox#0",
+ "timeout_s": 1800,
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_outbox.py"
+ ],
+ "prompt": "结算服务升级后旧队列丢消息，部分失败重试会重复扣款。请修好冻结、转账、撤销与消息确认的组合行为。 请读 docs/contract.md 和 docs/operations.md，修复 relay/ 中的实现，保留公开入口，用 python -m unittest discover -s tests 验证。"
+}

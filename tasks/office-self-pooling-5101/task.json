@@ -1,0 +1,17 @@
+{
+ "task_id": "office-self-pooling-5101",
+ "cluster": "office-self-pooling",
+ "dimension": "日常办公",
+ "batch": "agent_v5",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "pooling",
+ "source": "自建应用挑战",
+ "source_id": "office-self-pooling#5101",
+ "license": "自建（CC0）",
+ "grader": "ssb_cells",
+ "prompt": "替四个独立园区填好三个月的影棚积分清算工作簿。来源是 本期.xlsx，每行是一个组，A 至 H、Z 各列是该组本月新增应付给相应收款方的积分。期号如 Q2-3 指园区 2 第 3 月。逐组页的期组键在期号末尾直接加付款组字母。按两份内部通知处理，所有结果填成值，含数值零。",
+ "ext": "xlsx",
+ "answer_sheet": "方案",
+ "answer_position": "'方案'!B2:H13,'逐组'!B2:O97"
+}

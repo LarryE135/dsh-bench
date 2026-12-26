@@ -1,0 +1,9 @@
+﻿id,out,token,cost
+T00,A,a,2
+T01,A,b,2
+T02,B,a,1
+T03,B,b,2
+T04,B,c,2
+T05,C,a,0
+T06,C,b,2
+T07,C,c,1

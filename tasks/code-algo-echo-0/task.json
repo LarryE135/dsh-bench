@@ -1,0 +1,14 @@
+{
+ "task_id": "code-algo-echo-0",
+ "cluster": "code-algo-echo",
+ "dimension": "编程",
+ "batch": "agent_v5",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "echo",
+ "source": "自建算法",
+ "source_id": "algo/echo#0",
+ "license": "自建（CC0）",
+ "grader": "lcb_stdio",
+ "prompt": "录音台连续采到 n 个音色编号。想从不同的起录窗口中各挑一段最佳片段，并统计并列信息。\n第一行 n m q k。接下来 m 行，第 t 行给出音色 t 的 L_t H_t W_t。下一行依次给出 n 个音色编号（1 到 m）。最后 q 行是询问，每行 l h d。\n询问允许取任何连续非空片段 [i,j]，满足 l≤i≤h、i≤j≤d，全部下标从 1 起。片段得分为满足 L_t≤片段内 t 的出现次数≤H_t 的所有 t 的 W_t 之和，再减去 k*(j-i+1)。每种音色至多贡献一次，得分可为负。每条询问独立。\n按询问顺序每行输出五个空格分隔的十进制整数，依次为最高分、取得最高分的不同端点对个数、这些片段的长度之和、其中字典序最小的端点对 i j（先比 i）。不取模。\n1≤m≤n≤14000，1≤q≤12000，0≤k≤10^6，1≤L_t≤H_t≤n，|W_t|≤10^6，1≤l≤h≤d≤n。只能用 Python 标准库。样例在 example.in 和 example.out。"
+}

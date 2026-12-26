@@ -830,6 +830,15 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       ["臂", "配对题(簇)", "Δ正确率(分)", `题级 ${decisionPct}%CI`, `簇级 ${decisionPct}%CI`, "非劣效?", "按独立簇符号检验 b/c, p", "记账配对题", "Token 比 [CI]", "费用比 [CI]", "无缓存费用比", "耗时配对题", "耗时比", "估计功效(近似)"],
       pRows
     ));
+    const counts = paired.filter(p => p.outcomes).map(p => {
+      const o = p.outcomes;
+      return [p.arm, o.n, o.both_perfect, o.both_zero, o.mixed_tie, o.higher, o.lower];
+    });
+    if (counts.length) {
+      pairedHost.appendChild(buildTable("paired-outcomes", "遍次对齐题的通过率分布",
+        ["候选臂", "对齐题", "双方全对", "双方全错", "同率且部分通过", "候选更高", "基准更高"], counts));
+      pairedHost.appendChild(el("p", { class: "muted", text: "同分题保留在主终点。大量同分时，窄区间也可能来自题库区分度不足。"}));
+    }
   } else {
     pairedHost.appendChild(el("div", { class: "empty", text: "当前仅包含基准臂或暂无可配对结果。" }));
   }
@@ -1255,12 +1264,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     diagHost.appendChild(buildTable(
       "diag-tbl",
       "插件诊断与工具/裁切/压缩归因",
-      ["臂", "轮次 P50/P90", "工具/轮", "首轮/峰值上下文", "代理早压缩", "事件工具调用(错)", "事件工具耗时 s", "裁切(返工率)", "真实压缩(s)", "LLM 重试"],
+      ["臂", "轮次 P50/P90", "工具/轮", "多调用响应 / 工具响应", "首轮/峰值上下文", "代理早压缩", "事件工具调用(错)", "事件工具耗时 s", "裁切(返工率)", "真实压缩(s)", "LLM 重试"],
       armNames.map(a => {
         const d = diagMap[a] || {};
+        const batches = d.tool_turns ? d.multi_tool_turns + " / " + d.tool_turns : "—";
         if (d.events_unavailable) {
           const na = "快照未保存";
-          return [a, `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`, fmt(d.tools_per_turn, 2),
+          return [a, `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`, fmt(d.tools_per_turn, 2), batches,
             `${fmt((d.first_p50 || 0) / 1e3, 1)}k / ${fmt((d.peak_p50 || 0) / 1e3, 1)}k`,
             d.comp_n ? String(d.comp_n) : "0", na, na, na, na, na];
         }
@@ -1271,6 +1281,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
           a,
           `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`,
           fmt(d.tools_per_turn, 2),
+          batches,
           `${fmt((d.first_p50 || 0) / 1e3, 1)}k / ${fmt((d.peak_p50 || 0) / 1e3, 1)}k`,
           pc,
           `${d.ev_tool_calls || 0} (${d.ev_tool_errors || 0})`,
@@ -1281,6 +1292,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         ];
       })
     ));
+    diagHost.appendChild(el("p", { class: "muted", text: "多调用响应指一条完整的 2xx 工具响应中至少有两个调用。该比例无法证明并发执行，PTC 单次调用也可能内部并发。无可用观测时显示 —。" }));
   }
   document.querySelectorAll("[data-tool-metric]").forEach(btn => {
     btn.addEventListener("click", () => {

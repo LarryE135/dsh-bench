@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-resolver-0",
+ "license": "自建（CC0）",
+ "batch": "agent_v2",
+ "role": "suite",
+ "dimension": "编程",
+ "source": "自建工程维护",
+ "source_id": "repo/resolver#0",
+ "stratum": "resolver",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_resolver.py"
+ ],
+ "prompt": "离线组件安装器的锁文件时有漂移，偶尔还会漏装传递依赖。请修复依赖求解和锁定策略，使多套可用组合的选择稳定。 需求和边界条件见 docs/contract.md。请保留公开接口，修复 locker/ 中的实现，并运行 python -m unittest discover -s tests 核验。",
+ "timeout_s": 1800
+}

@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-splice-0",
+ "role": "suite",
+ "batch": "agent_v3",
+ "stratum": "splice",
+ "dimension": "编程",
+ "license": "自建（CC0）",
+ "source": "自建工程维护",
+ "source_id": "repo/splice#0",
+ "timeout_s": 1800,
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_splice.py"
+ ],
+ "prompt": "协同修订遇到重复行会把批注贴错位置，两个部门同时插入时有时只保留一份。请修复三方合并并输出可追溯的冲突记录。 请读 docs/contract.md 和 docs/operations.md，修复 draft/ 中的实现，保留公开入口，用 python -m unittest discover -s tests 验证。"
+}

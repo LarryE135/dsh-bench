@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-mvcc-0",
+ "role": "suite",
+ "batch": "agent_v4",
+ "stratum": "mvcc",
+ "dimension": "编程",
+ "license": "自建（CC0）",
+ "source": "自建工程维护",
+ "source_id": "repo/mvcc#0",
+ "timeout_s": 1800,
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_mvcc.py"
+ ],
+ "prompt": "维护多模块事务键值引擎 kvengine。当前实现存在旧版快照与 WAL 崩溃恢复残尾、嵌套保存点与二级标签索引不一致、可串行化隔离（写偏斜、范围/标签幻读、三事务只读异常）漏判以及版本与依赖图垃圾回收过早清理等问题。请阅读 docs/contract.md、docs/operations.md 和 docs/recovery.md，修复 kvengine/ 中各模块的实现，保持公开入口 run_session 不变，满足多事务并发与规模负载下的正确性和性能要求，用 python -m unittest discover -s tests 验证。"
+}

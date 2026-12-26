@@ -83,7 +83,7 @@ def port_free(port):
 
 # ---------------------------------------------------------------- 1. doctor
 def pool_summary(pool, all_tasks):
-    """审计 R-22（下游#18）：“候选池 160 题”和题目目录 170 题要分开说，不然第一眼以为缺了 10 题。"""
+    """审计 R-22（下游#18）：“候选池 160 题”和题目目录总数要分开说。"""
     pool_ids = {t["task_id"] for t in pool}
     roles = collections.Counter(t.get("role") or "main" for t in pool)
     rest = collections.Counter((t.get("batch") or "base", t.get("role") or "?") for t in all_tasks if t["task_id"] not in pool_ids)
@@ -1201,6 +1201,10 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
         pending.add((*k, sha[k[1]]))
     print(f"实验 {exp}：计划 {len(want)} 份，已有 {len(want) - len(pending)} 份，待作答 {len(pending)} 份。")
     by_arm = collections.Counter(k[0] for k in pending)
+    revised = {t["task_id"] for t in tasks if "revision_prompt" in t}
+    extra = sum(k[1] in revised for k in pending)
+    if extra:
+        print(f"其中 {extra} 份需要两次交付。正常完成共启动 {len(pending) + extra} 次 DSH，未计供应商重试。")
     print("待作答分臂：" + "、".join(f"{name} {n}" for name, n in sorted(by_arm.items()))
           if pending else "无需调用上游，仅核对账本或补评。")
     cap = cfg.get("_max_new")
@@ -1771,6 +1775,21 @@ def cmd_pre(a):
                           os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir) else 1
 
 
+def cmd_pilot_report(a):
+    import pilot
+    path = CONFIG if os.path.isfile(CONFIG) else os.path.join(ROOT, "config.example.json")
+    cfg = run_bench.load_cfg(path)
+    runs = os.path.join(ROOT, "runs_pre")
+    with integrity.ledger_lock(os.path.join(ROOT, "runs", "_setup"), "_launch.lock"), \
+            integrity.maintenance_lock(runs):
+        data = pilot.report(cfg, path, runs, tasks_dir_of(cfg, a), a.suite, a.experiment)
+    if a.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
+    else:
+        pilot.render(data)
+    return 2 if data["warnings"] else 0
+
+
 def cmd_calibrate(a):
     cfg = cfg_load()
     base = cfg.get("base_arm") or "std"
@@ -2313,16 +2332,56 @@ def cmd_manifest(a=None):
     for tid in sorted(os.listdir(TASKS)):
         p = os.path.join(TASKS, tid, "task.json")
         if os.path.isfile(p):
-            t = json.load(open(p, encoding="utf-8")); t.setdefault("batch", "base"); rows.append({k: v for k, v in t.items() if k != "prompt"})
+            if leakcheck.is_link_like(os.path.dirname(p)) or leakcheck.is_link_like(p):
+                raise ValueError(f"题目目录或元数据不能是链接 {tid}")
+            with open(p, encoding="utf-8") as f:
+                t = json.load(f)
+            if t.get("task_id") != tid:
+                raise ValueError(f"目录名和 task_id 不一致 {tid}")
+            t.setdefault("batch", "base")
+            # 角色复核备注可能引用答案，不随公开索引导出。
+            rows.append({k: v for k, v in t.items() if k not in ("prompt", "revision_prompt", "role_note")})
     os.makedirs(os.path.join(ROOT, "manifest"), exist_ok=True)
-    with open(os.path.join(ROOT, "manifest", "manifest.jsonl"), "w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    if getattr(a, "add_workspaces", False):
+        _index_new_workspaces(rows)
+    with open(os.path.join(ROOT, "manifest", "manifest.jsonl"), "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     cols = ["task_id", "role", "batch", "dimension", "source", "source_id", "stratum", "grader", "license", "timeout_s"]
     with open(os.path.join(ROOT, "manifest", "manifest.csv"), "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore"); w.writeheader(); w.writerows(rows)
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore", lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
     from collections import Counter
     print("题单已更新：", dict(Counter(r.get("role") for r in rows)))
+
+
+def _index_new_workspaces(rows):
+    """补齐新增题目的文件清单，旧题即使被改动也保留原校验值。"""
+    import hashlib
+    from pathlib import Path
+
+    path = Path(ROOT) / "manifest" / "workspace_files.json"
+    index = json.loads(path.read_bytes()) if path.is_file() else {}
+    issues = []
+
+    def record_issue(kind, rel, detail):
+        issues.append((kind, rel, detail))
+
+    for row in rows:
+        tid = row["task_id"]
+        if tid in index:
+            continue
+        work = (Path(TASKS) / tid / "workspace").absolute()
+        files = {}
+        if os.path.lexists(work):  # 纯问答题可以没有工作目录。
+            for folder, _, names in leakcheck.safe_walk(work, on_issue=record_issue):
+                for name in names:
+                    file = Path(folder) / name
+                    files[file.relative_to(work).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()[:16]
+            if issues:
+                raise ValueError(f"无法完整登记 {tid} 工作目录 {issues[0]}")
+        index[tid] = dict(sorted(files.items()))
+    path.write_bytes((json.dumps(dict(sorted(index.items())), ensure_ascii=False, indent=1) + "\n").encode())
 
 
 def cmd_gpqa(a):
@@ -2349,9 +2408,11 @@ def main():
     ap.add_argument("--suite-dir", default=None, help="挂载外部题目套件目录（兼容标准 task.json 与公开/私有办公套件 task_manifest.json）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
-                 "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot"):
+                 "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot", "pilot-report"):
         sp = sub.add_parser(name)
-        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot"):
+        if name == "manifest":
+            sp.add_argument("--add-workspaces", action="store_true", help="为新增题目登记工作目录哈希，保留已有题目校验值")
+        if name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot", "pilot-report"):
             sp.add_argument("--suite-dir", dest="sub_suite_dir", default=None, help="挂载外部题目套件目录")
         if name in ("pre", "smoke", "stage1", "stage2"):
             sp.add_argument("--plan", action="store_true", help="仅作本地预检、统计待作答数，不探测上游、不作答、不评分（需已 setup）")
@@ -2374,10 +2435,13 @@ def main():
             sp.add_argument("--slots", type=int, default=0, help="并行槽数，默认每个重复一个槽")
         if name in ("stage1", "stage2"):
             sp.add_argument("--only", nargs="+", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
-        if name in ("pre", "stage1", "stage2", "interim", "report", "snapshot"):
-            sp.add_argument("--suite", default=None, help="指定分级套件（如 quick / v1-core / plugin-stress / permissive / full）")
+        if name in ("pre", "stage1", "stage2", "interim", "report", "snapshot", "pilot-report"):
+            sp.add_argument("--suite", required=name == "pilot-report", help="套件名或题单路径（如 agent-v3-pilot / agent-v3 / agent-challenge / v1-core）")
+        if name == "pilot-report":
+            sp.add_argument("--experiment", help="选择 runs_pre 里的基准臂实验")
+            sp.add_argument("--json", action="store_true", help="输出 JSON，始终只读预跑结果，不改题单")
         if name in ("pre", "stage1", "stage2"):
-            sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1）")
+            sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6）")
         if name == "grade":
             sp.add_argument("--runs", default=None, help="只评某个目录：runs_smoke / runs_pre / runs；默认三个都评")
             sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（仅限当前套件范围，旧结果自动备份）")
@@ -2398,7 +2462,7 @@ def main():
         if name in ("interim", "report", "snapshot"):
             sp.add_argument("--experiment", help="只读取指定实验，旧记录可用 legacy")
             sp.add_argument("--platform", default=None, help="只统计某个平台：windows / wsl / linux")
-            sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2 / plugin_v1")
+            sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6")
         if name == "snapshot":
             sp.add_argument("--runs", default="runs", help="源结果目录（默认 runs）")
             sp.add_argument("--arm", default=None, help="要冻结的基准臂（默认 config.base_arm 或 std）")
@@ -2414,7 +2478,7 @@ def main():
     fn = {"grade": cmd_grade, "forget": cmd_forget, "doctor": cmd_doctor, "setup": cmd_setup, "smoke": cmd_smoke, "pre": cmd_pre, "calibrate": cmd_calibrate,
           "stage1": lambda x: cmd_stage(x, "stage1"), "stage2": lambda x: cmd_stage(x, "stage2"), "interim": cmd_interim,
           "report": cmd_report, "status": cmd_status, "manifest": cmd_manifest, "gpqa": cmd_gpqa, "retry": cmd_retry,
-          "suites": cmd_suites, "snapshot": cmd_snapshot,
+          "suites": cmd_suites, "snapshot": cmd_snapshot, "pilot-report": cmd_pilot_report,
           "leakcheck": lambda x: subprocess.call([sys.executable, os.path.join(HERE, "leakcheck.py"), "--tasks", tasks_dir_of(cfg_load() if os.path.exists(CONFIG) else {}, x)])}[a.cmd]
     if a.cmd == "calibrate":
         # --apply 会更新正式题单和角色；不得与共享该题库的作答/设置并行。

@@ -1,0 +1,14 @@
+{
+ "task_id": "code-algo-canopy-0",
+ "cluster": "code-algo-canopy",
+ "dimension": "编程",
+ "batch": "agent_v5",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "canopy",
+ "source": "自建算法",
+ "source_id": "algo/canopy#0",
+ "license": "自建（CC0）",
+ "grader": "lcb_stdio",
+ "prompt": "有 n 个监测点（编号 1 到 n），由 n-1 条无向边连成树。每点有一个可为负的整数读数 w。按顺序执行 q 条指令。\nX u v a b 先删掉现有边 u-v，再连一条 a-b。保证操作后仍为树。新边可以与旧边相同，端点顺序任意。\nA u v a b 沿 u 到 v 的简单路径，将路径上第 i 个点的读数增加 a+b*i。从 u 记为 i=0，到 v 为止，包含两端。路径外读数不变。\nQ u v 以当前从 u 到 v 的路径为标尺，也从 0 编号。对树中每个点 x，记 j(x) 为路径上离它最近的点的编号（指沿路径的位置，距离按边数计）。每条 Q 输出一行，依次为所有 n 个点的 w(x)、w(x)*j(x)、w(x)*j(x)^2 三项各自的和，精确整数，空格分隔。A 和 Q 都允许 u=v。改接不改变读数。\n输入首行 n q，第二行 n 个初值，随后 n-1 行每行一条边的两个端点，再有 q 行指令。1≤n≤18000，1≤q≤15000，至少一次 Q，初值和 A 参数 a、b 的绝对值不超过 10^6。只能用 Python 标准库。样例在 example.in 和 example.out。"
+}

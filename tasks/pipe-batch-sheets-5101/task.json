@@ -1,0 +1,17 @@
+{
+ "task_id": "pipe-batch-sheets-5101",
+ "cluster": "pipe-batch-sheets",
+ "dimension": "日常办公",
+ "batch": "agent_v5",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "sheets",
+ "source": "自建应用挑战",
+ "source_id": "pipe-batch-sheets#5101",
+ "license": "自建（CC0）",
+ "grader": "repo_python",
+ "prompt": "我们每月都要为多种 Excel 报表增补明细。修好 sheets.py 的 expand 函数，按《续页规则.md》处理任意符合约定的输入。随附 sample.xlsx 供自查，原文件不动，交付可复用的源代码。",
+ "test_files": [
+  "tests/test_month.py"
+ ]
+}

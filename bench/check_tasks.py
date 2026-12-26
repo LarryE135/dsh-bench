@@ -277,6 +277,8 @@ def main():
                         problems.append("%s：workspace 文件读不出来 %s（%s）" % (tid, rel, ex))
             actual[tid] = files
         if isinstance(declared, dict):
+            for tid in sorted(set(actual) - set(declared)):
+                problems.append("workspace_files.json 缺少题目：" + tid)
             for tid, files in declared.items():
                 if tid not in actual:
                     problems.append("workspace_files.json 里有不存在的题：" + tid)

@@ -1,0 +1,16 @@
+{
+ "task_id": "code-repo-timeline-0",
+ "role": "suite",
+ "batch": "agent_v3",
+ "stratum": "timeline",
+ "dimension": "编程",
+ "license": "自建（CC0）",
+ "source": "自建工程维护",
+ "source_id": "repo/timeline#0",
+ "timeout_s": 1800,
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_accept_timeline.py"
+ ],
+ "prompt": "回溯商品配置时，区间边缘和撤销标记丢失，失败的条件写也会污染后续查询。修复批次处理和历史切片。 请读 docs/contract.md 和 docs/operations.md，修复 history/ 中的实现，保留公开入口，用 python -m unittest discover -s tests 验证。"
+}

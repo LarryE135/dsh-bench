@@ -32,8 +32,8 @@ manifest/manifest.csv（source / source_id / license 三列）。
    https://github.com/THUDM/LongBench  /  https://huggingface.co/datasets/zai-org/LongBench-v2
    Apache-2.0（数据集卡声明）；许可证全文：LICENSES/Apache-2.0.txt。本仓库对题面做了改写与截取（题面渲染、答案移入答案包）。
 
-7. 自建题（64 题）
-   office-self-*（20）、long-chain-*（16）、long-needle-*（18）、code-repo-*（6）、pipe-batch-*（4）：本仓库作者自行构造，无外部数据来源，
+7. 自建题（118 题）
+   office-self-*（25）、long-chain-*（16）、long-needle-*（18）、code-repo-*（18）、code-algo-*（4）、pipe-batch-*（13）、long-evidence-*（12）、know-case-*（12）：本仓库作者自行构造，无外部数据来源，
    随本仓库以 CC0 提供（见 LICENSE 的范围说明）。
 
 8. 可选门控数据集：GPQA Diamond（**未包含**在本包内）
