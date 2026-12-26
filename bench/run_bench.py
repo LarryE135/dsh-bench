@@ -15,7 +15,7 @@
   6. 结果写 runs/results_<臂>_r<首个重复号>.jsonl；ID→(臂,题,第几次) 只记在 runs/_map.jsonl；
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
-import argparse, glob, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
+import argparse, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
 import events, external_suite, grade, integrity, isolation, leakcheck, outcomes, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):

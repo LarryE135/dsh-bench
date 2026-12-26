@@ -11,7 +11,7 @@
    - xl/externalLinks 关系里的本机/云端路径换成中性相对名。
 用法：python tools/sanitize_tasks.py <tasks_dir>   （tasks 目录需已 unpack，hidden/ 才会被处理）
 """
-import io, json, os, re, shutil, sys, zipfile
+import json, os, shutil, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -22,7 +22,6 @@ PKG = {"name": "app", "version": "1.0.0", "private": True, "scripts": {"test": "
        "devDependencies": {"@babel/core": "^7.25.2", "@babel/preset-env": "^7.25.4", "babel-jest": "^29.7.0",
                            "core-js": "~3.37.1", "jest": "^29.7.0"}}
 BABEL = "module.exports = {\n  presets: [['@babel/preset-env', { targets: { node: 'current' } }]],\n};\n"
-ABSPATH = re.compile(rb"<mc:AlternateContent[^>]*>(?:(?!</mc:AlternateContent>).)*?x15ac:absPath(?:(?!</mc:AlternateContent>).)*</mc:AlternateContent>", re.S)
 
 
 def clean_polyglot(ws):

@@ -77,4 +77,4 @@ python -X utf8 -B tests/mutation_v26.py check
 python -X utf8 -B tests/mutation_v26.py fast M4 N04 X12 X16 X23 X28 I01 I02 I06 A01 A02 A03 A04 A05 --json mutation-audit.json
 ```
 
-首先验证未变异的相同用例组，之后检查逐个 ID 和跳过集合。至少有一条断言失败才计检出（`killed=true`）；`failure_ids` 和 `error_ids` 分列，只有运行错误不算检出。`0` 所选均检出，`1` 存在未检出，`2` 输入、基线或执行无效。参见[本次定向结果](samples/mutations.json)。历史四项对照仍可通过 `python -X utf8 -B tests/mutation_v24.py` 运行。
+首先验证未变异的相同用例组，之后检查逐个 ID 和跳过集合。至少有一条断言失败才计检出（`killed=true`）；`failure_ids` 和 `error_ids` 分列，只有运行错误不算检出。`0` 所选均检出，`1` 存在未检出，`2` 输入、基线或执行无效。参见[本次定向结果](samples/mutations.json)。历史 M1–M4 四项对照已并入同一运行器，可通过 `python -X utf8 -B tests/mutation_v26.py fast M1 M2 M3 M4` 运行。

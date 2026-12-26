@@ -265,7 +265,7 @@ dsh-bench/
 ├─ manifest/              题单（csv / jsonl / upstream.json / 工作区文件清单）
 ├─ tasks/                 每题一个目录：task.json + workspace/（答案在 _answers.bin）
 ├─ docker/                严格隔离模式的镜像
-└─ docs/                  设计（design.md）、技术（technical.md）、流程校准（calibration-workflow.md）与审计记录（audit-v1.0.0.md）
+└─ docs/                  设计（design.md）、技术（technical.md）、流程校准（calibration-workflow.md）、运行加固（valley-run-hardening-2026-12-23.md）与历次审计记录（见 docs/README.md）
 ```
 
 ## 6. 判分与统计

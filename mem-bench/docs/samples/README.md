@@ -9,7 +9,7 @@
 | 配对检索 | [单轮 HTML](lab.html) · [原始 JSON](lab.json) | 对照保留、遗忘、主体隔离与预算 |
 | 重复与回归 | [三轮 HTML](lab_repeat.html) · [三轮 JSON](lab_repeat.json) · [差异 HTML](lab_diff.html) | 查看间歇故障、证据漂移及修复前后变化 |
 | 五维与专项 | [五维报告](smoke_leaderboard.html) · [专项诊断](diagnostic_scorecard.md) | 两种结果分别判读，专项不叠加进五维分数 |
-| 模块验收 | [Windows](modules_windows.json) · [WSL](modules_linux.json) · [严格合并](modules_merged.json) | 同源码按测试 ID 核对，不能相加当作不同用例 |
+| 模块验收 | [Windows](modules_windows.json) · [WSL](modules_linux.json) · [严格合并](modules_merged.json) | v0.2.8 阶段 506 项测试的历史归档快照（当前 `tests/modules.txt` 为 574 项）；同源码按测试 ID 核对，不能相加当作不同用例 |
 | 变异验证 | [14 项定向变异](mutations.json) | 每项列出具体触发的断言，未执行全部变异 |
 
 从 `mem-bench/` 执行以下命令，只复核随包证据，不运行候选插件：

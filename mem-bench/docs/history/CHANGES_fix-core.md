@@ -11,12 +11,12 @@
 | §6 夹具 `tests/fixtures_v021`（A01–I01、§5 算例） | 15 / 15 OK，期望值逐字未改 |
 | 带代理（沙箱 `HTTP_PROXY`）运行 | 本分支 14 个 ERROR/FAIL，**与 v0.2.1 基线失败集合逐条相同**；全部是 loopback HTTP 测试走了代理，由 pipeline 侧 H-20（`fix-exec`，`harness/net.py`）修复。本分支新增测试和 §6 夹具在带代理时全部通过 |
 | 与 `fix-exec`（快照 `19331e5`）的试合并（在 `/tmp/integ` 临时克隆中进行，两个仓库都没有改动） | 无冲突。合并后 174 个测试 OK，带不带代理都通过。再在临时克隆里补上下文"调用点改动"中的 3 处接线后，FullStateMemoryAdapter 恢复为 `可推荐`，trigger 为空 |
-| 变异测试 `tests/mutation_v24.py` | 4 个审计变异全部被杀死，详见 S-14 |
+| 变异测试 `tests/mutation_v24.py`（历史脚本，后续已移除并由 `tests/mutation_v26.py` 取代） | 4 个审计变异全部被杀死，详见 S-14 |
 
 新增或修改的文件：
 - 计分内核：`scoring/metrics_abcde.py`、`scoring/eligibility.py`、`scoring/multi_run.py`、`scoring/strict_pass.py`、`scoring/models.py`、`scoring/error_attribution.py`、`scoring/dual_impl.py`（重写）
 - 数据：`datasets/generate_sealed_blueprint.py`、`harness/dataset_audit.py`
-- 新测试：`tests/test_v24_core_fixes.py`、`tests/test_v24_dual_impl.py`、`tests/test_v24_sealed_data.py`、`tests/_eligibility_fixture.py`（helper）、`tests/mutation_v24.py`（变异脚本，不会被 discover 收集）
+- 新测试：`tests/test_v24_core_fixes.py`、`tests/test_v24_dual_impl.py`、`tests/test_v24_sealed_data.py`、`tests/_eligibility_fixture.py`（helper）、`tests/mutation_v24.py`（变异脚本，不会被 discover 收集；后续已移除并由 `tests/mutation_v26.py` 取代）
 - 改动的旧测试：只是把资格前提显式写出来（原因见 S-02/S-03）。涉及 `tests/test_v10,v15–v23_*.py`（`EligibilityInput(` → `complete_eligibility_input(`，并加一行 import；test_v23 的 helper 里 `c_grounded=95.0` 这类百分制写法改为 0–1 比例），`tests/fixtures_v021/test_acceptance_fixtures.py`（只改 Q02 的输入，见下），`tests/test_e2e_smoke.py`（见"调用点改动"）
 - 审计复现脚本：`/workspace/work/mb021-audit/judge_data_probes/precompute_attack_v022.py`
 
@@ -189,7 +189,7 @@
 - 说明：第二实现与主实现出自同一作者，代码独立，但还不是 §6 意义上"不同人盲算"。正式出分前仍建议由另一位维护者复核 `dual_impl.py`。
 
 ### S-14 变异测试
-命令：`env -u HTTP_PROXY -u HTTPS_PROXY python tests/mutation_v24.py`。每次只植入一个变异，在临时副本中运行。结果 JSON 在 `/workspace/work/mb-v022-fixcore-mutation.json`。
+命令：`env -u HTTP_PROXY -u HTTPS_PROXY python tests/mutation_v24.py`（历史记录；该脚本后续已移除，M1–M4 变异现由 `tests/mutation_v26.py` 承接）。每次只植入一个变异，在临时副本中运行。结果 JSON 在 `/workspace/work/mb-v022-fixcore-mutation.json`。
 
 | 变异 | v0.2.1 旧测试（104 个）失败数 | v24 新测试（59 个）失败数 | 结论 |
 |---|---:|---:|---|

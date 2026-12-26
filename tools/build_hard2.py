@@ -10,7 +10,7 @@
   3. 自建长链路 K=32/36/40/44（更多步骤、规矩只在开头说一次）           → 长任务注意力（零污染）
 
 用法（重活放 /tmp）：
-  python bench/build_hard2.py --raw /tmp/raw --out /tmp/hard2 --existing tasks
+  python tools/build_hard2.py --raw /tmp/raw --out /tmp/hard2 --existing tasks
 随机流与原批次独立：Random("20261103-hard2-<来源>")，不影响任何已有题的抽样。
 """
 import argparse, json, os, random, sys
