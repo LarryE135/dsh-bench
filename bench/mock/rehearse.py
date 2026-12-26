@@ -319,6 +319,21 @@ def exact_grid(rows, arms, tids, repeats):
                     and "grader_error" not in (r.get("detail") or {}) for r in rows))
 
 
+def check_stage(label, rc, rows, arms, tids, repeats):
+    """中断或缺卷时停在出错阶段，避免用不完整的配对数据验算统计报告。"""
+    ok = rc == 0 and exact_grid(rows, arms, tids, repeats)
+    info = f"{len(rows)}/{len(arms) * len(tids) * repeats}"
+    if not ok:
+        present = {(r["arm"], r["task_id"], r["rep"]) for r in rows}
+        missing = [f"{a}/{t}/r{i}" for a in arms for t in sorted(tids) for i in range(repeats)
+                   if (a, t, i) not in present]
+        info += f"，退出码 {rc}，缺 {len(missing)} 份"
+        if missing:
+            info += "，例如 " + "、".join(missing[:3])
+        info += "。停止演练，不计算后续统计。"
+    return check(label, ok, info)
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--keep", action="store_true")
     ap.add_argument("--tasks", type=int, default=DEFAULT_TASKS); ap.add_argument("--root", default=None)
@@ -460,8 +475,9 @@ def main():
         p = run(root, "stage1", ["--max-new", str(len(kept_ids) * 2 * len(arm_names))])
         res = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
         arms = sorted({r["arm"] for r in res})
-        results.append(check("stage1: 臂×题×遍完整且不重复", p.returncode == 0 and
-                             exact_grid(res, arm_names, kept_ids, 2), f"{len(res)}/{len(kept_ids)*2*len(arm_names)}"))
+        results.append(check_stage("stage1: 臂×题×遍完整且不重复", p.returncode, res, arm_names, kept_ids, 2))
+        if not results[-1]:
+            return 1
         results.append(check("stage1: 没有 crash 记录", not [r for r in res if r.get("status") == "crash"]))
         results.append(check("stage1: 每个臂都有结果", len(arms) == len(arm_names), ",".join(arms)))
         results.append(check("stage1: 每次运行均已实际判分", all(r.get("graded") is True and isinstance(r.get("pass"), bool) for r in res)))
@@ -496,8 +512,9 @@ def main():
 
         stage2 = run(root, "stage2")
         final = [r for f in glob.glob(os.path.join(root, "runs", "results_*.jsonl")) for r in jl(f)]
-        results.append(check("stage2: 两阶段合并精确覆盖四遍", stage2.returncode == 0 and
-                             exact_grid(final, arm_names, kept_ids, 4)))
+        results.append(check_stage("stage2: 两阶段合并精确覆盖四遍", stage2.returncode, final, arm_names, kept_ids, 4))
+        if not results[-1]:
+            return 1
         p = run(root, "report")
         rep = open(os.path.join(root, "report.md"), encoding="utf-8").read() if os.path.exists(os.path.join(root, "report.md")) else ""
         results.append(check("report: 有配对比较行", p.returncode == 0 and "非劣效" in rep and "Δ正确率" in rep))

@@ -261,6 +261,20 @@ def test_rehearse_probe_gets_json_and_answers_get_sse():
             events = [json.loads(line[5:]) for line in response if line.startswith(b"data:")]
             assert events[0]["message"]["model"] == rehearse.fake_api.MODEL
             assert events[-2]["usage"]["output_tokens"] > 1 and events[-1]["type"] == "message_stop"
+            assert events[-3]["type"] == "content_block_stop" and events[-3]["index"] == events[-4]["index"]
+
+
+def test_rehearse_requires_complete_stage_before_reporting(capsys):
+    import rehearse
+
+    rows = [{"arm": "std", "task_id": "A", "rep": n, "status": "ok", "graded": True, "pass": False}
+            for n in range(4)]
+    assert rehearse.check_stage("stage2", 0, rows, ["std"], {"A"}, 4)
+    assert not rehearse.check_stage("stage2", 1, rows, ["std"], {"A"}, 4)
+    assert not rehearse.check_stage("stage2", 0, rows[:2], ["std"], {"A"}, 4)
+    assert not rehearse.check_stage("stage2", 0, rows[:3] + rows[:1], ["std"], {"A"}, 4)
+    output = capsys.readouterr().out
+    assert "退出码 1" in output and "缺 2 份" in output and "std/A/r2" in output and "停止演练" in output
 
 
 @pytest.mark.parametrize("keep", [False, True])
