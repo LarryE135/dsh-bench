@@ -28,7 +28,7 @@
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
 
-版本：`1.4.0`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.4.1`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -86,10 +86,10 @@ python tools/preset_to_overlay.py \
 
 #### 完整包
 
-下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.4.0 为例，Release 发布后可用），解压后直接进入目录：
+下载对应版本的 `dsh-bench-v<版本>.zip`（与 `SHA256SUMS.txt`；以当前版本 1.4.1 为例，Release 发布后可用），解压后直接进入目录：
 
 ```bash
-unzip dsh-bench-v1.4.0.zip && cd dsh-bench-v1.4.0
+unzip dsh-bench-v1.4.1.zip && cd dsh-bench-v1.4.1
 pip install -r requirements.txt
 export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
 ./run.sh doctor                    # 自动生成 config.json 并自检环境
@@ -161,7 +161,7 @@ python bench/bench.py stage1 --suite v1-core --plan
 
 `stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。`--suite` 是固定清单，默认 `stage1` 用当前 `role=main`（校准后可不同）。按套件、批次或外部目录运行时，`report` 请带相同选择参数。
 
-**从 v1.4.0 迁移到审计修订版**。重新执行 `setup`，再用 `--plan` 确认复用范围。评分指纹已更新。备份后，可用 `python bench/bench.py grade --runs runs --regrade` 对内置题的已保存答卷统一重评。需要沿用预跑时对 `runs_pre` 同样处理，再生成报告和基线。重评无需重新调用模型。分机答卷仍需使用对应提交的评分包。[审计复核记录](docs/audit-v1.4.0.md)列出了变更范围和验证结果。
+**从 1.4.0 升级到 1.4.1**。请按下方[升级说明](#从-140-升级到-141)重新执行 `setup` 并统一重评历史内置答卷；详细审计范围与验证结果见[审计复核记录](docs/audit-v1.4.0.md)。
 
 **1.3.2 的迁移**：从原始 1.3.1 升级时，首轮审计的 `grade.py` 更新会改变 `grading_id`。本轮相对 `20889f8` 没有改动判分器。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
 
@@ -173,7 +173,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 ### 开跑门禁、重跑与运行目录
 
-- **setup 通行证**：升级本审计版后请重新 `setup`。通过配置、保真、启动和题面检查时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希、已安装插件与预设内容、放行表、题集/题面指纹及保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、已安装插件/预设内容、`bench/fidelity_allow.yml`、题集/题面指纹、DSH 版本或 `reasoning_effort`，实验 id 会变或通行证失效，要重新 `setup`。更改 `expect`、启用臂、平台或配置导出文件也会使校验失效。重新设置共享环境会更新验证批次，失败时旧通行证不能继续用。
+- **setup 通行证**：升级到 1.4.1 后请重新 `setup`。通过配置、保真、启动和题面检查时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希、已安装插件与预设内容、放行表、题集/题面指纹及保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、已安装插件/预设内容、`bench/fidelity_allow.yml`、题集/题面指纹、DSH 版本或 `reasoning_effort`，实验 id 会变或通行证失效，要重新 `setup`。更改 `expect`、启用臂、平台或配置导出文件也会使校验失效。重新设置共享环境会更新验证批次，失败时旧通行证不能继续用。
 - **`--unverified`**：确实要在没有通行证时开跑（例如 Docker 下启用臂声明了 `preset`，无法完成保真检查，不发通行证），给 `smoke` / `pre` / `stage1` / `stage2` 加 `--unverified`；新作答带 `unverified: true`，只能做诊断。缺少原始计划、验证或重抽证据的历史记录可以重评和描述，不能靠事后补配置升级成正式结论。
 - **`retry` 默认只清 `provider_error`**：明确的供应商故障不算有效作答，核对原因后可直接续跑，不需要先删记录：
 
@@ -186,6 +186,15 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **运行目录锁**：设置、作答与评分共享启动锁。运行目录另有作答锁和评分锁，维护或生成报告时也会检查占用。同一副本不要并行启动这些命令，不要手工删除锁文件。
 - **中断和异常**：正常收尾的 `interrupted` 可按缺口补跑。强制中止可能留下登记无终态，归档失败可能记录 `archive_error`；先保留原件、日志与用量，按[异常恢复步骤](docs/calibration-workflow.md)核查。不要用重抽代替补评。
 - **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
+
+### 从 1.4.0 升级到 1.4.1
+
+完整变更与两轮独立复核记录见 [CHANGELOG.md](CHANGELOG.md) 1.4.1 段与[审计复核记录](docs/audit-v1.4.0.md)。升级前请先备份账本与交付物：
+
+- **重新 `setup` 并预览复用范围**：通行证现已绑定实测内置预设定义、出厂 headless 配置与 `docker_home_mount` 模式；升级后重新运行 `setup`，实际作答前先用 `--plan` 确认复用范围。
+- **内置题历史答卷统一重评（无需重跑模型）**：`grading_id` 已更新，请用同一份 1.4.1 代码对已保存的内置答卷执行 `python bench/bench.py grade --runs runs --regrade`；需要沿用预跑校准时对 `runs_pre` 同样重评，再重新生成报告与快照基线。
+- **外部判分器与旧校准文件迁移**：外部判分器必须把唯一成绩 JSON 写入 `{result_file}`（见[外部判分接口说明](docs/technical.md#external-grader)），`grading_id` 现自动追踪脚本目录、私有真值与显式放行环境变量；旧版 `final_ids.json` 需重跑 `calibrate.py`（升级至 schema v2）或改用 `sample_size.py --pre`。
+- **分机精简包保持同一提交**：测试机与评分机均需更新为 1.4.1 同一提交的 `test` 与 `grader` 包，先在新目录校验后再生成配置，并将导出交卷与成绩文件写到分包目录之外（见[分机操作说明](docs/split-release.md)）。
 
 ### 从 1.3.2 升级到 1.4.0
 

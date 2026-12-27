@@ -1,5 +1,40 @@
 # 变更记录
 
+## 1.4.1 — 2026-12-27 · v1.4.0 全面审计与两轮独立复核修复
+
+本版汇集针对 v1.4.0 的 20 项外部审计核实修复，以及两轮独立 DSH（Cherry）只读对抗复核的收口修订；完整逐项记录与回归证据见 [docs/audit-v1.4.0.md](docs/audit-v1.4.0.md)。随包 224 道题、全部预置套件及 Memory Bench（`mem-bench` / `mem-lab`）保持不变。
+
+### 判分与题库
+
+- **外部判分契约与便携指纹（M3-01 / M3-02）**：强制外部判分器通过 `{result_file}` 写入唯一成绩 JSON，拒绝重复键或无效输出，避免标准输出混入候选文本覆盖成绩；`grading_id` 改为规范化便携命令并自动追踪脚本目录、私有真值目录（按去重目录内容集合绑定）、参数文件与 `DSHB_EXTERNAL_ENV_ALLOW` 显式放行环境变量，跳过标准解释器本身以避免换机或换 venv 漂移，同时禁止将 `{work_dir}` / `{deliverables}` 作为脚本执行，未声明可追踪动态依赖版本时不复用旧分。
+- **题库自检与 C-Eval 溯源固定（M3-04 / M6-01）**：`selftest.py` 在缺少正向参考解时以 `MISSING_ORACLE` 非零退出；`fetch_data.py` 固定 C-Eval 上游提交并核验 5 份 Parquet 文件及 8 对题面与答案摘要，统一落盘 LF；`check_tasks.py` 强制核验本地 `tasks/_answers.bin`（忽略 `DSHB_ANSWERS` 并提示），同时核对明文与答案桶内的 `answer_json_sha256` 并拒绝缺失摘要。
+- **题库口径不变**：保留全部 224 道随包题与既有题单（含 `agent-mini` / `agent-focus` 及 `know-mmlupro-1706` 的候补身份）。
+
+### 运行与隔离
+
+- **恢复全部 7 道 JS 题采集并加固工作区链接检查（M2-01）**：`stage_workspace` 与 `leakcheck` 仅放行运行器新建、指向当前已校验依赖副本且指纹未变的根级 `node_modules` 链接；在 env 与 Docker 模式下均提前拦截 JS 题预置的 `workspace/node_modules`，`leakcheck.scan_dir` 对断链 `samefile` 异常按 fail-closed 拦截。
+- **后代进程清理、每答卷独立代理路径与启动故障区分（M1-01 / M1-02 / M1-03）**：Windows 通过 Job Object、POSIX 通过独立进程组在作答退出后清理残留子进程；记账代理为每份答卷分配独立路径并保留已接收请求的原标签，防止换题串账；确认启动器尚未执行时记为 `crash`（不再误记为 `archive_error`）；内部入口 `_run_slots_locked` / `_execute_slots` 统一补齐 `_pending` 零待答阻断，避免多余探测或代理启动。
+- **Docker 挂载收敛、用量恢复与预设绑定（M2-02 / M2-03 / M2-04）**：`docker_home_mount` 仅接受 `profile-ro`（默认）与 `rw`（仅当前 profile 可写、需显式 `--unverified`、不发通行证并计入实验标识）；销毁代理容器前通过鉴权接口停流并提取缓冲明细，无法核实用量时阶段报错；`presets_dump` 与 `factory_headless_rows` 改用 `isolation.clean_env` 并强制隔离 `DSH_HOME`，通行证同步绑定实测内置预设定义（对齐内置优先顺序）与出厂 headless 配置。
+- **外部套件放行隔离与 zstd 防放大（M2-05 / M2-06）**：拒绝外部套件自带的 `leak_allow.json`；`events.py` 内置与第三方 zstd 路径统一改为纯 Python RFC 8878 帧边界扫描 + 64 KiB 分块受限读取，截断帧零解压直接上报 `truncated_zstd`，40 MiB 截断炸弹峰值内存低于 512 KiB。
+
+### 统计报告与发布
+
+- **评分卡、校准与多重比较质量门禁统一（M4-01 / M4-02 / M4-03）**：`scorecard.py` 同步主报告的计划、模型、验证状态、平台一致性与同戳评分冲突检查（含单臂基准质量检查与三臂逐臂完整配对对齐），脏数据或覆盖缩减时准确提示并抑制无效推断；`calibrate.py` 输出升至 `schema_version=2` 并附带 `quality` 核验字段与 `pilot_digest`，`sample_size.py` 与难度加权统一校验并拒绝旧版或篡改校准文件；Holm/Bonferroni 检验族大小纳入计划、实际与排除的候选臂总数，缺测按 p=1 参与校正。
+- **Markdown 与 HTML 报表展示完全一致（M5-01 / M5-02 / M5-03）**：总览全部数值列、分维度费用、配对区间与功效、诊断表、工具统计、分歧浏览器与评分卡轴分均由服务端统一提供 `*_display` 文本，消除两端在 `+∞` / `-∞`、极小 p 值及银行家舍入上的差异。
+- **分包整树校验与测试包 CLI 修复（M3-03）**：`test` 与 `grader` 精简分包（`agent-mini` / `agent-focus`）在导入包内模块前先核验整个解压目录树，拒绝未知文件、目录、符号链接与硬链接；禁止把导出答卷或成绩文件写入分包目录内部；修复测试包 CLI 读取校验题单时缺失模块导入的问题。
+
+### 集成
+
+- 测试机（`test` 包）与评分机（`grader` 包）继续支持 `agent-mini`（4 题）与 `agent-focus`（8 题）的断点续跑与离线 Docker 评分：测试包不含 `_answers.bin` 或判分器，仅记录公开 `task_sha`；评分包完成整树与交卷验签后，在断网容器中依据隐藏材料补充完整 `task_sha` 与 `grading_id`。
+- 完整包与精简包均通过 Windows / Linux 双平台全量回归、224 题自检、真实 DSH `0.2.2-rc.5` + Docker 离线联调与两次独立构建逐字节一致性校验。
+
+### 行为变化与兼容性
+
+- **升级必做**：升级后须重新执行 `setup`（通行证现绑定内置预设定义、出厂 headless 配置与 `docker_home_mount`），实际作答前先用 `--plan` 复核复用范围。
+- **历史内置答卷重评**：`grading_id` 已更新，请备份后对已有内置答卷执行 `python bench/bench.py grade --runs runs --regrade`（沿用预跑时同步重评 `runs_pre`），无需重跑模型；完整升级步骤见 [从 1.4.0 升级到 1.4.1](README.md#从-140-升级到-141)。
+- **外部判分器与校准文件**：外部判分器需迁移至 `{result_file}` 契约（见 [docs/technical.md](docs/technical.md#external-grader)）；旧版 `final_ids.json` 需用 `calibrate.py` 重新生成（schema v2）或改用 `sample_size.py --pre`。
+- **分包配对与兼容性**：`test` 与 `grader` 精简包须来自同一提交，并在生成本地配置前完成首次验包；历史题号、224 道随包题（`know-mmlupro-1706` 保持 `reserve`）、`task_sha` 绑定、`_answers.bin` 不公开分发边界以及 Memory Bench 均无变动。
+
 ## 1.4.0 — 2026-12-26 · 精简诊断题单与独立离线评分
 
 ### 判分与题库
