@@ -451,7 +451,7 @@ def test_rt07_proxy_refuses_start_when_log_unwritable(tmp_path):
     assert p.returncode == 2 and "无法写用量日志" in (p.stderr + p.stdout)
 
 
-def test_rt07_log_write_failure_is_explicit_and_accounted(tmp_path):
+def test_rt07_log_write_failure_is_explicit_and_accounted(tmp_path, monkeypatch):
     hits = {"n": 0}
 
     class Up(http.server.BaseHTTPRequestHandler):
@@ -488,7 +488,11 @@ def test_rt07_log_write_failure_is_explicit_and_accounted(tmp_path):
         c2.request("POST", "/v1/chat/completions", body=b'{"model":"m"}', headers={"content-type": "application/json"})
         r2 = c2.getresponse(); r2.read(); c2.close()
         assert r2.status == 503 and hits["n"] == 1
-        written, total = bench._recover_proxy_records(srv, str(tmp_path))
+        port = srv.server_address[1]
+        monkeypatch.setitem(run_bench.TAG_TOKENS, port, "t")
+        snapshot = bench._docker_accounting(port, log.name)
+        assert snapshot.log_errors == 1 and snapshot.unwritten_records == srv.unwritten_records
+        written, total = bench._recover_proxy_records(snapshot, str(tmp_path))
         assert (written, total) == (1, 1)
         rec = _jl(tmp_path / "usage_recovered_usage.jsonl")[0]
         assert rec["status"] == 200 and rec["prompt_tokens"] == 100 and rec["tag"] == "rid-1" and rec.get("log_write_failed")
@@ -682,3 +686,69 @@ def test_sf1_partial_session_stats_never_override_complete_events(tmp_path):
     ev2 = tmp_path / "events2.jsonl"; _write_jsonl(ev2, calls[:2])
     s2 = events.summarize_run(str(ev2), str(sess))
     assert s2["tool_calls_ev"] == 2  # session 有该组且 events 有该组 → 宿主优先（2）
+
+
+def test_v140_bounded_zstd_stream(tmp_path, monkeypatch):
+    zstd = pytest.importorskip("zstandard")
+    monkeypatch.setitem(sys.modules, "compression", None)
+    p = tmp_path / "tiny.zstd"
+    payload = b"a" * (8 << 20)
+    # Include unknown frame size and checksum. Guard the actual decoder call, not just the return value.
+    for size in (True, False):
+        p.write_bytes(zstd.ZstdCompressor(write_content_size=size, write_checksum=True).compress(payload))
+        import tracemalloc
+        tracemalloc.start()
+        try:
+            result, error = events._read_zstd(p, 32769)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert len(result) == 32769 and not error and peak < 2 << 20
+        issues = {}
+        assert list(events.iter_jsonl(p, max_bytes=32768, read_errors=issues)) == []
+        assert "size_limit" in issues.values()
+
+
+def test_v140_extra_suite_cannot_supply_allowlist(tmp_path):
+    (tmp_path / "leak_allow.json").write_text('{"*":[{"term":"UNSAFE_LINK"}]}', encoding="utf8")
+    with pytest.raises(SystemExit, match="leak_allow"):
+        run_bench.leakcheck.load_allow(str(tmp_path))
+
+
+def test_v140_mount_policy_binding(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "tasks_dir_of", lambda cfg: str(tmp_path))
+    cfg = dict(isolation="docker", arms={}, dsh_home=str(tmp_path))
+    rw = dict(cfg, docker_home_mount="rw")
+    assert provenance.experiment(cfg, "v", "i")["id"] != provenance.experiment(rw, "v", "i")["id"]
+    assert bench.setup_policy(cfg) != bench.setup_policy(rw)
+    with pytest.raises(SystemExit, match="docker_home_mount"):
+        bench.validate_launch(dict(cfg, docker_home_mount="invalid"))
+    launch = {**json.loads((ROOT / "config.example.json").read_bytes()),
+              "isolation": "docker", "docker_home_mount": "rw"}
+    monkeypatch.setattr(bench, "cfg_load", lambda: launch)
+    for entry in (bench.cmd_setup, lambda args: bench.gated(launch, args)):
+        with pytest.raises(SystemExit, match="unverified"):
+            entry(SimpleNamespace())
+    assert bench.gated(launch, SimpleNamespace(unverified=True))["_unverified"] is True
+
+
+def test_v140_fidelity_refreshes_same_version(tmp_path):
+    import preset_fidelity
+    script = tmp_path / "cli.py"
+    dest = str(tmp_path / "dump.txt")
+    for token in ["previous", "current"]:
+        script.write_text("print(" + repr(token * 200) + ")", encoding="utf8")
+        assert token in preset_fidelity.presets_dump({"dsh_command": [sys.executable, str(script)]},
+                                                     dest, "dsh 0.2.2-rc.5")
+
+
+def test_v140_setup_binds_fidelity_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "tasks_dir_of", lambda cfg: str(tmp_path / "tasks"))
+    (tmp_path / "tasks").mkdir()
+    cfg = dict(dsh_home=str(tmp_path), arms={"std": {"profile": "p", "preset": "standard"}})
+    source = tmp_path / "profiles" / "web" / "preset.yaml"
+    source.parent.mkdir(parents=True)
+    source.write_text("name: old", encoding="utf8")
+    first = bench.setup_policy(cfg)
+    source.write_text("name: new", encoding="utf8")
+    assert first != bench.setup_policy(cfg)

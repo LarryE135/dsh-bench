@@ -44,6 +44,40 @@ def usable(row):
                 and "grader_error" not in (row.get("detail") or {}))
 
 
+def quality_issues(rows):
+    """Evidence required both for experimental comparisons and for using a pilot to select tasks."""
+    rows = list(rows)
+    issues = []
+    if any(r.get("multiple_answers") or r.get("score_conflict") for r in rows):
+        issues.append("同一格有多份有效答卷或评分冲突，不能择取一次判定")
+    if any(r.get("unverified") is not False for r in rows):
+        issues.append("存在未验证运行或验证状态未知")
+    if any(type(r.get("resampled")) is not int or r["resampled"] != 0 for r in rows):
+        issues.append("存在重抽记录或重抽状态未知")
+    return issues
+
+
+def pilot_issues(rows):
+    """Check raw evidence before latest-record selection can hide a second answer or a tie."""
+    cells = {}
+    for row in rows:
+        key = (row["task_id"], row.get("task_sha"), row.get("rep"))
+        cells.setdefault(key, []).append(normalize(row))
+    issues = []
+    for (tid, _, rep), cell in cells.items():
+        latest = max(map(stamp, cell))
+        current = [r for r in cell if stamp(r) == latest]
+        reasons = quality_issues(r for r in current if usable(r) or "grader_error" in (r.get("detail") or {}))
+        if len({r.get("rid") for r in cell if usable(r)}) > 1:
+            reasons.append("同格多份有效答卷")
+        if len({(usable(r), r.get("pass"), r.get("frac"), r.get("graded"), r.get("status"),
+                 r.get("grade_status"), provenance.grading_key(r)) for r in current}) > 1:
+            reasons.append("同戳评分冲突")
+        if reasons:
+            issues.append(f"{tid} 第 {rep} 遍，" + "，".join(reasons))
+    return issues
+
+
 def stamp(row):
     """同一作答重评时，ts 不变，以 graded_at 决定新旧。"""
     return float(row.get("ts") or 0), float(row.get("graded_at") or 0)

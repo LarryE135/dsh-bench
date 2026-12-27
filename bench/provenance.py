@@ -220,6 +220,8 @@ def experiment(cfg, dsh_version, launcher_id):
         "patches": patch_digests(cfg.get("common_patches") or []),
         "fidelity_allow": fidelity_allow_digest(),  # 审计 RT-10：放行表内容变化也改变实验 id
     }
+    if docker:
+        common["docker_home_mount"] = isolation.home_mount_mode(cfg)
     # 审计 R-19：reasoning effort 是实验条件。只在固定了档位时才进 common，
     # 这样没设这个键的老配置实验 id 不变（续跑不受影响）；没设时记录里明确写 provider 默认档。
     effort, efforts = isolation.reasoning_spec(cfg)
@@ -247,6 +249,7 @@ def experiment(cfg, dsh_version, launcher_id):
     return {
         "id": digest([1, common, arms, list(arms) if common["stagger_arms"] else []]),
         "environment_id": digest([1, common]),
+        **({"docker_home_mount": common["docker_home_mount"]} if docker else {}),
         "provider": spec["kind"],
         "upstream": safe_upstream,
         "model": common["model"],

@@ -15,7 +15,8 @@
   6. 结果写 runs/results_<臂>_r<首个重复号>.jsonl；ID→(臂,题,第几次) 只记在 runs/_map.jsonl；
      DSH 事件流、stderr、会话记录移到 runs/_logs/<ID>/，供事后复查。
 """
-import argparse, glob, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
+import argparse, secrets, glob, json, os, random, re, shutil, signal, stat, subprocess, sys, threading, time, traceback, urllib.request
+from winjob import WinJob
 import events, external_suite, handoff, integrity, isolation, leakcheck, outcomes, prompting, provenance
 
 for _s in (sys.stdout, sys.stderr):
@@ -170,38 +171,88 @@ def kill_tree(p, interrupted=False):
     if interrupted:
         INTERRUPTED.add(p.pid)
     try:
-        if os.name == "nt":
+        if getattr(p, "_job", None):
+            p._job.terminate()
+        elif os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
         else:
-            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            os.killpg(p.pid, signal.SIGKILL)
     except Exception:
         pass
 
 
-def run_proc(cmd, cwd, env, timeout, out_path, err_path, on_timeout=None, stop=None):
-    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
-        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, **kw)
-        ACTIVE.add(p)
+class LaunchError(OSError):
+    """Only raised when the command could not have started."""
+
+
+def _spawn(cmd, cwd, env, out_path, err_path):
+    # CREATE_SUSPENDED keeps even fast launchers inside the job from their first instruction.
+    kw = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000004}
+          if os.name == "nt" else {"start_new_session": True})
+    try:
+        with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, **kw)
+    except (OSError, ValueError) as ex:
+        raise LaunchError(str(ex)) from ex
+    if os.name == "nt":
+        p._job = WinJob()
         try:
-            # 审计 R-13：主线程 stop.set() 之后才遍历 ACTIVE；worker 可能刚过了外面的 stop 检查、还没 Popen。
-            # 先登记到 ACTIVE 再查一次 stop：两边总有一边能看到对方，不会留下孤儿 DSH。
-            if stop is not None and stop.is_set():
-                kill_tree(p, interrupted=True)
-            rc = p.wait(timeout=timeout)
-            # 中断收尾杀掉的进程不是模型的错：既不能判「答错」，也不能让续跑跳过它（审计 P1-1）。
-            # POSIX 上 rc 为负（-9/-15）；Windows 上 taskkill /F 给的是 1（审计 R-02），所以不靠退出码，
-            # 看 stop 有没有置位、这个进程是不是被中断收尾登记过。
-            if rc in (-9, -15) or p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
-                return "interrupted"
-            return "ok" if rc == 0 else f"exit{rc}"
-        except subprocess.TimeoutExpired:
-            if on_timeout:
-                on_timeout()
-            kill_tree(p); p.wait()
-            if p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
-                return "interrupted"
-            return "timeout"
+            p._job.start(p)
+        except Exception as ex:
+            p.kill()
+            p.wait()
+            p._job.close()
+            raise LaunchError(str(ex)) from ex
+    return p
+
+
+def _finish_tree(p):
+    if os.name == "nt":
+        p._job.finish()
+        p.wait()
+        return
+    # start_new_session gives the child its own group. Its leader may already have exited.
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.wait()
+    until = time.monotonic() + 3
+    while True:
+        try:
+            os.killpg(p.pid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= until:
+            raise OSError("DSH 进程组未确认退出，停止后续作答")
+        time.sleep(.01)
+
+
+def run_proc(cmd, cwd, env, timeout, out_path, err_path, on_timeout=None, stop=None):
+    p = _spawn(cmd, cwd, env, out_path, err_path)
+    ACTIVE.add(p)
+    try:
+        # 审计 R-13：主线程 stop.set() 之后才遍历 ACTIVE；worker 可能刚过了外面的 stop 检查、还没 Popen。
+        # 先登记到 ACTIVE 再查一次 stop：两边总有一边能看到对方，不会留下孤儿 DSH。
+        if stop is not None and stop.is_set():
+            kill_tree(p, interrupted=True)
+        rc = p.wait(timeout=timeout)
+        # 中断收尾杀掉的进程不是模型的错：既不能判「答错」，也不能让续跑跳过它（审计 P1-1）。
+        # POSIX 上 rc 为负（-9/-15）；Windows 上 taskkill /F 给的是 1（审计 R-02），所以不靠退出码，
+        # 看 stop 有没有置位、这个进程是不是被中断收尾登记过。
+        if rc in (-9, -15) or p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
+            return "interrupted"
+        return "ok" if rc == 0 else f"exit{rc}"
+    except subprocess.TimeoutExpired:
+        if on_timeout:
+            on_timeout()
+        kill_tree(p); p.wait()
+        if p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
+            return "interrupted"
+        return "timeout"
+    finally:
+        try:
+            _finish_tree(p)
         finally:
             ACTIVE.discard(p)
             INTERRUPTED.discard(p.pid)
@@ -212,16 +263,19 @@ def events_summary(path, session_dir=None):
     return events.summarize_run(path, session_dir)
 
 
-def tag(port, value):
+def tag(port, value, route=None):
+    if value and route is None:
+        route = "/" + secrets.token_hex(16)
     try:
         hdrs = {"Content-Type": "application/json"}
         if TAG_TOKENS.get(port):
             hdrs["X-Tag-Token"] = TAG_TOKENS[port]
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/__tag", data=json.dumps({"tag": value}).encode(),
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/__tag", data=json.dumps({"tag": value, "route": route}).encode(),
                                      method="POST", headers=hdrs)
         with LOCAL.open(req, timeout=5) as response:
             if response.status != 204:
                 raise OSError(f"HTTP {response.status}")
+            return route
     except Exception as ex:
         if value is not None:
             raise ConnectionError(f"记账代理未确认答卷标签，未启动 DSH：{ex}") from ex
@@ -293,7 +347,7 @@ def post_scan(paths, rid, patterns, other_rids=(), max_files=20000, max_bytes=25
     return None
 
 
-def preflight(prompt, wdir, env, cmd, patches, keep_keys=None):
+def preflight(prompt, wdir, env, cmd, patches, keep_keys=None, kit=None):
     """启动前泄漏自检：任何一处命中关键词都不启动（被测模型一个字也看不到）。"""
     found = []
     leakcheck.hits(prompt, "prompt", found)
@@ -301,7 +355,13 @@ def preflight(prompt, wdir, env, cmd, patches, keep_keys=None):
     # 审计 RT-02/RT-03：安全遍历工作区（不跟随链接/越界/自环/上限都计入命中）并扫描文件内容（含 xlsx/docx 解包 XML），
     # 与 setup 的 leakcheck.py 使用同一套硬词（_answers.bin、hidden/tests.json 等）。
     try:
-        leakcheck.scan_dir(wdir, found, label_root=False)
+        nodekit = None
+        if kit:
+            if isolation.is_link_like(kit["dir"]) or isolation.tree_fingerprint(kit["dir"]) != kit["fp"]:
+                found.append({"where": "scan:node_modules", "term": "UNSAFE_LINK", "context": "工具包指纹变化"})
+            else:
+                nodekit = kit["dir"]
+        leakcheck.scan_dir(wdir, found, label_root=False, nodekit=nodekit)
     except OSError as ex:
         found.append({"where": "path:<工作目录>", "term": "UNREADABLE", "context": repr(ex)[:120]})
     ignore_keys = set(isolation.KEEP_ENV) | set(keep_keys or ())
@@ -357,6 +417,8 @@ def stage_workspace(task, tdir, wdir, docker, cfg=None):
         cache, _ = grade.js_cache(os.path.join(tdir, "workspace", "package.json"))
         src = os.path.join(cache, "node_modules")
         kit_dir, kit_fp, src_fp = isolation.agent_nodekit(cfg or {}, src)  # 审计 R-04：挂只读副本，不挂判分侧原件
+        if os.path.lexists(os.path.join(wdir, "node_modules")):
+            raise ValueError("JS 工作目录已包含 node_modules，不能挂载本次工具包")
         isolation.link_node_modules(wdir, kit_dir)
         return {"src": src, "dir": kit_dir, "fp": kit_fp, "src_fp": src_fp}
     return None
@@ -474,10 +536,11 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 kit = stage_workspace(t, tdir, wdir, docker, cfg); os.makedirs(ldir, exist_ok=True)
                 integrity.append_jsonl(map_path, {"rid": rid, "arm": arm_name, "task_id": tid, "task_sha": want_sha[tid],
                                                   "rep": rep, "experiment_id": experiment["id"], "ts": time.time()})
+                route = "/" + secrets.token_hex(16)
                 if docker:
-                    base_url, sess, store = isolation.base_url(cfg, proxy_port, True), isolation.C_STATE + "/s", isolation.C_STATE + "/t"
+                    base_url, sess, store = isolation.base_url(cfg, proxy_port, True, route), isolation.C_STATE + "/s", isolation.C_STATE + "/t"
                 else:
-                    base_url, sess, store = isolation.base_url(cfg, proxy_port, False), os.path.join(sdir, "s"), os.path.join(sdir, "t")
+                    base_url, sess, store = isolation.base_url(cfg, proxy_port, False, route), os.path.join(sdir, "s"), os.path.join(sdir, "t")
                 patches = isolation.materialize_patches(cfg, arm_name, sdir, base_url, sess, store)
                 prompt = prompting.render(t)
                 followup = prompting.revision(t)
@@ -491,7 +554,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                     run_env = env
                 # 臂自己的覆盖层（例如 v3 规则原文）是对照臂的“处理”本身，按插件原样交给模型，不参与拦截；公共层和本次运行层要查
                 n_common = len(cfg.get("common_patches", []))
-                checks = preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg))
+                checks = preflight(prompt, wdir, env, cmd, patches[:n_common] + patches[-1:], keep_keys=isolation.keep_env_keys(cfg), kit=kit)
                 if followup:
                     leakcheck.hits(followup, "prompt:revision", checks)
                 leaks = leakcheck.filter_allowed(tid, checks, leakcheck.load_allow(tasks_dir))
@@ -506,7 +569,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 elif dry_run:
                     status = "dry"
                 else:
-                    tag(proxy_port, rid)  # 必须先由本槽记账代理确认，不能带着上份答卷的标签作答
+                    tag(proxy_port, rid, route)  # 必须先由本槽记账代理确认，不能带着上份答卷的标签作答
                     # 供应商抖动（503/429/账户池耗尽）不是这一臂答不出来，不能当失败样本。
                     # 先按 provider_retry 退避重试（每次重来都换一份干净工作目录），仍失败才记 provider_error。
                     max_retry = int(cfg.get("provider_retry", 3)); backoff = [30, 90, 180]
@@ -523,10 +586,16 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                         a0 = time.time()
                         started = time.monotonic()
                         try:
-                            submitted = True
                             def invoke(argv, seconds, out, err):
-                                return run_proc(argv, wdir, run_env, seconds, out, err,
-                                                on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
+                                nonlocal submitted
+                                previous = submitted
+                                submitted = True  # 保守处理已启动后的异常，第二阶段启动失败仍保留第一份答卷。
+                                try:
+                                    return run_proc(argv, wdir, run_env, seconds, out, err,
+                                                    on_timeout=(lambda: isolation.docker_kill(rid)) if docker else None, stop=stop)
+                                except LaunchError:
+                                    submitted = previous
+                                    raise
 
                             if followup:
                                 status, paired_answer, paired_info = handoff.run_pair(
@@ -734,8 +803,11 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "runs")); ap.add_argument("--only", nargs="+")
     ap.add_argument("--proxy-port", type=int, required=True)
     ap.add_argument("--dry-run", action="store_true", help="不调 DSH，只检查流程")
+    ap.add_argument("--unverified", action="store_true", help="显式允许 Docker 使用可写的当前 profile 做诊断")
     a = ap.parse_args()
     cfg = load_cfg(a.config)
+    if cfg.get("isolation") == "docker" and isolation.home_mount_mode(cfg) == "rw" and not a.unverified:
+        ap.error("docker_home_mount=rw 需要显式确认 --unverified")
     if any(r < 0 for r in a.reps) or len(set(a.reps)) != len(a.reps):
         ap.error("--reps 必须是互不重复的非负整数")
     with integrity.maintenance_lock(a.out):

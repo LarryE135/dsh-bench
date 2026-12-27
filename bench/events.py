@@ -252,50 +252,67 @@ def _flatten_text(val, limit=65536):
     return "\n".join(parts)
 
 
-def _read_zstd(path, limit):
-    """Read concatenated frames and bound the decompressed size.
+def _frame_end(zstd, data, start):
+    """Find a complete Zstandard frame before streaming it (stream_reader accepts torn tails)."""
+    if len(data) - start < 4:
+        return None
+    magic = int.from_bytes(data[start:start + 4], "little")
+    if 0x184D2A50 <= magic <= 0x184D2A5F:  # skippable frame
+        if len(data) - start < 8:
+            return None
+        return start + 8 + int.from_bytes(data[start + 4:start + 8], "little")
+    if magic != 0xFD2FB528:
+        raise ValueError("invalid_zstd")
+    if len(data) - start < 6:
+        return None
+    header = data[start:start + 18]
+    offset = start + zstd.frame_header_size(header)
+    if offset > len(data):
+        return None
+    checksum = zstd.get_frame_parameters(header).has_checksum
+    while offset + 3 <= len(data):
+        block = int.from_bytes(data[offset:offset + 3], "little")
+        kind = (block >> 1) & 3
+        if kind == 3 or (block >> 3) > 131072:
+            raise ValueError("invalid_zstd")
+        offset += 3 + (1 if kind == 1 else block >> 3)  # RLE stores just one byte
+        if block & 1:
+            return offset + (4 if checksum else 0)
+    return None
 
-    审计 S-F1：zstandard 的 stream_reader(read_across_frames=True) 遇到截断的尾帧会静默返回 EOF。
-    这里逐帧解压（decompressobj），只有 eof=True 的完整帧才提交输出；输入耗尽但尾帧未结束 →
-    返回 (已完整帧的输出, "truncated_zstd")；帧头/校验非法或完整帧后跟垃圾 → (已完整帧的输出, "invalid_zstd")。
-    """
+
+def _read_zstd(path, limit):
+    """Bound input, decoder window and each read. Only commit complete frames."""
     try:
         from compression import zstd
     except ImportError:
         import zstandard
-        try:
-            with open(path, "rb") as source:
-                raw = source.read()
-        except OSError:
-            raise ValueError("read_failed")
-        if not raw:
-            return bytearray(), None
+        with open(path, "rb") as source:
+            raw = source.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("size_limit")
+        pos = 0
         out = bytearray()
-        pos, n = 0, len(raw)
-        try:
-            while pos < n:
-                obj = zstandard.ZstdDecompressor().decompressobj()
-                frame = bytearray()
-                while True:
-                    chunk = raw[pos:pos + 65536]
-                    if not chunk:
-                        # 帧头之后输入耗尽但解压器还没到帧尾：尾帧被截断（不提交半帧输出）
-                        return out, "truncated_zstd"
-                    pos += len(chunk)
-                    piece = obj.decompress(chunk)
-                    if piece:
-                        frame.extend(piece)
-                        if len(out) + len(frame) > limit:
-                            out.extend(frame[: limit - len(out)])
-                            return out, None  # 超限：交给调用方报 size_limit
-                    if obj.eof:
-                        left = len(obj.unused_data)
-                        pos = max(0, pos - left)  # 回退本帧之后同块里的下一帧字节
-                        break
-                out.extend(frame)
-            return out, None
-        except zstandard.ZstdError:
-            return out, "invalid_zstd"
+        decoder = zstandard.ZstdDecompressor(max_window_size=64 << 20)
+        while pos < len(raw):
+            committed = len(out)
+            try:
+                end = _frame_end(zstandard, raw, pos)
+                if end is None or end > len(raw):
+                    return out, "truncated_zstd"
+                with decoder.stream_reader(memoryview(raw)[pos:end]) as reader:
+                    while len(out) < limit:
+                        piece = reader.read(min(limit - len(out), 65536))
+                        if not piece:
+                            break
+                        out.extend(piece)
+                if len(out) == limit:
+                    break  # caller requests max_bytes + 1 to signal overflow
+                pos = end
+            except (zstandard.ZstdError, ValueError):
+                del out[committed:]
+                return out, "invalid_zstd"
+        return out, None
     try:
         with zstd.open(path, "rb") as reader:
             return bytearray(reader.read(limit)), None

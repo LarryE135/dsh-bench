@@ -61,6 +61,9 @@ def main():
         candidates.append(r)
     experiment = provenance.select_experiment([r for r in candidates if r.get("status") != "dry"] or candidates,
                                               a.experiment)
+    issues = outcomes.pilot_issues(r for r in candidates if provenance.experiment_id(r) == experiment)
+    if issues:
+        ap.error("预跑质量未通过，未写入题单或角色。" + "；".join(issues[:8]))
     runs = defaultdict(dict)
     for r in candidates:
         if provenance.experiment_id(r) != experiment:

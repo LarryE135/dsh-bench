@@ -491,7 +491,8 @@ def test_s16_margin_conf_from_args_and_cluster_ci(tmp_path):
     sc = json.loads((tmp_path / "sc.json").read_text(encoding="utf-8"))
     assert sc["margin"] == 3 and sc["conf"] == 0.9
     assert sc["result"]["adjust"]["margin"] == 3 and sc["result"]["adjust"]["delta_conf"] == pytest.approx(0.9)
-    assert sc["result"]["delta_info"]["ptc"]["仓库检索"]["cluster_ci"] is not None
+    assert sc["result"]["delta_info"]["ptc"]["仓库检索"]["cluster_ci"] is None
+    assert "ptc" in sc["design_issues"]  # 旧实验未提供正式计划
     assert "−3 分" in (tmp_path / "sc.md").read_text(encoding="utf-8")
 
 
@@ -502,11 +503,12 @@ def test_s16_difficulty_weighting_requires_pre_and_filters_it(tmp_path):
     assert "--pre" in p.stderr
     pre = tmp_path / "pre"
     pre.mkdir()
-    rows(pre / "results_std_r0.jsonl", [row("std", "know-1", 0, ok=False),
+    pilot_rows = [row("std", "know-1", 0, ok=False),
                                         row("std", "know-1", 1, ok=True, status="leak_blocked", graded=False),
                                         row("std", "know-1", 2, ok=True, detail={"grader_error": "x"}),
                                         row("std", "know-2", 0, ok=True, task_sha="old"),
-                                        row("std", "know-2", 1, ok=False, task_sha="new", ts=5)])
+                                        row("std", "know-2", 1, ok=False, task_sha="new", ts=5)]
+    rows(pre / "results_std_r0.jsonl", [dict(r, unverified=False, resampled=0) for r in pilot_rows])
     got = analyze.pre_pass_rates([str(pre / "results_std_r0.jsonl")], arm="std")
     assert got == {"know-1": ("v1", [False]), "know-2": ("new", [False])}
 

@@ -806,7 +806,7 @@ class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
 
             # External command grader supporting v5 (Q + valid), v5.5 (score_percent + exact), and native pass/frac
             v5_cmd = [sys.executable, "-c",
-                      'import json; print(json.dumps({"task_id":"O99","Q":92.5,"valid":True,"issues":[]}))']
+                      'import json,sys; json.dump({"task_id":"O99","Q":92.5,"valid":True,"issues":[]},open(sys.argv[1],"w"))', "{result_file}"]
             g_v5 = grade.grade(tdir, wdir, grader_cmd=v5_cmd)
             # 审计 G-08：清单没写 pass_q_min 时阈值按 100，Q=92.5 不再判通过（以前默认 0）
             self.assertFalse(g_v5["pass"])
@@ -814,7 +814,7 @@ class TestV13EventsExternalProvidersAndHtmlReport(unittest.TestCase):
             self.assertAlmostEqual(g_v5["frac"], 0.925, places=4)
 
             v55_cmd = [sys.executable, "-c",
-                       'import json; print(json.dumps({"task_id":"O99","score_percent":80.0,"exact":False,"matched_cells":8,"total_cells":10}))']
+                       'import json,sys; json.dump({"task_id":"O99","score_percent":80.0,"exact":False,"matched_cells":8,"total_cells":10},open(sys.argv[1],"w"))', "{result_file}"]
             g_v55 = grade.grade(tdir, wdir, grader_cmd=v55_cmd)
             self.assertFalse(g_v55["pass"])
             self.assertAlmostEqual(g_v55["frac"], 0.80, places=4)
@@ -1204,6 +1204,7 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
 
             with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
                  mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
+                 mock.patch.object(bench_mod.usage_proxy, "drain"), \
                  mock.patch.object(bench_mod, "port_free", return_value=True), \
                  mock.patch.object(run_bench, "run_slot", return_value=0), \
                  mock.patch.object(bench_mod, "grade_runs_dir", return_value=1) as grader:
@@ -1213,6 +1214,7 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             # Even if grade_runs_dir returns 0 without producing results_*.jsonl, verification must fail!
             with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
                  mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
+                 mock.patch.object(bench_mod.usage_proxy, "drain"), \
                  mock.patch.object(bench_mod, "port_free", return_value=True), \
                  mock.patch.object(run_bench, "run_slot", return_value=0), \
                  mock.patch.object(bench_mod, "grade_runs_dir", return_value=0):
@@ -1220,6 +1222,7 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
 
             with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
                  mock.patch.object(bench_mod.isolation, "docker_start_proxy", return_value="proxy"), \
+                 mock.patch.object(bench_mod, "_docker_accounting", return_value=DummySrv()), \
                  mock.patch.object(bench_mod.isolation, "docker_stop_proxy") as stop_proxy, \
                  mock.patch.object(bench_mod, "port_free", return_value=True), \
                  mock.patch.object(bench_mod.time, "sleep"), \
@@ -1330,7 +1333,7 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
             self.assertEqual(r1["detail"].get("mode"), "structural_only")
 
             # 2) Regrade with external grader cmd actually replaces structural score with external score
-            ext_cmd = json.dumps([sys.executable, "-c", 'import json; print(json.dumps({"task_id":"O01","Q":88.0,"valid":True}))'])
+            ext_cmd = json.dumps([sys.executable, "-c", 'import json,sys; json.dump({"task_id":"O01","Q":88.0,"valid":True},open(sys.argv[1],"w"))', "{result_file}"])
             p2 = subprocess.run([sys.executable, os.path.join(BENCH, "grade_runs.py"),
                                  "--runs", runs_dir, "--tasks", suite_dir, "--regrade", "--grader-cmd", ext_cmd],
                                 capture_output=True, text=True, encoding="utf-8", env=env)

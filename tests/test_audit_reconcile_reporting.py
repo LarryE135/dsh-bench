@@ -13,6 +13,7 @@ sys.path.insert(0, str(BENCH))
 import analyze  # noqa: E402
 import external_suite  # noqa: E402
 import grade_runs  # noqa: E402
+import provenance  # noqa: E402
 import outcomes  # noqa: E402
 import scorecard  # noqa: E402
 import snapshot  # noqa: E402
@@ -315,19 +316,27 @@ def test_ds09_full_same_coverage_keeps_conversion_arrow():
 
 def _scorecard_case(tmp_path, std_costs, ptc_costs):
     cfg = tmp_path / "cfg.json"
-    _write(cfg, {"currency": "USD", "pricing_usd_per_mtok": {"cache_hit": 1, "cache_miss": 2, "output": 1}})
+    config = {"currency": "USD", "pricing_usd_per_mtok": {"cache_hit": 1, "cache_miss": 2, "output": 1},
+              "arms": {"std": {}, "ptc": {}}, "model": "fake", "final_stage": "stage1",
+              "stages": {"stage1": {"rep_from": 0, "rep_to": 1}}}
+    ids = [f"know-synth-{i}" for i in range(len(std_costs))]
+    suite = tmp_path / "suite.json"
+    _write(suite, {"task_ids": ids})
+    _write(cfg, config)
     rs, us = [], []
     for arm, costs in (("std", std_costs), ("ptc", ptc_costs)):
         for i, tokens in enumerate(costs):
             tag = f"{arm}-{i}"
             rs.append({"arm": arm, "task_id": f"know-synth-{i}", "task_sha": f"v{i}", "rep": 0, "rid": tag, "tag": tag,
                        "ts": 200 + i, "graded_at": 300 + i, "status": "ok", "graded": True, "frac": 1, "pass": True,
-                       "host": "linux", "model": "fake", "wall_s": 8})
+                       "host": "linux", "model": "fake", "wall_s": 8, "unverified": False, "resampled": 0,
+                       "grading_id": "g", "plan": provenance.plan_stamp(config, ids),
+                       "experiment": {"id": "x", "environment_id": "e", "dsh_version": "v", "model": "fake"}})
             us.append({"tag": tag, "ts": 200 + i, "dur_s": 1, "status": 200, "resp_model": "fake",
                        "prompt_tokens": tokens, "completion_tokens": 0})
     _rows(tmp_path / "results_all.jsonl", rs)
     _rows(tmp_path / "usage_fake.jsonl", us)
-    _cli("scorecard.py", "--runs", tmp_path, "--config", cfg, "--out", tmp_path / "card", timeout=90)
+    _cli("scorecard.py", "--runs", tmp_path, "--config", cfg, "--suite", suite, "--out", tmp_path / "card", timeout=90)
     out = json.loads((tmp_path / "card.json").read_text(encoding="utf-8"))
     return out, (tmp_path / "card.md").read_text(encoding="utf-8")
 

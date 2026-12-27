@@ -204,17 +204,8 @@ def safe_walk(root, *, max_files=None, max_bytes=None, max_depth=None, on_issue=
 
 def load_allow(extra_dir=None):
     base = json.load(open(ALLOW_PATH, encoding="utf-8")) if os.path.exists(ALLOW_PATH) else {}
-    if extra_dir:
-        ep = os.path.join(extra_dir, "leak_allow.json")
-        if os.path.isfile(ep):
-            extra = json.load(open(ep, encoding="utf-8"))
-            merged = dict(base)
-            for k, v in extra.items():
-                if isinstance(v, list) and isinstance(merged.get(k), list):
-                    merged[k] = merged[k] + v
-                else:
-                    merged[k] = v
-            return merged
+    if extra_dir and os.path.lexists(os.path.join(extra_dir, "leak_allow.json")):
+        raise SystemExit("不接受题库自带的 leak_allow.json。请独立复核后把逐题规则放入 runner 的 bench/leak_allow.json。")
     return base
 
 
@@ -255,7 +246,7 @@ def _scan_issue(out, kind, rel, detail):
     out.append({"where": f"scan:{rel}", "term": term, "context": f"{kind}: {detail}"[:160]})
 
 
-def scan_dir(wdir, out, label_root=True, *, max_files=None, max_bytes=None, max_file_bytes=None):
+def scan_dir(wdir, out, label_root=True, *, nodekit=None, max_files=None, max_bytes=None, max_file_bytes=None):
     """审计 RT-02：安全遍历并扫描目录（不跟随链接；链接/越界/自环/上限计入 out，绝不静默）。"""
     if label_root:
         hits(os.path.abspath(wdir), "path:<工作目录>", out)
@@ -265,6 +256,11 @@ def scan_dir(wdir, out, label_root=True, *, max_files=None, max_bytes=None, max_
     bytes_read = 0
 
     def on_issue(kind, rel, detail):
+        # Only the fresh link installed by stage_workspace, never a name-only exemption.
+        if kind == "link" and nodekit and rel == "node_modules":
+            target = os.path.join(wdir, rel)
+            if os.path.isdir(nodekit) and os.path.samefile(target, nodekit):
+                return
         _scan_issue(out, kind, rel, detail)
 
     for root, dirs, files in safe_walk(wdir, max_files=max_files, max_bytes=max_bytes, on_issue=on_issue):

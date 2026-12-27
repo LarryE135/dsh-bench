@@ -8,6 +8,7 @@
 import base64, contextlib, csv, hashlib, io, json, math, os, re, secrets, shlex, shutil, stat, string, subprocess, sys, \
     tempfile, threading, time, uuid
 import decimal
+from winjob import WinJob as _WinJob
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -335,104 +336,6 @@ def _kill_tree(p, job=None):
         p.kill()
     except Exception:
         pass
-
-
-class _WinJob:
-    """Windows Job Object：聚合整棵进程树（含所有后代）的 CPU 时间，并可一次终止整棵树（审计 G-F03）。
-    创建/查询失败时 handle=None，调用方保守处理（超时重跑不再放行）。"""
-
-    def __init__(self):
-        self.handle = None
-        self.k32 = None
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class _IO(ctypes.Structure):
-                _fields_ = [("ReadOperationCount", ctypes.c_ulonglong), ("WriteOperationCount", ctypes.c_ulonglong),
-                            ("OtherOperationCount", ctypes.c_ulonglong), ("ReadTransferCount", ctypes.c_ulonglong),
-                            ("WriteTransferCount", ctypes.c_ulonglong), ("OtherTransferCount", ctypes.c_ulonglong)]
-
-            class _BasicLimit(ctypes.Structure):
-                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),
-                            ("PerJobUserTimeLimit", ctypes.c_longlong),
-                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                            ("SchedulingClass", wintypes.DWORD)]
-
-            class _ExtLimit(ctypes.Structure):
-                _fields_ = [("BasicLimitInformation", _BasicLimit), ("IoInfo", _IO),
-                            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-            class _Accounting(ctypes.Structure):
-                _fields_ = [("TotalUserTime", ctypes.c_longlong), ("TotalKernelTime", ctypes.c_longlong),
-                            ("ThisPeriodTotalUserTime", ctypes.c_longlong),
-                            ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
-                            ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
-                            ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
-
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.CreateJobObjectW.restype = wintypes.HANDLE
-            k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-            k32.SetInformationJobObject.restype = wintypes.BOOL
-            k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-            k32.AssignProcessToJobObject.restype = wintypes.BOOL
-            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-            k32.QueryInformationJobObject.restype = wintypes.BOOL
-            k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
-                                                      wintypes.DWORD, wintypes.LPVOID]
-            k32.TerminateJobObject.restype = wintypes.BOOL
-            k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-            k32.CloseHandle.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            h = k32.CreateJobObjectW(None, None)
-            if not h:
-                return
-            info = _ExtLimit()
-            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
-                k32.CloseHandle(h)
-                return
-            self.k32, self.handle, self._Acc = k32, h, _Accounting
-        except Exception:
-            self.handle = None
-
-    def assign(self, proc_handle):
-        if not self.handle:
-            return False
-        try:
-            return bool(self.k32.AssignProcessToJobObject(self.handle, int(proc_handle)))
-        except Exception:
-            return False
-
-    def cpu(self):
-        if not self.handle:
-            return None
-        try:
-            import ctypes
-            acc = self._Acc()
-            if not self.k32.QueryInformationJobObject(self.handle, 1, ctypes.byref(acc), ctypes.sizeof(acc), None):
-                return None
-            return (acc.TotalUserTime + acc.TotalKernelTime) / 1e7
-        except Exception:
-            return None
-
-    def terminate(self):
-        if self.handle:
-            try:
-                self.k32.TerminateJobObject(self.handle, 1)
-            except Exception:
-                pass
-
-    def close(self):
-        if self.handle:
-            try:
-                self.k32.CloseHandle(self.handle)
-            except Exception:
-                pass
-            self.handle = None
 
 
 def _parse_proc_stat(text):
@@ -3991,7 +3894,6 @@ def g_chain(task, tdir, rdir):
 # ------------------------------------------------------------ 外部套件与外部判分器（v1.3）
 
 
-_CONTRACT_KEYS = ("pass", "Q", "score_percent", "passed")
 
 # 审计 G-F06：外部判分器进程的最小环境。只给系统必需变量 + 它本来就要用的私有真值根；
 # 不再把整个 os.environ（API key、DSHB_KEY、答案包路径、DSHB_GRADING 等）继承给可能加载交付物的判分器。
@@ -4017,40 +3919,19 @@ def _external_env(extra=None):
             env[k] = os.environ[k]
     env["PYTHONUTF8"] = "1"
     env["PYTHONSAFEPATH"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env.update(extra or {})
     return env
 
 
-def _json_objects(txt):
-    """依次取出文本里所有顶层 JSON 对象（支持多行美化输出、前后夹日志）。"""
-    dec = json.JSONDecoder()
-    out, k = [], 0
-    while True:
-        k = txt.find("{", k)
-        if k < 0:
-            return out
-        try:
-            obj, end = dec.raw_decode(txt, k)
-        except ValueError:
-            k += 1
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-        k = end
-
-
-def _parse_external_json(stdout):
-    """从外部判分器 stdout 取成绩（审计 G-17）：取“最后一个带已知契约键的 JSON 对象”。
-    前面打日志、多行美化 JSON、成绩后面再打一行 {"event":"done"} 都能正确识别。"""
-    txt = (stdout or "").strip()
-    if not txt:
-        return None
-    objs = _json_objects(txt)
-    for obj in reversed(objs):
-        if any(k in obj for k in _CONTRACT_KEYS):
-            return obj
-    return objs[-1] if objs else None
+def _unique_result(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"重复评分字段 {key!r}")
+        result[key] = value
+    return result
 
 
 def _expand_placeholders(s, subs):
@@ -4065,8 +3946,7 @@ def g_external_cmd(task, tdir, rdir):
 
     命令来源优先级：task["grader_cmd"] > 环境变量 DSHB_EXTERNAL_GRADER。
     占位符：{task_id}、{work_dir}、{deliverables}、{task_dir}、{private_root}、{python}、{result_file}。
-    推荐用 {result_file}（审计 G-17）：命令模板里出现它时，判分器只读这个文件里的成绩，stdout 只当日志；
-    没有它时从 stdout 取“最后一个带已知契约键的 JSON 对象”。
+    结果必须写入 {result_file} 指定的私有文件。stdout 可能混有被测程序的输出，只作日志。
     输出 JSON 自动兼容四种契约（另有 {"passed": bool, "frac" | "score"+"score_max"}）：
       1. DSH-Bench 标准：{"pass": bool, "frac": 0..1, "detail": ...}
       2. Office-Bench v5：{"Q": 0..100, "valid": bool, "dimensions": {...}, "issues": [...]}
@@ -4086,29 +3966,27 @@ def g_external_cmd(task, tdir, rdir):
         "private_root": os.environ.get("OFFICE_BENCH_PRIVATE") or os.environ.get("DSHB_PRIVATE_ROOT") or "",
         "python": PY,
     }
-    res_dir = None
-    run_cwd = tempfile.mkdtemp(prefix="dshb_ext_cwd_")  # 可信空目录：绝不以答卷目录为 cwd（审计 G-F06）
-    uses_result_file = "{result_file}" in (json.dumps(tmpl) if isinstance(tmpl, list) else str(tmpl))
-    if uses_result_file:
-        res_dir = tempfile.mkdtemp(prefix="dshb_ext_")
-        subs["result_file"] = os.path.join(res_dir, "result.json")
-    use_shell = False
-    if isinstance(tmpl, list):
-        cmd = [_expand_placeholders(str(tok), subs) for tok in tmpl]
-    else:
-        s = str(tmpl)
-        if any(op in s for op in ("|", "&&", "||", ";", ">", "<")):
-            # 带管道/重定向时按平台安全引用后交由 shell
-            qsubs = {k: (subprocess.list2cmdline([v]) if os.name == "nt" else shlex.quote(v)) for k, v in subs.items()}
-            cmd = _expand_placeholders(s, qsubs)
-            use_shell = True
+    if "{result_file}" not in str(tmpl):
+        return result(False, grader_error="外部判分命令必须通过 {result_file} 写入成绩，stdout 仅用于日志")
+    with tempfile.TemporaryDirectory(prefix="dshb_ext_cwd_") as run_cwd, \
+            tempfile.TemporaryDirectory(prefix="dshb_ext_result_") as result_dir:
+        subs["result_file"] = os.path.join(result_dir, "result.json")
+        use_shell = False
+        if isinstance(tmpl, list):
+            cmd = [_expand_placeholders(str(tok), subs) for tok in tmpl]
         else:
-            # 先按模板分词再替换占位符，避免 Windows 路径反斜杠或空格被 shlex 破坏
-            toks = shlex.split(s, posix=(os.name != "nt"))
-            cmd = [_expand_placeholders(tok, subs) for tok in toks]
-    env = _external_env()
-    timeout_s = int(task.get("grader_timeout_s") or 180)
-    try:
+            s = str(tmpl)
+            if any(op in s for op in ("|", "&&", "||", ";", ">", "<")):
+                # 带管道/重定向时按平台安全引用后交由 shell
+                qsubs = {k: (subprocess.list2cmdline([v]) if os.name == "nt" else shlex.quote(v)) for k, v in subs.items()}
+                cmd = _expand_placeholders(s, qsubs)
+                use_shell = True
+            else:
+                # 先按模板分词再替换占位符，避免 Windows 路径反斜杠或空格被 shlex 破坏
+                toks = shlex.split(s, posix=(os.name != "nt"))
+                cmd = [_expand_placeholders(tok, subs) for tok in toks]
+        env = _external_env()
+        timeout_s = int(task.get("grader_timeout_s") or 180)
         try:
             p = subprocess.run(cmd, cwd=run_cwd, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout_s, env=env, shell=use_shell,
@@ -4120,21 +3998,13 @@ def g_external_cmd(task, tdir, rdir):
 
         if p.returncode < 0 or p.returncode >= 2:
             return result(False, grader_error=f"external_cmd rc={p.returncode}: {(p.stderr or p.stdout)[-300:]}")
-        if uses_result_file:
-            try:
-                # 结果文件只认判分父进程独占目录里的普通文件：软链/硬链/越界/超大一律拒绝
-                raw, why = _deliverable_bytes(res_dir, "result.json", limit=4 << 20)
-                if raw is None:
-                    raise OSError(f"result_file 不可信：{why}")
-                obj = json.loads(raw.decode("utf-8"))
-            except (OSError, ValueError, UnicodeDecodeError) as ex:
-                return result(False, grader_error=f"external_cmd 没有写出合法的成绩文件：{ex!r}"[:300], rc=p.returncode)
-        else:
-            obj = _parse_external_json(p.stdout)
-    finally:
-        shutil.rmtree(run_cwd, ignore_errors=True)
-        if res_dir:
-            shutil.rmtree(res_dir, ignore_errors=True)
+        try:
+            raw, why = _deliverable_bytes(result_dir, "result.json", limit=4 << 20)
+            if raw is None:
+                raise OSError(f"result_file 不可信：{why}")
+            obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_result)
+        except (OSError, ValueError) as ex:
+            return result(False, grader_error=f"external_cmd 没有写出合法的成绩文件：{ex!r}"[:300], rc=p.returncode)
     try:
         return external_score(obj, task, p.returncode)
     except ValueError as ex:
@@ -4302,6 +4172,55 @@ GRADERS = {"mcq": g_mcq, "exact_int": g_exact_int, "lcb_stdio": g_lcb_stdio, "lc
            "external_cmd": g_external_cmd, "office_structural": g_office_structural}
 
 
+def _private_digest(root):
+    """Content-bind declared grader inputs. A missing/unreadable dependency cannot be a cache hit."""
+    import provenance
+    import isolation
+    rows = []
+
+    def visit(path, rel):
+        st = os.lstat(path)
+        if isolation.is_link_like(path, st):
+            raise ValueError("外部判分依赖含链接，请使用独立的普通文件目录")
+        if stat.S_ISREG(st.st_mode):
+            rows.append((rel, provenance.file_digest(path)))
+        elif stat.S_ISDIR(st.st_mode):
+            rows.append((rel, None))
+            for name in sorted(os.listdir(path)):
+                if name not in ("__pycache__", ".git"):
+                    visit(os.path.join(path, name), rel + "/" + name)
+        else:
+            raise ValueError("外部判分依赖含非常规文件")
+    visit(root, "")
+    return provenance.digest(rows)
+
+
+def _external_inputs(template, task):
+    import provenance
+    env = _external_env()
+    roots = {env[k] for k in ("OFFICE_BENCH_PRIVATE", "DSHB_PRIVATE_ROOT") if env.get(k)}
+    subs = {"python": PY, "private_root": env.get("OFFICE_BENCH_PRIVATE") or env.get("DSHB_PRIVATE_ROOT") or "",
+            "task_id": str(task.get("task_id", ""))}
+    args = template if isinstance(template, list) else shlex.split(template or "", posix=os.name != "nt")
+    files = {}
+    for i, token in enumerate(args):
+        arg = _expand_placeholders(str(token).strip('"'), subs)
+        if i == 0:
+            arg = shutil.which(arg, path=env.get("PATH")) or arg
+        elif arg.startswith("-") and "=" in arg:
+            arg = arg.split("=", 1)[1].strip('"')
+        if not os.path.isabs(arg):
+            continue
+        if os.path.isfile(arg):
+            files[arg] = provenance.file_digest(arg)
+            if os.path.splitext(arg)[1].lower() in (".py", ".pyw", ".js", ".cjs", ".mjs", ".sh", ".ps1", ".rb"):
+                roots.add(os.path.dirname(os.path.realpath(arg)))  # sibling modules, packages and fixtures
+        elif os.path.isdir(arg):
+            roots.add(arg)
+    return {"scripts": files, "dependencies": {p: _private_digest(p) for p in sorted(roots)},
+            "environment": provenance.digest(env)}
+
+
 def _criteria(task, grader_version=None):
     import provenance
     criteria = {k: v for k, v in task.items()
@@ -4311,13 +4230,7 @@ def _criteria(task, grader_version=None):
         criteria["command"] = template
         criteria["version"] = (grader_version or task.get("grader_version") or
                                os.environ.get("DSHB_EXTERNAL_GRADER_VERSION"))
-        criteria["private_root"] = os.environ.get("OFFICE_BENCH_PRIVATE") or os.environ.get("DSHB_PRIVATE_ROOT")
-        # Record readable command/script files alongside the template. The version can identify an
-        # externally managed private dataset or files that the command resolves dynamically.
-        args = template if isinstance(template, list) else shlex.split(template or "", posix=os.name != "nt")
-        paths = [str(arg).strip('"') for arg in args]
-        criteria["scripts"] = {path: provenance.file_digest(path) for path in paths
-                               if os.path.isabs(path) and os.path.isfile(path)}
+        criteria.update(_external_inputs(template, task))
     if task["grader"] in CODE_GRADERS:
         scale = time_scale()
         if scale != 1.0:  # 机器系数改变时限，写进 grading_id；默认 1 时保持各机器一致
@@ -4339,14 +4252,19 @@ def _snapshot_hidden(tdir):
 def _grading_id(task, hidden, grader_version=None):
     import provenance
     rubric = sorted((rel, hashlib.sha256(b).hexdigest()) for rel, b in hidden.items())
-    return provenance.digest([provenance.file_digest(__file__), _criteria(task, grader_version), rubric])
+    implementation = [provenance.file_digest(__file__),
+                      provenance.file_digest(os.path.join(os.path.dirname(__file__), "winjob.py"))]
+    return provenance.digest([implementation, _criteria(task, grader_version), rubric])
 
 
 def _score_task(task, tdir, rdir, grader_version=None, hidden=None, grading_id=None, runner=None):
     """判一题。hidden 不为空时（编程题）：隐藏文件从内存读，tdir 是原始题目目录，磁盘上不再有明文答案视图。"""
     if hidden is None:
         snap = _snapshot_hidden(tdir)
-        grading_id = grading_id or _grading_id(task, snap, grader_version)
+        try:
+            grading_id = grading_id or _grading_id(task, snap, grader_version)
+        except (OSError, ValueError) as ex:
+            return {**result(False, grader_error=f"无法确认判分依赖：{ex}"[:300]), "grading_id": None}
     prev = (getattr(_CTX, "hidden", None), getattr(_CTX, "tdir", None), getattr(_CTX, "runner", None))
     _CTX.hidden = hidden
     _CTX.tdir = os.path.abspath(tdir) if hidden is not None else None

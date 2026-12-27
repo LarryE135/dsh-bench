@@ -101,7 +101,7 @@ def oracle(task, tdir, rdir):
     g = task["grader"]; hid = os.path.join(tdir, "hidden")
     if g in CODE:
         ref = os.path.join(hid, "reference")
-        if not os.path.isdir(ref):
+        if not os.path.isdir(ref) or not any(files for _, _, files in os.walk(ref)):
             return False
         for root, _, files in os.walk(ref):
             for f in files:
@@ -204,6 +204,8 @@ if __name__ == "__main__":
                 if not ok:
                     g = task["grader"]
                     no_oracle[g] = no_oracle.get(g, 0) + 1
+                    bad += 1
+                    print("MISSING_ORACLE", tid, g)
                     if g in CODE:
                         no_ref.append(tid)
                     shutil.rmtree(rdir, ignore_errors=True); continue

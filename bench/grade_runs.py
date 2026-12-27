@@ -363,8 +363,15 @@ def grade_directory(a, cfg, runs, grader_cmd):
         if row.get("graded") is False:
             return False
         # 审计 G-F08：已评分结果必须与当前题目/判分器/隐藏真值算出的 grading_id 一致，否则视为待重评
-        want = expected_gid(row.get("task_id"))
-        return bool(want) and row.get("grading_id") != want
+        tid = row.get("task_id")
+        if tid not in catalog:
+            return False
+        task = catalog[tid]["task"]
+        if task.get("grader") == "external_cmd" and not (
+                cfg.get("external_grader_version") or task.get("grader_version") or os.environ.get("DSHB_EXTERNAL_GRADER_VERSION")):
+            return True  # 未声明动态依赖版本时，重新判已有答卷，绝不重新请求模型。
+        want = expected_gid(tid)
+        return not want or row.get("grading_id") != want
 
     def selected(row):
         return not a.experiment or provenance.experiment_id(row) == a.experiment

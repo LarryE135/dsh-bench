@@ -15,7 +15,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "bench")]
 import answers, exchange, pack_package, prompting  # noqa: E402
 
 SHARED = ("exchange", "external_suite", "handoff", "integrity", "isolation", "outcomes",
-          "prompting", "provenance", "suites")
+          "prompting", "provenance", "suites", "winjob")
 TEST = ("analyze", "bench", "events", "host_resources", "launch_probe", "leakcheck",
         "preset_fidelity", "run_bench", "sample_size", "usage_proxy")
 GRADER = ("answers", "grade", "grade_runs")

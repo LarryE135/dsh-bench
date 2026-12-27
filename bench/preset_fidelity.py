@@ -214,7 +214,7 @@ def ptc_on(dump_text):
 
 
 def cache_path(path, dsh_version, launcher=None):
-    """审计 R-09：预设 dump 缓存按 DSH 版本（和启动器）命名，换了 DSH 版本自动失效。版本不明 → 不缓存。"""
+    """审计 R-09：预设 dump 诊断副本按 DSH 版本和启动器命名，版本不明时不留副本。"""
     ver = version_of(dsh_version)
     if not ver:
         return None
@@ -225,20 +225,28 @@ def cache_path(path, dsh_version, launcher=None):
 
 
 def presets_dump(cfg, path, dsh_version=None):
-    """现网 profile 的 dump（含全部预设定义），按 DSH 版本缓存。"""
+    """每次重新取得预设定义。带版本的文件只留作诊断，不能作为保真判据复用。"""
     import run_bench
     launcher = run_bench.resolve_dsh(cfg)
     cpath = cache_path(path, dsh_version, launcher)
-    if cpath and os.path.exists(cpath) and os.path.getsize(cpath) > 1000:
-        return open(cpath, encoding="utf-8").read()
+    import isolation
     cmd = launcher + ["--profile", "web", "--dump-config"]
     env = dict(os.environ, **(cfg.get("env") or {}))
+    env["DSH_HOME"] = isolation.dsh_home(cfg)
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     if p.returncode != 0 or len(p.stdout or "") < 1000:
         raise SystemExit("拿不到预设来源 dump（--profile web --dump-config 失败）：" + (p.stderr or "")[:300])
     if cpath:
-        os.makedirs(os.path.dirname(cpath), exist_ok=True)
-        open(cpath, "w", encoding="utf-8").write(p.stdout)
+        directory = os.path.dirname(os.path.abspath(cpath))
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(p.stdout)
+            os.replace(tmp, cpath)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
     return p.stdout
 
 
@@ -582,7 +590,7 @@ def main():
     ap.add_argument("--dump", required=True, help="该臂的 --dump-config 结果")
     ap.add_argument("--preset-file", default=None)
     ap.add_argument("--presets-dump", default=os.path.join(ROOT, "runs", "_setup", "presets.web.dump.txt"),
-                    help="预设来源 dump 的缓存路径前缀（实际文件名会带上 DSH 版本与启动器指纹）")
+                    help="预设来源 dump 的诊断副本路径前缀（实际文件名会带上 DSH 版本与启动器指纹）")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
     ap.add_argument("--dsh-version", default=None, help="实际 dsh --version 输出（setup 会传）；不给就现场探测")
     ap.add_argument("--allow-file", default=ALLOW_FILE, help="按 DSH 版本分节的放行表（默认 bench/fidelity_allow.yml）")

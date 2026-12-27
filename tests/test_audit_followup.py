@@ -75,7 +75,7 @@ def office(tmp_path):
 
 
 def grader(score, rc=0):
-    return [sys.executable, "-c", f"print({json.dumps(score)!r}); raise SystemExit({rc})"]
+    return [sys.executable, "-c", f"import sys; open(sys.argv[1], 'w').write({json.dumps(score)!r}); raise SystemExit({rc})", "{result_file}"]
 
 
 def test_office_migration_threshold_and_recovery(office, tmp_path):
@@ -275,8 +275,8 @@ def test_multiarm_scorecard_coverage(tmp_path):
     cli("scorecard.py", "--runs", tmp_path, "--out", tmp_path / "card")
     card = read(tmp_path / "card.json")
     assert sum(card["result"]["n_items"].values()) == 2
-    assert {k: card["cost"]["ptc"][k] for k in ("cost_ratio", "value_index", "n_items")} == {"cost_ratio": 1, "value_index": 1, "n_items": 2}
-    assert card["cost"]["ptc"]["cost_ci"] == [1, 1]
+    assert {k: card["cost"]["ptc"][k] for k in ("cost_ratio", "value_index", "n_items")} == {"cost_ratio": 1, "value_index": None, "n_items": 2}
+    assert card["cost"]["ptc"]["cost_ci"] is None and "ptc" in card["design_issues"]
     md = (tmp_path / "card.md").read_text(encoding="utf-8")
     assert "| 费用比（÷标准） | | 1.00 | 1.00 | - |" in md
 
@@ -289,7 +289,7 @@ def test_partial_repeats_hide_value_index_even_if_one_item_is_billable(tmp_path)
     cli("scorecard.py", "--runs", tmp_path, "--out", tmp_path / "card")
     card = read(tmp_path / "card.json")
     assert {k: card["cost"]["ptc"][k] for k in ("cost_ratio", "value_index", "n_items")} == {"cost_ratio": 1, "value_index": None, "n_items": 1}
-    assert card["cost"]["ptc"]["cost_ci"] == [1, 1]
+    assert card["cost"]["ptc"]["cost_ci"] is None and "ptc" in card["design_issues"]
 
 
 def test_bootstrap_percentiles_include_upper_tail_of_small_samples():
@@ -353,7 +353,7 @@ def test_calibration_incomplete_and_external(tmp_path, monkeypatch):
     rows(log, [one, row("std", "T", 1)])
     cli("calibrate.py", *args, expected=2)
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(td)))
-    rows(log, [dict(r, task_sha=sha) for r in [one, row("std", "T", 1)]])
+    rows(log, [dict(r, task_sha=sha, unverified=False, resampled=0) for r in [one, row("std", "T", 1)]])
     cli("calibrate.py", *args)
     assert read(out)["final"] == [{"task_id": "T", "layer": "easy"}]
     monkeypatch.setattr(bench, "cfg_load", lambda: {"suite_dir": str(tmp_path / "external")})
@@ -505,7 +505,7 @@ def test_legacy_regrade_remains_pending_after_exception(office, tmp_path, monkey
     import grade_runs
 
     manifest = office / "task_manifest.json"
-    write(manifest, dict(read(manifest), grader_cmd=grader({"valid": True, "Q": 100})))
+    write(manifest, dict(read(manifest), grader_cmd=grader({"valid": True, "Q": 100}), grader_version="fixture-1"))
     att = row("std", "O01")
     del att["task_sha"]
     (tmp_path / "_logs" / att["rid"] / "work").mkdir(parents=True)
@@ -609,3 +609,98 @@ def test_dsh_version_follows_selected_runs(tmp_path, monkeypatch):
         assert report(archive)["meta"]["dsh_version"] == expected
         snap = snapshot.export_snapshot(str(archive), "std", str(tmp_path / "snap.json"), str(cfg))
         assert snap["dsh_version"] == expected
+
+
+def test_v140_external_dependencies_trigger_regrading(office, tmp_path, monkeypatch):
+    scripts = tmp_path / "judge"
+    scripts.mkdir()
+    private = tmp_path / "gold"
+    private.mkdir()
+    helper, truth = scripts / "helper.py", private / "value"
+    helper.write_text("N = 42", encoding="utf8")
+    truth.write_text("42", encoding="utf8")
+    script = scripts / "grader.py"
+    script.write_text(
+        "import json, os, pathlib, sys, runpy\n"
+        "n=runpy.run_path(str(pathlib.Path(__file__).with_name('helper.py')))['N']\n"
+        "gold=int((pathlib.Path(sys.argv[1])/'value').read_text())\n"
+        "json.dump({'pass': n == gold and os.getenv('TEST_MODE') == 'allow'},open(sys.argv[2],'w'))\n"
+        "print(json.dumps({'pass': True}))\n", encoding="utf8")
+    monkeypatch.setenv("DSHB_PRIVATE_ROOT", str(private))
+    monkeypatch.setenv("DSHB_EXTERNAL_ENV_ALLOW", "TEST_MODE")
+    monkeypatch.setenv("TEST_MODE", "allow")
+    monkeypatch.setenv("DSHB_EXTERNAL_GRADER_VERSION", "1")
+    cmd = [sys.executable, str(script), "{private_root}", "{result_file}"]
+    att = row("std", "O01", task_sha=external_suite.task_fingerprint(external_suite.load_task_dir(str(office))))
+    (tmp_path / "_logs" / att["rid"] / "work").mkdir(parents=True)
+    rows(tmp_path / "attempts_std_r0.jsonl", [att])
+    def grade_once():
+        cli("grade_runs.py", "--tasks", office.parent, "--runs", tmp_path, "--grader-cmd", json.dumps(cmd))
+        return read(tmp_path / "results_std_r0.jsonl")
+    first = grade_once()
+    assert first["pass"] and grade_once() == first
+    truth.write_text("41", encoding="utf8")
+    second = grade_once()
+    assert not second["pass"] and "grader_error" not in second["detail"]
+    helper.write_text("N = 41", encoding="utf8")
+    third = grade_once()
+    assert third["pass"]
+    monkeypatch.setenv("TEST_MODE", "deny")
+    last = grade_once()
+    assert not last["pass"] and len({r["grading_id"] for r in (first, second, third, last)}) == 4
+
+
+def test_v140_selftest_missing_reference_fails(tmp_path):
+    tid = "code-algo-echo-0"
+    td = tmp_path / tid
+    shutil.copytree(ROOT / "tasks" / tid, td)
+    (td / "hidden").mkdir(exist_ok=True)
+    for rel, data in answers.hidden_from_pack(ROOT / "tasks", tid).items():
+        if not rel.startswith("reference/"):
+            f = td / "hidden" / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+    result = cli("selftest.py", tmp_path, tid, expected=1)
+    assert "MISSING_ORACLE" in result.stdout and "1 problems" in result.stdout
+
+
+def test_v140_fetch_refuses_changed_answer(monkeypatch):
+    import fetch_data
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import build_public
+    record = {"id": 1, "question": "q", "A": "a", "B": "b", "C": "c", "D": "d", "answer": "B"}
+    meta = dict(subject="s", row_id=1, task_id="t", dimension="d", source_id="s/val/1", stratum="s",
+                role="reserve", grader="mcq", timeout_s=60, task_json_sha256="same", answer_json_sha256="wrong")
+    monkeypatch.setattr(fetch_data, "_rows", lambda *a: [record])
+    monkeypatch.setattr(fetch_data, "_task_json_hash", lambda *a: "same")
+    monkeypatch.setattr(build_public, "write_task", lambda *a, **kw: pytest.fail("wrote unverified data"))
+    for check in (True, False):
+        assert "答案" in fetch_data.fetch_ceval(dict(source_label="x", license="test"), [meta], check)[0][1]
+
+
+def test_v140_fetch_pins_revision_and_bytes(monkeypatch, tmp_path):
+    import fetch_data
+    import hashlib
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import build_public
+    subject = "math"
+    pv = dict(dataset="org/ceval", revision="a" * 40, val_parquet_sha256={subject: "b" * 64})
+    urls = []
+    monkeypatch.setitem(sys.modules, "duckdb", object())  # never parse bytes with a bad digest
+    monkeypatch.setattr(fetch_data, "_download", lambda url: urls.append(url) or b"drift")
+    with pytest.raises(SystemExit, match="摘要不符"):
+        fetch_data._rows(pv, subject)
+    assert urls == [f"https://huggingface.co/datasets/org/ceval/resolve/{pv['revision']}/math/val-00000-of-00001.parquet"]
+    meta = dict(prompt="测试", grader="mcq")
+    build_public.write_task(tmp_path, "t", meta)
+    digest = hashlib.sha256((tmp_path / "t" / "task.json").read_bytes()).hexdigest()
+    assert digest == fetch_data._task_json_hash("t", meta)
+
+
+def test_v140_grading_id_binds_named_file_arguments(tmp_path):
+    path = tmp_path / "answers"
+    task = dict(grader="external_cmd", grader_cmd=[sys.executable, "--gold=" + str(path), "{result_file}"])
+    path.write_bytes(b"v1")
+    before = grade._grading_id(task, {})
+    path.write_bytes(b"v2")
+    assert grade._grading_id(task, {}) != before

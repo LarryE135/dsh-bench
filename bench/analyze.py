@@ -130,29 +130,13 @@ def pre_pass_rates(paths, arm=None, experiment=None):
     rows = [r for r in rows if provenance.experiment_id(r) == selected]
     if len({r.get("arm") for r in rows if r.get("arm")}) > 1:
         raise SystemExit("预跑输入包含多个臂，请用 --arm 指定基准臂")
-    latest, ties = {}, defaultdict(list)
+    latest = {}
     for r in rows:
-        tid, sha = r["task_id"], task_version(r)
-        key = (tid, sha, outcomes.checked_rep(r) if "rep" in r else None)
-        stamp = outcomes.stamp(r)
+        key = (r["task_id"], task_version(r), outcomes.checked_rep(r) if "rep" in r else None)
         prev = latest.get(key)
-        if prev is None or stamp > outcomes.stamp(prev):
+        if prev is None or outcomes.stamp(r) > outcomes.stamp(prev):
             latest[key] = r
-            ties.pop(key, None)
-        elif stamp == outcomes.stamp(prev):
-            ties.setdefault(key, [prev]).append(r)
     ambiguous_tids = set()
-    # 同一格同一时间的重复记录：相同评分可去重；矛盾评分不能由 JSONL 行序决定，整题退出预跑口径。
-    for (tid, sha, rep), rs in ties.items():
-        sigs = set()
-        for r in rs:
-            nr = outcomes.normalize(r)
-            sigs.add((is_usable(r), nr.get("pass"), nr.get("frac"), nr.get("graded"), nr.get("status"),
-                      nr.get("grade_status"), provenance.grading_key(nr)))
-        if len(sigs) > 1:
-            ambiguous_tids.add(tid)
-            print(f"⚠ 预跑记录 {tid}（第 {rep} 遍）时间戳相同但评分矛盾，无法确定最新成绩；该题不参与预跑口径，请先重评或修正时间戳",
-                  file=sys.stderr)
     # 同一题号的最新时间戳对应多个题目版本（即使分数相同）也不能按行序任选一个。
     newest_stamp, newest_versions = {}, defaultdict(set)
     for (tid, sha, _), r in latest.items():
@@ -169,6 +153,10 @@ def pre_pass_rates(paths, arm=None, experiment=None):
             print(f"⚠ 预跑记录 {tid} 的最新时间戳相同但题目版本不同，无法确定最新版本；该题不参与预跑口径，请先重评或修正时间戳",
                   file=sys.stderr)
         newest[tid] = (newest_stamp[tid], next(iter(shas)))
+    issues = outcomes.pilot_issues(r for r in rows if task_version(r) == newest[r["task_id"]][1])
+    if issues or ambiguous_tids:
+        print("预跑质量未通过，不能估计功效或难度权重。" + "；".join(issues[:8]), file=sys.stderr)
+        raise SystemExit(2)
     by_task = defaultdict(list)
     criteria = defaultdict(set)
     for (tid, sha, _), r in latest.items():
@@ -573,6 +561,11 @@ def clears_margin(lower, margin):
     return lower > -margin and not math.isclose(lower, -margin, rel_tol=0, abs_tol=1e-10)
 
 
+def comparison_arms(config, scores, excluded, base):
+    planned = set(provenance.plan_stamp(config, ())["schedule"])
+    return (set(scores) | set(excluded) | planned) - {base}
+
+
 def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, baseline, excluded):
     """描述性分差保留；不把不完整的设计当作可下结论的公平对照。"""
     issues = []
@@ -606,16 +599,11 @@ def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, 
             issues.append(f"{name} 实验与当前配置的模型信息不一致")
         if any(not r.get("grading_id") or not r.get("rid") or not (r.get("experiment") or {}).get("id") for r in rows):
             issues.append(f"{name} 缺少评分、答卷或实验标识")
-        if any(r.get("multiple_answers") for r in rows):
-            issues.append(f"{name} 同一格有多份有效答卷，不能择取一次判定")
+        issues.extend(f"{name} {issue}" for issue in outcomes.quality_issues(rows))
         if not any(r.get("status") == "ok" for r in rows):
             issues.append(f"{name} 没有正常结束的作答，无法确认实验有效")
         if any(model_unconfirmed(r, config) for r in rows):
             issues.append(f"{name} 的服务端模型与指定版本不符或无法核实")
-        if any(r.get("unverified") is not False for r in rows):
-            issues.append(f"{name} 存在未验证运行或验证状态未知")
-        if any(type(r.get("resampled")) is not int or r["resampled"] != 0 for r in rows):
-            issues.append(f"{name} 存在重抽记录或重抽状态未知")
     if len(served_models(A) | served_models(B)) > 1:
         issues.append("成功请求的服务端模型不一致")
     if any(not r.get("model") for rows in (A, B) for r in rows.values()):
@@ -1323,6 +1311,12 @@ def ratio(numerator, denominator):
     return numerator / denominator if denominator > 0 else float("nan")
 
 
+def _ratio_interval(lo, hi):
+    if math.isnan(lo) or math.isnan(hi):
+        return "[区间不可估计]"
+    return "[" + ", ".join("+∞" if math.isinf(x) else f"{x:.2f}" for x in (lo, hi)) + "]"
+
+
 def _jnum(v):
     if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
         return None
@@ -1785,6 +1779,7 @@ def main():
                      if (has_usage and t["cost"] > 0) else (0.0 if has_usage else None))
         ov_row = {
             "arm": arm, "n": n, "correct": int(correct), "acc_pct": round(acc * 100, 2),
+            "acc_display": f"{acc*100:.1f}%",
             "usage_ok": u_ok, "usage_missing": u_miss, "usage_coverage": cov, "cost_partial": partial_usage,
             "hit_m": hit_m, "miss_m": miss_m, "write_5m_m": write_5m_m, "write_1h_m": write_1h_m, "out_m": out_m,
             "cost": cost_v, "wall_ok": int(t["wall_ok"]),
@@ -1815,7 +1810,7 @@ def main():
             cpc_cell = f"{cpc_v:.4f}"
         os_cell = f"{out_share:.0f}%" if out_share is not None else "-"
         wall_cell = f"{t['wall']/3600:.2f}" if t["wall_ok"] == n else f"- ({int(t['wall_ok'])}/{n})"
-        L.append(f"| {arm} | {n} | {acc*100:.1f}% | {u_ok}/{n} | {token_cells} | "
+        L.append(f"| {arm} | {n} | {ov_row['acc_display']} | {u_ok}/{n} | {token_cells} | "
                  f"{cost_cell} | {wall_cell} | {int(t['tool_calls'])} | {int(t['requests'])} | {cpc_cell} | {os_cell} |")
     if overview_usage_notes:
         L.append("\n> 记账覆盖说明：" + "；".join(overview_usage_notes) + "。\n")
@@ -1837,8 +1832,7 @@ def main():
     base = res.get(a.base)
     # 一个主终点不等于一次检验：每个候选臂都可能触发独立的非劣效宣称。
     # 保留配置中计划但缺测的臂，避免数据缺失反而降低校正强度。
-    planned = set(provenance.plan_stamp(config, ())["schedule"])
-    candidates = (set(res) | set(excluded) | planned) - {a.base}
+    candidates = comparison_arms(config, res, excluded, a.base)
     decision_conf = 1 - (1 - CONF) / max(len(candidates), 1)
     level = f"{decision_conf * 100:.4f}".rstrip("0").rstrip(".") + "%"
     report_data["meta"].update(comparison_count=len(candidates), comparison_arms=sorted(candidates),
@@ -2048,21 +2042,20 @@ def main():
                 "tok_ci_info": tok_info, "cost_ci_info": cost_info,
                 "cost_nocache_ratio": _jnum(round(nr, 4)), "wall_ratio": _jnum(round(wr, 4)),
             })
-            def _ratio_cell(point, lo, hi):
-                if not math.isfinite(point):
-                    return "-"
-                if math.isfinite(lo) and math.isfinite(hi):
-                    return f"{point:.2f} [{lo:.2f}, {hi:.2f}]"
-                if math.isfinite(lo) and math.isinf(hi):
-                    return f"{point:.2f} [{lo:.2f}, +∞]"
-                return f"{point:.2f} [区间不可估计]"
-            tok_cell = _ratio_cell(tr, tlo, thi)
-            cost_cell = _ratio_cell(cr, clo, chi)
-            nr_cell = f"{nr:.2f}" if math.isfinite(nr) else "-"
-            wr_cell = f"{wr:.2f}" if math.isfinite(wr) else "-"
-            cluster_cell = f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-"
-            L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | {cluster_cell} | {ni} | "
-                     f"{b}/{c}, {_fmt_p(mp)} | {tok_cell} | {cost_cell} | {nr_cell} | {wr_cell} |")
+            cells = report_data["paired"][-1]
+            cells.update(delta_display=f"{d:+.1f}", item_ci_display=f"[{lo:+.1f}, {hi:+.1f}]",
+                         cluster_ci_display=f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-",
+                         mcnemar_p_display=_fmt_p(mp),
+                         cost_nocache_display=f"{nr:.2f}" if math.isfinite(nr) else "-",
+                         wall_display=f"{wr:.2f}" if math.isfinite(wr) else "-")
+            for key, point, lower, upper in (("tok", tr, tlo, thi), ("cost", cr, clo, chi)):
+                interval = _ratio_interval(lower, upper)
+                cells[key + "_ci_display"] = interval
+                cells[key + "_display"] = f"{point:.2f} {interval}" if math.isfinite(point) else "-"
+            L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {cells['delta_display']} | "
+                     f"{cells['item_ci_display']} | {cells['cluster_ci_display']} | {ni} | "
+                     f"{b}/{c}, p={cells['mcnemar_p_display']} | {cells['tok_display']} | {cells['cost_display']} | "
+                     f"{cells['cost_nocache_display']} | {cells['wall_display']} |")
         if report_data["paired"]:
             L.append("\n### 逐题通过率分布\n")
             L.append("只统计遍次对齐的题，每题计一次。运行失败按错计。两臂全对或全错的题仍参与主终点。"
@@ -2204,12 +2197,12 @@ def main():
                     cst = sum(r["usage"].get("cost", 0) for r in u_rs) if u_rs else None
                     partial_d = 0 < len(u_rs) < len(rs)
                     drow["arms"][arm] = {
-                        "n": len(rs), "acc_pct": round(apct, 2),
+                        "n": len(rs), "acc_pct": round(apct, 2), "acc_display": f"{apct:.0f}%",
                         "cost": round(cst, 4) if cst is not None else None,
                         "usage_ok": len(u_rs), "cost_partial": partial_d,
                     }
                     cstr = "-" if cst is None else (f"{cst:.2f}({len(u_rs)}/{len(rs)})" if partial_d else f"{cst:.2f}")
-                    cells.append(f"{apct:.0f}% / {cstr}")
+                    cells.append(f"{drow['arms'][arm]['acc_display']} / {cstr}")
                 else:
                     cells.append("-")
             report_data["dimensions"].append(drow)

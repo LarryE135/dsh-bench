@@ -61,8 +61,9 @@ def write_task(out_dir, tid, meta, ws_files=None, hidden_files=None, copytrees=N
     for src, dst in (copytrees or []):
         dst = os.path.join(d, dst); os.makedirs(os.path.dirname(dst), exist_ok=True)
         (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, dst)
-    json.dump({"task_id": tid, **meta}, open(os.path.join(d, "task.json"), "w", encoding="utf-8"),
-              ensure_ascii=False, indent=1)
+    # 与 fetch_data._task_json_hash 使用相同的 UTF-8 / LF 字节，Windows 也不转换为 CRLF。
+    with open(os.path.join(d, "task.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"task_id": tid, **meta}, f, ensure_ascii=False, indent=1)
     return {"task_id": tid, **{k: v for k, v in meta.items() if k != "prompt"}}
 
 

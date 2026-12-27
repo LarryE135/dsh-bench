@@ -110,6 +110,8 @@ def test_cross_machine_grading(kits, tmp_path):
         assert set(z.namelist()) == set(payload) | {"submission.json"}
     cli(grader, "score", output, "--check")
     scores = tmp_path / "scores.json"
+    assert "分包目录外" in cli(grader, "score", output, "--host", "--out", grader / "scores.json", ok=False)
+    assert "分包目录外" in cli(kits[0], "export", "--out", kits[0] / "mini.zip", ok=False)
     cli(grader, "score", output, "--host", "--out", scores)
     result = json.loads(scores.read_bytes())
     assert (result["total"], result["passed"], result["flagged"]) == (4, 1, True)
@@ -185,3 +187,16 @@ def test_modified_distribution_rejected(kits, tmp_path):
     assert "额外" in cli(copy, "verify", ok=False)
     manifest = json.loads((copy / "distribution.json").read_bytes())
     assert manifest["files"]["prompts/common.md"] == hashlib.sha256(before).hexdigest()
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("extra", ["_answers.bin", "bench/unlisted_extra.py", "bench/hashlib.py", "extra/a"])
+def test_v140_clean_tree_before_import(kits, tmp_path, index, extra):
+    root = tmp_path / "kit"
+    shutil.copytree(kits[index], root)
+    dest = root / extra
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text("raise RuntimeError('module should never load')", encoding="utf8")
+    assert "额外" in cli(root, "verify", ok=False)
+    if not index:
+        assert "额外" in cli(root, "suites", ok=False, script="bench.py")

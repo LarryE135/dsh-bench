@@ -36,7 +36,7 @@ def exercise(folder, docker=False, real_dsh=False):
         cfg = json.loads((test / "config.example.json").read_bytes())
         cfg.update(upstream=f"http://127.0.0.1:{port}", dsh_home=str(side / "home"),
                    state_root=str(side / "state"), work_root=str(side / "w"),
-                   provider_health_probes=1, provider_retry=0, host_memory_guard=False)
+                   provider_health_probes=1, provider_probe_s=1.0, provider_retry=0, host_memory_guard=False)
         if real_dsh:
             # Exercise the actual factory preset against an offline, text-only loopback provider.
             server.tools = 0
@@ -81,8 +81,8 @@ def exercise(folder, docker=False, real_dsh=False):
             print(run(grader, "bench/exchange.py", "score", answer, "--check").strip())
         # The local provider supplies no answers or file writes.
         mode = [] if docker else ["--host"]
-        run(grader, "bench/exchange.py", "score", answer, *mode)
-        result = json.loads((grader / "scores.json").read_bytes())
+        run(grader, "bench/exchange.py", "score", answer, "--out", side / "scores.json", *mode)
+        result = json.loads((side / "scores.json").read_bytes())
         if result["total"] != 8 or result["passed"] or len(result["dimensions"]) != 4:
             raise RuntimeError("空答卷得分或分母错误")
         print("两包离线演练通过。4 题扩展到 8 题只补 4 份，重复运行无新增，空答卷 0/8。")

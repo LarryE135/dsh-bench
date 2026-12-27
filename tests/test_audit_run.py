@@ -169,16 +169,23 @@ def test_r08_tag_requires_runner_token(openai_proxy, monkeypatch):
     srv, log = openai_proxy
     port = srv.server_address[1]
     monkeypatch.setitem(run_bench.TAG_TOKENS, port, "sekrit")
-    run_bench.tag(port, "rid_real")                       # runner 带令牌
+    route = "/" + "1" * 32
+    run_bench.tag(port, "rid_real", route)                       # runner 带令牌
     assert srv.tag == "rid_real"
     assert _post(port, "/__tag", b'{"tag": null}') == 403  # 被测进程不知道令牌
     assert _post(port, "/__tag", b'{"tag": "x"}', {"X-Tag-Token": "guess"}) == 403
     assert srv.tag == "rid_real" and srv.tag_rejected == 2
-    _post(port, "/v1/chat/completions", b'{"model":"m"}', {"content-type": "application/json"})
+    _post(port, route + "/v1/chat/completions", b'{"model":"m"}', {"content-type": "application/json"})
     time.sleep(0.2)
     assert [r["tag"] for r in jl(log)] == ["rid_real"]
     health = json.loads(OPENER.open(f"http://127.0.0.1:{port}/__health", timeout=5).read())
     assert "tag" not in health
+    run_bench.tag(port, "rid_next", "/" + "2" * 32)
+    assert _post(port, route + "/v1/chat/completions", b"{}") == 403
+    assert _post(port, "/v1/chat/completions", b"{}") == 403
+    run_bench.tag(port, None)
+    assert _post(port, route + "/v1/chat/completions", b"{}") == 403
+    assert [r["tag"] for r in jl(log)] == ["rid_real"]
 
 
 def test_r08_proxy_start_always_has_token(tmp_path):
@@ -634,7 +641,7 @@ def test_r10_calibrate_keeps_suite_role(tmp_path):
     for tid in spec:
         sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / tid)), str(tasks / tid))
         for rep in (0, 1):
-            lines.append(dict(_rec(tid, "ok", f"{tid}{rep}", sha=sha, rep=rep), **{"pass": True, "detail": {}}))
+            lines.append(dict(_rec(tid, "ok", f"{tid}{rep}", sha=sha, rep=rep), unverified=False, resampled=0, **{"pass": True, "detail": {}}))
     (runs / "results_std_r0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
     before_b = (tasks / "B" / "task.json").read_text(encoding="utf-8")
     p = subprocess.run([sys.executable, str(BENCH / "calibrate.py"), "--tasks", str(tasks), "--runs", str(runs),
@@ -692,8 +699,11 @@ def test_r14_docker_cmd_isolation(tmp_path, monkeypatch):
     assert "DSHB_KEY" not in joined
     cli_env = isolation.docker_cli_env(cfg, env)
     assert cli_env["DEEPSEEK_API_KEY"] == "sk-secret-123"
-    rw = isolation.docker_cmd(dict(cfg, docker_home_mount="rw"), "rid", "pA", "/w", "/s", [], env, "p")
-    assert any(x.endswith(":/srv/h") for x in rw)
+    with pytest.raises(SystemExit, match="unverified"):
+        isolation.docker_home_mounts(dict(cfg, docker_home_mount="rw"), "pA")
+    rw = isolation.docker_cmd(dict(cfg, docker_home_mount="rw", _unverified=True), "rid", "pA", "/w", "/s", [], env, "p")
+    assert any(x.endswith(":/srv/h/profiles/pA:rw") for x in rw)
+    assert not any(x.endswith(":/srv/h") for x in rw)
 
 
 def test_r14_proxy_network_per_slot(monkeypatch):
@@ -1249,3 +1259,58 @@ def test_inflight_answer_is_saved_when_another_slot_halts_new_work(tmp_path, qui
     rec, = jl(next(out.glob('attempts_*.jsonl')))
     assert rec['status'] == 'ok' and rec['rep'] == 0
     integrity.require_intact(str(out))
+
+
+def test_v140_normal_exit_reaps_children(tmp_path):
+    child = "import pathlib,time; pathlib.Path('ready').touch(); time.sleep(.6); pathlib.Path('late').touch()"
+    parent = ("import subprocess,sys,time,pathlib\n"
+              f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+              "while not pathlib.Path('ready').exists(): time.sleep(.01)\n")
+    assert run_bench.run_proc([sys.executable, "-c", parent], str(tmp_path), None, 10,
+                              tmp_path / "out", tmp_path / "err") == "ok"
+    time.sleep(.9)
+    assert (tmp_path / "ready").exists() and not (tmp_path / "late").exists()
+
+
+def test_v140_launch_failure_can_resume(tmp_path, quiet_slot, monkeypatch):
+    tasks = make_suite(tmp_path)
+    cfg = slot_cfg(tmp_path, dsh_command=[str(tmp_path / "missing-launcher")])
+    out = tmp_path / "out"
+    def run():
+        return run_bench.run_slot(cfg, "std", [0], "all", str(tasks), str(out), 1)
+    assert run() == 1
+    ledger = next(out.glob("attempts_*.jsonl"))
+    assert jl(ledger)[-1]["status"] == "crash"
+    monkeypatch.setattr(run_bench, "run_proc", lambda *a, **kw: "ok")
+    assert run() == 1 and jl(ledger)[-1]["status"] == "ok"
+
+
+def test_v140_real_javascript_workspaces_reach_launch(tmp_path, quiet_slot, monkeypatch):
+    src = _fake_kit(tmp_path)
+    monkeypatch.setattr(run_bench.grade, "js_cache", lambda pkg: (str(src.parent), None))
+    root = Path(run_bench.ROOT) / "tasks"
+    ids = {d.name for d in root.glob("code-poly-javascript-*")}
+    assert len(ids) == 7
+    launches = []
+
+    def launch(cmd, cwd, *a, **kw):
+        assert (Path(cwd) / "node_modules/jest/bin/jest.js").is_file()
+        launches.append(cwd)
+        return "ok"
+    monkeypatch.setattr(run_bench, "run_proc", launch)
+    try:
+        run_bench.run_slot(slot_cfg(tmp_path), "std", [0], "all", str(root), str(tmp_path / "out"), 1, only=ids)
+        assert len(launches) == len(ids)
+        wdir = tmp_path / "new"
+        wdir.mkdir()
+        isolation.link_node_modules(str(wdir), str(src))
+        try:
+            assert any(x["term"] == "UNSAFE_LINK" for x in run_bench.preflight("solve", str(wdir), {}, [], []))
+            # A link to the original grader dependencies cannot use a trusted copy's exemption.
+            kit_dir, fp, _ = isolation.agent_nodekit(slot_cfg(tmp_path), str(src))
+            wrong = run_bench.preflight("solve", str(wdir), {}, [], [], kit={"dir": kit_dir, "fp": fp})
+            assert any(x["term"] == "UNSAFE_LINK" for x in wrong)
+        finally:
+            isolation.unlink_node_modules(str(wdir))
+    finally:
+        isolation.release_nodekits()

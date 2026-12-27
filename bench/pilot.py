@@ -8,6 +8,7 @@ import analyze
 import external_suite
 import grade_runs
 import integrity
+import outcomes
 import provenance
 import suites
 
@@ -70,8 +71,7 @@ def summarize(cfg, tasks, rows, excluded):
             problems[tid].add("计划外遍次")
         if row.get("multiple_answers") or row.get("score_conflict"):
             problems[tid].add("同格多答或评分冲突")
-        if row.get("unverified") or row.get("resampled"):
-            problems[tid].add("未验证或重抽")
+        problems[tid].update(outcomes.quality_issues([row]))
         if not row.get("rid") or not (row.get("experiment") or {}).get("id"):
             problems[tid].add("缺少答卷或实验标识")
         grouped[tid][row["rep"]] = row

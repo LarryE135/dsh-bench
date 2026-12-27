@@ -12,7 +12,13 @@
 pre / calibrate 为可选选题流程，不是固定套件的前置步骤；先用 pre --plan 查看规模。
 --max-new 限制新增作答格数，不限制请求次数或账单。各子命令加 --help 查看详情。
 """
-import argparse, atexit, collections, csv, glob, json, math, os, platform, re, shutil, signal, socket, subprocess, sys, threading, time
+import sys
+
+# Do not let an unlisted bench/*.py shadow a stdlib module before checking the kit.
+if __name__ == "__main__" and not (sys.flags.isolated or getattr(sys.flags, "safe_path", False)):
+    sys.path.pop(0)
+
+import argparse, atexit, collections, csv, glob, json, math, os, platform, re, shutil, signal, socket, subprocess, threading, time
 
 os.environ.setdefault("PYTHONUTF8", "1")
 for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 之类字符时不崩，最多显示成 ?
@@ -23,6 +29,14 @@ for _s in (sys.stdout, sys.stderr):  # Windows 控制台默认 GBK：打印 ✔ 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+if __name__ == "__main__" and os.path.isfile(os.path.join(ROOT, "distribution.json")):
+    import runpy
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        runpy.run_path(os.path.join(HERE, "exchange.py"))["verify"]("test", runtime=True)
+    except (OSError, ValueError, TypeError, KeyError) as ex:
+        raise SystemExit(f"发行文件校验失败，{ex}") from ex
 sys.path.insert(0, HERE)
 import external_suite, host_resources, integrity, isolation, leakcheck, outcomes, provenance, run_bench, suites, usage_proxy  # noqa: E402
 
@@ -121,6 +135,7 @@ def validate_launch(cfg):
 
     if cfg.get("isolation", "env") not in ("env", "docker"):
         raise SystemExit("isolation 只能是 env 或 docker")
+    isolation.home_mount_mode(cfg)
     if str(cfg.get("grading", "after")).lower() not in ("after", "manual", "inline"):
         raise SystemExit("grading 只能是 after、manual 或 inline")
     arms = cfg.get("arms")
@@ -574,7 +589,12 @@ def setup_binding(cfg):
             profiles[arm] = provenance.profile_content_digest(provenance.profile_dir(cfg, {"profile": prof}))
         except OSError as ex:
             profiles[arm] = {"error": repr(ex)[:120]}
-    return {"suite_dir": os.path.abspath(tdir), "suite_digest": suite,
+    source = None
+    if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
+        web = os.path.join(isolation.dsh_home(cfg), "profiles", "web")
+        source = [os.path.abspath(web), provenance.profile_content_digest(web)]
+    return {"suite_dir": os.path.abspath(tdir), "suite_digest": suite, "preset_source": source,
+            "docker_home_mount": isolation.home_mount_mode(cfg) if cfg.get("isolation") == "docker" else None,
             "allow_sha256": provenance.fidelity_allow_digest(), "profile_content": profiles,
             "expect": {arm: cfg["arms"][arm].get("expect", {}) for arm in active_arms(cfg)}}
 
@@ -582,7 +602,8 @@ def setup_binding(cfg):
 def _policy_from_binding(b):
     return provenance.digest(["local-probe-v2", b["expect"], {
         "suite_digest": b["suite_digest"], "allow_sha256": b["allow_sha256"],
-        "profile_content": b["profile_content"]}])
+        "profile_content": b["profile_content"], "docker_home_mount": b["docker_home_mount"],
+        "preset_source": b["preset_source"]}])
 
 
 def setup_policy(cfg):
@@ -605,6 +626,7 @@ def write_verified(cfg, out, info):
     rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": exp["dsh_version"],
            "policy": _policy_from_binding(binding), "host": isolation.host_platform(cfg),
            # 审计 RT-03/RT-10：绑定题集/放行表/已安装插件实际内容，任何一项变化都使通行证失效
+           "docker_home_mount": binding["docker_home_mount"],
            "suite_digest": binding["suite_digest"], "suite_dir": binding["suite_dir"],
            "allow_sha256": binding["allow_sha256"], "profile_content": binding["profile_content"],
            "setup_id": info.get("setup_id") or begin_setup(out),
@@ -663,8 +685,14 @@ def check_verified(cfg):
 def cmd_setup(a):
     cfg = cfg_load()
     validate_launch(cfg)
-    out = os.path.join(ROOT, "runs", "_setup"); os.makedirs(out, exist_ok=True)
     docker = cfg.get("isolation", "env") == "docker"
+    writable = docker and isolation.home_mount_mode(cfg) == "rw"
+    if writable:
+        if not getattr(a, "unverified", False):
+            raise SystemExit("可写 profile 仅供诊断，请改回 profile-ro 或使用 setup --unverified")
+        cfg = dict(cfg, _unverified=True)
+        print(f" {WARN} 当前 profile 可写。仅供诊断，本次 setup 不发通行证。")
+    out = os.path.join(ROOT, "runs", "_setup"); os.makedirs(out, exist_ok=True)
     info = {"setup_id": begin_setup(out), "isolation": "docker" if docker else "env", "profiles": {}, "arms": {}}
     home = isolation.dsh_home(cfg, docker); os.makedirs(home, exist_ok=True)
     print(f"隔离模式：{info['isolation']}；专用 DSH_HOME：{home}")
@@ -709,7 +737,7 @@ def cmd_setup(a):
     elif not has_js:
         print("== 题包里没有 JS 题，跳过 JS 测试工具预装")
     print("== 合成配置金丝雀")
-    allok = True; fid_skipped = False
+    allok = True; fid_skipped = writable
     for arm in active_arms(cfg):
         sdir = os.path.join(isolation.state_root(cfg), "setup-" + isolation.new_id())
         rc, o, e = dump_config(cfg, arm, sdir); shutil.rmtree(sdir, ignore_errors=True)
@@ -1105,6 +1133,19 @@ def interrupt_all(stop):
     return _kill_eval_containers()
 
 
+def _docker_accounting(port, log_name):
+    """Read the proxy's in-memory accounting before docker rm, independent of the log mount."""
+    import urllib.request
+    from types import SimpleNamespace
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/__accounting",
+                                 headers={"X-Tag-Token": run_bench.TAG_TOKENS[port]})
+    with run_bench.LOCAL.open(req, timeout=15) as response:
+        snapshot = json.load(response)
+    if not isinstance(snapshot.get("unwritten_records"), list) or type(snapshot.get("log_errors")) is not int:
+        raise ValueError("缺少容器记账明细")
+    return SimpleNamespace(log=log_name, **snapshot)
+
+
 def _recover_proxy_records(server, out_dir):
     """审计 RT-07：把记账代理因日志写失败而保留在内存里的已转发请求补写到单独文件（仍可记账）。
     返回 (已补写条数, 未落账总条数)。补写到 usage_recovered_<原日志名>，不会被误认为正常落账。"""
@@ -1239,7 +1280,7 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
     if not check_verified(cfg):
         return False
     with integrity.ledger_lock(out_dir, "_grade.lock"):
-        if cfg.get("_require_verified"):
+        if cfg.get("_require_verified") or cfg.get("_max_new") is not None:
             pending = pending_grid(cfg, plan, tasks, tdir, out_dir)
             pending_ids = {tid for _, tid, _, _ in pending}
             if not docker and any(t["grader"] == "polyglot_javascript" and t["task_id"] in pending_ids for t in tasks):
@@ -1264,6 +1305,8 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
 
 
 def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
+    if not cfg.get("_pending", True):
+        return True  # 即使直接调用也不能为零份答卷启动周期探测。
     # 基础设施故障只阻止新作答，不把其它槽已成功的在途答卷误记为用户中断。
     halt = threading.Event()
     cfg = dict(cfg, _halt_new=halt)
@@ -1315,6 +1358,7 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
     uninstall_close = None
     marker_dir = os.path.abspath(out_dir)
     markers_before = {}
+    accounted_markers = set()
     for _mp in glob.glob(os.path.join(marker_dir, "usage_*.errors.jsonl")):
         try:
             markers_before[_mp] = os.path.getsize(_mp)
@@ -1349,12 +1393,13 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
             token = isolation.new_id() + isolation.new_id()  # /__tag 令牌，只在本进程里（审计 R-08）
             try:
                 if docker:
-                    servers.append(("docker", isolation.docker_start_proxy(port, os.path.abspath(out_dir), log_name, upstream,
-                                                                     inject_usage=inject_u, extra_headers=extra_hdrs,
-                                                                     image=cfg.get("_docker_image"), tag_token=token)))
+                    container = isolation.docker_start_proxy(
+                        port, os.path.abspath(out_dir), log_name, upstream, inject_usage=inject_u,
+                        extra_headers=extra_hdrs, image=cfg.get("_docker_image"), tag_token=token)
+                    servers.append(("docker", (container, port, log_name)))
                 else:
                     srv = usage_proxy.start(port, os.path.join(out_dir, log_name), upstream,
-                                            inject_usage=inject_u, extra_headers=extra_hdrs, tag_token=token,
+                                            inject_usage=inject_u, extra_headers=extra_hdrs, tag_token=token, scoped=True,
                                             error_marker=os.path.join(os.path.abspath(out_dir), log_name + ".errors.jsonl"))
                     servers.append(("local", srv)); run_bench.PROXIES[port] = srv
             except (OSError, ValueError, RuntimeError) as ex:
@@ -1394,19 +1439,30 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
             for kind, server in servers:
                 try:
                     if kind == "docker":
-                        isolation.docker_stop_proxy(server)
+                        name, port, log_name = server
+                        try:
+                            server = _docker_accounting(port, log_name)
+                        finally:
+                            isolation.docker_stop_proxy(name)
                     else:
                         try:
+                            usage_proxy.drain(server)
                             server.shutdown()
                         finally:
                             server.server_close()
                 except Exception as ex:
-                    print(f" {WARN} 记账代理收尾失败：{ex}")
+                    halt.set()
+                    print(f" {BAD} 记账代理收尾失败，无法核实用量：{ex}")
+                if getattr(server, "active", 0):
+                    halt.set()
+                    print(f" {BAD} 代理仍有未完成的请求，无法核实用量")
                 dropped += getattr(server, "dropped", 0) or 0
                 rejected += getattr(server, "tag_rejected", 0) or 0
                 n_err = getattr(server, "log_errors", 0) or 0
                 log_errors_total += n_err
                 if n_err:
+                    if kind == "docker":
+                        accounted_markers.add(os.path.join(marker_dir, server.log + ".errors.jsonl"))
                     print(f" {BAD} 记账代理有 {n_err} 次请求已转发但用量日志写入失败（{getattr(server, 'last_log_error', '?')}）；"
                           "这不是连接断开，dropped 计数未包含它")
                     recs = list(getattr(server, "unwritten_records", []) or [])
@@ -1423,7 +1479,7 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
                 run_bench.PROXIES.pop(p_, None)
             # 本地代理已由 server.log_errors 计数。只有容器需借助标记文件汇总本轮新增行。
             container_markers = glob.glob(os.path.join(marker_dir, "usage_*.errors.jsonl")) if docker else []
-            for _mp in sorted(container_markers):
+            for _mp in sorted(set(container_markers) - accounted_markers):
                 try:
                     added = os.path.getsize(_mp) - markers_before.get(_mp, 0)
                 except OSError:
@@ -1576,6 +1632,8 @@ def gated(cfg, a):
     cfg["_max_new"] = getattr(a, "max_new", None)
     cfg["_no_gate"] = bool(getattr(a, "no_gate", False))
     cfg["_unverified"] = bool(getattr(a, "unverified", False))
+    if cfg.get("isolation") == "docker" and isolation.home_mount_mode(cfg) == "rw" and not cfg["_unverified"]:
+        raise SystemExit("docker_home_mount=rw 仅限诊断，请显式添加 --unverified 或使用默认 profile-ro")
     return cfg
 
 
@@ -1794,7 +1852,7 @@ def cmd_pre(a):
     if ok and run_bench.TEST_ONLY and not a.plan:
         suite = os.path.splitext(os.path.basename(a.suite))[0]
         config_arg = f' --config "{CONFIG}"' if a.config else ""
-        print(f"\n作答完成。导出答卷请运行 python bench/exchange.py export --suite {suite}{config_arg} --out {suite}.zip")
+        print(f"\n作答完成。导出答卷请运行 python bench/exchange.py export --suite {suite}{config_arg} --out ../{suite}.zip")
     return 0 if ok else 1
 
 
@@ -2435,12 +2493,12 @@ def main():
     commands = ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
                  "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot", "pilot-report")
     if run_bench.TEST_ONLY:
-        import exchange
-        exchange.verify("test")
         commands = ("doctor", "setup", "pre", "leakcheck", "suites")
         ap.description = "DSH-Bench 精简测试包，使用 pre 作答，再用 exchange.py export 导出。"
     for name in commands:
         sp = sub.add_parser(name)
+        if name == "setup":
+            sp.add_argument("--unverified", action="store_true", help="确认使用可写的 Docker profile 做诊断，不发通行证")
         if name == "manifest":
             sp.add_argument("--add-workspaces", action="store_true", help="为新增题目登记工作目录哈希，保留已有题目校验值")
         if not run_bench.TEST_ONLY and name in ("doctor", "setup", "smoke", "pre", "stage1", "stage2", "grade", "suites", "leakcheck", "calibrate", "interim", "report", "snapshot", "pilot-report"):

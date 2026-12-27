@@ -93,9 +93,9 @@ def _quantiles(v, conf):
     return percentile_interval(v, conf)
 
 
-def adjust_pvalues(pvals, method):
+def adjust_pvalues(pvals, method, family_size=None):
     """多重比较校正（下游 #11 / 审计 S-05）。pvals: {轴: p}；method: none / holm / bonferroni。"""
-    m = len(pvals)
+    m = max(len(pvals), family_size or 0)  # missing tests count as p=1
     if method == "none" or m == 0:
         return dict(pvals)
     if method == "bonferroni":
@@ -137,7 +137,7 @@ def _flip_p(groups, sa, sb, weights):
     return (1 + hits) / (draws + 1)
 
 
-def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin=5.0, clusters=None, external=False):
+def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin=5.0, clusters=None, external=False, family=None, blocked=()):
     """scores: arm -> {task_or_(task,sha): s}；返回轴分/区间/Δ/维度分/综合分。
     综合分只由本次有题的内置维度等权平均（完整四维时各 25%；只覆盖部分维度时按实际有题的维度等权，不按题数加权）；
     外部套件单列在 external，不并入综合分（审计 S-16）。
@@ -169,7 +169,8 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
                 boots[arm][a].append(wmean(samp, scores[arm], weights))
     out["ci"] = {arm: {a: _quantiles(v, conf) for a, v in boots[arm].items()} for arm in scores}
     m_axes = len(by_axis)
-    n_tests = m_axes * (len(scores) - 1) if base in scores else 0
+    candidates = (set(family or ()) | set(scores)) - {base}
+    n_tests = m_axes * len(candidates) if base in scores else 0
     delta_conf = conf if adjust == "none" else 1 - (1 - conf) / max(n_tests, 1)
     out["adjust"] = {"method": adjust, "n_axes": m_axes, "n_tests": n_tests, "conf": conf,
                      "delta_conf": delta_conf, "margin": margin, "p_method": "cluster_sign_flip"}
@@ -203,7 +204,8 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
                 out["delta_info"][arm][a] = {
                     "delta": d, "ci": ci, "n_clusters": len(groups), "p": pvals[arm, a],
                     "cluster_ci": _cluster_ci(groups, scores[arm], scores[base], weights, n_boot, delta_conf)}
-    for (arm, a), p in adjust_pvalues(pvals, adjust).items():
+    valid = {key: p for key, p in pvals.items() if key[0] not in blocked}
+    for (arm, a), p in adjust_pvalues(valid, adjust, n_tests).items():
         out["delta_info"][arm][a]["p_adj"] = p
     return out
 
@@ -309,7 +311,8 @@ def table_md(res, base, cost=None):
     ordered = [a for a, _, _ in AXES if a in res["axes"][arms[0]]] + [a for a in res["axes"][arms[0]] if a not in {x[0] for x in AXES}]
     for a in ordered:
         L.append(f"| {a} | {res['n_items'][a]} | " + " | ".join(
-            f"{res['axes'][arm][a]:.1f} [{res['ci'][arm][a][0]:.0f}, {res['ci'][arm][a][1]:.0f}]" for arm in arms) + " |")
+            f"{res['axes'][arm][a]:.1f}" + (f" [{ci[0]:.0f}, {ci[1]:.0f}]" if (ci := res["ci"][arm][a]) else "")
+            for arm in arms) + " |")
     for d in DIMS:
         if all(d not in res["dims"][arm] for arm in arms):  # 该维度这一批没有题：整行不写，避免满屏 nan
             continue
@@ -419,6 +422,8 @@ def main():
     cost_pairs = {}
     covered_items = {}
     misaligned_arms = set()
+    design_blocks = {}
+    family = set()
     score_conflicts, evidence_conflicts = [], []
     notes = []
     if a.demo:
@@ -466,7 +471,14 @@ def main():
             excluded[a.base].extend(r for row in snap_meta.get("excluded", []) if (r := scope(row)) is not None)
         for row in analyze.EXCLUDED:
             excluded[row["arm"]].append(row)
+        family = analyze.comparison_arms(config, loaded, excluded, a.base)
+        absent = family - set(loaded)
+        if absent:
+            notes.append("以下候选臂缺少有效成绩，仍计入多重比较校正。" + "、".join(sorted(absent)))
         B = loaded.get(a.base, {})
+        if not B:
+            design_blocks.update({name: ["缺少基准臂"] for name in loaded})
+            notes.append("缺少基准臂，仅展示观测值。")
         for arm, A in loaded.items():
             if arm == a.base or not B:
                 continue
@@ -474,8 +486,19 @@ def main():
             if sha_mm:
                 notes.append(f"⚠ 臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但 task_sha 不一致，已从评分卡配对中排除")
             common_set = shared.intersection(common)
-            aligned, _ = analyze.complete_repeats(common_set, A, B, config, arm, a.base, requested,
-                                                  a.baseline, excluded)
+            aligned, gaps = analyze.complete_repeats(common_set, A, B, config, arm, a.base, requested,
+                                                     a.baseline, excluded)
+            hosts_a = {r.get("host") or "unknown" for r in A.values()}
+            hosts_b = {r.get("host") or "unknown" for r in B.values()}
+            issues = analyze.design_issues(A, B, common_set, requested, hosts_a, hosts_b,
+                                           config, arm, a.base, a.baseline, excluded) + gaps
+            if a.margin != config.get("margin", 5) or a.conf < .95:
+                issues.append("非劣界已更改或置信水平低于默认值")
+            if a.baseline and "excluded" not in snap_meta:
+                issues.append("旧基线的排除记录未知")
+            if issues:
+                design_blocks[arm] = issues
+                notes.append(f"{arm} 对 {a.base} 仅展示观测值，不作配对推断。" + "；".join(issues))
             if len(aligned) != len(common_set):
                 misaligned_arms.add(arm)
                 notes.append(f"{arm} 与 {a.base} 有 {len(common_set) - len(aligned)}/{len(common_set)} 道共同题的遍次未对齐或未按计划完成；"
@@ -510,7 +533,7 @@ def main():
     order = sorted(recs, key=lambda x: (x != a.base, rank.index(x) if x in rank else 9, x))
     scores = {arm: item_scores(recs[arm], versioned=use_versioned) for arm in order}  # 标准臂放第一列
     res = compute(scores, weights, a.base, conf=a.conf, adjust=a.adjust, margin=a.margin,
-                  clusters=clusters, external=external)
+                  clusters=clusters, external=external, family=family, blocked=design_blocks)
     if not res["axes"]:
         for n in notes:
             print(f"  {n}")
@@ -532,9 +555,14 @@ def main():
         if "耗时证据" in c["kinds"] and c["arm"] in scores:
             notes.append(f"臂 {c['arm']} 的 {c['task_id']}（第 {c['rep']} 遍）同戳并列的耗时证据不同；评分卡不使用耗时字段，"
                          "该格已由主报告从耗时比与 API/本地耗时诊断中剔除。")
-    suppressed_inference = misaligned_arms | conflict_arms
+    suppressed_inference = misaligned_arms | conflict_arms | set(design_blocks)
+    if not a.demo:
+        for name in scores:
+            if name in suppressed_inference or (name == a.base and not set(scores) - {a.base} - suppressed_inference):
+                res["ci"][name] = {axis: None for axis in res["ci"][name]}
     for arm in sorted(suppressed_inference):
-        reason = "misaligned" if arm in misaligned_arms else "score_conflict"
+        reason = ("misaligned" if arm in misaligned_arms else
+                  "score_conflict" if arm in conflict_arms else "design_issues")
         if arm in misaligned_arms and arm in conflict_arms:
             reason = "misaligned+score_conflict"
         for info in (res.get("delta_info") or {}).get(arm, {}).values():
@@ -556,6 +584,11 @@ def main():
         pairs = cost_pairs.get(arm, [])
         if not pairs:
             continue  # 缺记账/遍次不齐，已由覆盖说明解释；没有可比的费用样本。
+        if arm in suppressed_inference:
+            cost[arm] = {"cost_ratio": finite_num(cr), "cost_ratio_display": f"{cr:.2f}" if cr is not None else "-",
+                         "cost_ci": None, "cost_ci_info": None, "cost_ci_display": "-", "value_index": None,
+                         "n_items": len(pairs)}
+            continue
         lo, hi, info = analyze.bootstrap_ratio(pairs, lambda pair: pair[0], lambda pair: pair[1], conf=a.conf)
         paired_scores = res["overall"]
         if arm in covered_items:
@@ -614,7 +647,8 @@ def main():
     with open(a.out + ".json", "w", encoding="utf-8") as f:
         _an.dump_json({"result": res, "cost": cost, "weighting": a.weighting, "notes": notes,
                        "score_conflicts": score_conflicts, "evidence_conflicts": evidence_conflicts,
-                       "inference_suppressed_arms": sorted(suppressed_inference),
+                       "inference_suppressed_arms": sorted(suppressed_inference), "design_issues": design_blocks,
+                       "comparison_arms": sorted(family),
                        "adjust": a.adjust, "adjust_label": ADJUST_LABEL[a.adjust], "conf": a.conf, "margin": a.margin,
                        "reading_note": READING_NOTE}, f, indent=1)
     print(md)

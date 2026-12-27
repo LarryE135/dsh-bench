@@ -389,7 +389,7 @@ def test_jeffreys_and_gate():
 
 def test_sample_size_cli_refuses_single_pass_pilot(tmp_path):
     f = tmp_path / "results_std_r1.jsonl"
-    f.write_text("".join(json.dumps({"task_id": f"T{i}", "pass": i % 2 == 0}) + "\n" for i in range(40)),
+    f.write_text("".join(json.dumps({"task_id": f"T{i}", "pass": i % 2 == 0, "unverified": False, "resampled": 0}) + "\n" for i in range(40)),
                  encoding="utf-8")
     p = subprocess.run([sys.executable, str(BENCH / "sample_size.py"), "--pre", str(f), "--sims", "20"],
                        capture_output=True, encoding="utf-8", errors="replace")

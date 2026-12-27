@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 """交卷与离线评分。跨机器只传公开指纹、必要运行指标和指定的最终交付物。"""
+import sys
+
+# Do not let an unlisted bench/*.py shadow a stdlib module before checking the kit.
+if __name__ == "__main__" and not (sys.flags.isolated or getattr(sys.flags, "safe_path", False)):
+    sys.path.pop(0)
+
 import argparse
 import hashlib
 import json
@@ -9,17 +15,8 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import sys
 import tempfile
 import zipfile
-
-import external_suite
-import handoff
-import integrity
-import isolation
-import outcomes
-import provenance
-import suites
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = ("agent-mini", "agent-focus")
@@ -43,26 +40,60 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def verify(role=None):
-    raw = (ROOT / "distribution.json").read_bytes()
-    info = json.loads(raw)
+def _ordinary(path):
+    st = path.lstat()
+    require(not (getattr(st, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(st.st_mode)), f"发现链接 {path}")
+    if stat.S_ISDIR(st.st_mode):
+        return False
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f"发现非常规文件或硬链接 {path}")
+    return True
+
+
+def verify(role=None, *, runtime=False):
+    """Check an exact distribution. Mutable runner data is separate from the immutable release."""
+    manifest = ROOT / "distribution.json"
+    require(_ordinary(manifest), "缺少发行清单")
+    raw = manifest.read_bytes()
+    info = json.loads(raw, object_pairs_hook=unique)
     require(info["role"] in ("test", "grader") and role in (None, info["role"]), "请使用对应角色的独立包")
-    if info["role"] == "test":
+    testing = info["role"] == "test"
+    if testing:
         info["test_id"] = sha(raw)
-        require(not any((ROOT / "bench" / name).exists() for name in ("grade.py", "grade_runs.py", "answers.py")),
-                "测试目录混入评分文件，请在空目录重新解压")
     require(not os.environ.get("DSHB_ANSWERS") and not os.environ.get("DSHB_KEY"), "分包不能指定外部答案")
-    for name, expected in info["files"].items():
-        path = ROOT / name
-        require(not isolation.is_link_like(path) and sha(path.read_bytes()) == expected, f"发行文件校验失败 {name}")
-    for name in ("tasks", "suites", "prompts"):
-        for path in (ROOT / name).rglob("*"):
-            require(not isolation.is_link_like(path) and (path.is_dir() or
-                    path.relative_to(ROOT).as_posix() in info["files"]), f"发现额外文件或链接 {path}")
+    files = info["files"]
+    require(isinstance(files, dict) and "bench/exchange.py" in files, "发行清单无效")
+    dirs = {parent.as_posix() for name in files for parent in Path(name).parents}
+    seen = set()
+    todo = [ROOT]
+    while todo:
+        for path in todo.pop().iterdir():
+            name = path.relative_to(ROOT).as_posix()
+            regular = _ordinary(path)
+            if name == "distribution.json":
+                continue
+            if runtime and testing:
+                if name == "config.json" and regular:
+                    continue
+                if name in ("runs", "runs_pre") and not regular:
+                    continue  # non-importable experiment data, not part of the distribution
+            if not regular:
+                require(name in dirs, f"发现额外目录 {name}")
+                todo.append(path)
+                continue
+            require(name in files, f"发现额外文件 {name}")
+            if testing:
+                require(path.name.lower() not in {"grade.py", "grade_runs.py", "answers.py", "_answers.bin",
+                                                  "answer.json", "expected.json", "golden.xlsx", "tests.json"}
+                        and not {"hidden", "reference"}.intersection(name.lower().split("/")),
+                        f"测试目录混入评分文件 {name}")
+            require(sha(path.read_bytes()) == files[name], f"发行文件校验失败 {name}")
+            seen.add(name)
+    require(seen == set(files), f"发行文件缺失或路径无效 {sorted(set(files) - seen)[:3]}")
     return info
 
 
 def catalog(suite):
+    import external_suite, suites
     require(suite in SUITES, "未知题单")
     ids = suites.load_suite(str(ROOT / "suites" / (suite + ".json")))["task_ids"]
     rows = {}
@@ -83,6 +114,7 @@ def repeat_range(n):
 
 def select(runs, tasks, arm, experiment, repeats):
     """Select complete cells without interpreting provider outages as wrong answers."""
+    import integrity, outcomes, provenance
     integrity.require_intact(str(runs))
     rows = [r for p in sorted(runs.glob("attempts_*.jsonl")) for r in integrity.iter_jsonl(p)
             if r.get("task_id") in tasks and r.get("arm") == arm]
@@ -108,6 +140,7 @@ def select(runs, tasks, arm, experiment, repeats):
 
 
 def export(info, runs, suite, arm, experiment, repeats, output):
+    import handoff, integrity, isolation
     tasks = catalog(suite)
     require(runs.is_dir() and not isolation.is_link_like(runs), "未找到安全的作答目录")
     with integrity.maintenance_lock(str(runs)):
@@ -149,6 +182,7 @@ def export(info, runs, suite, arm, experiment, repeats, output):
 
 
 def validate(doc, info, tasks, payloads):
+    import outcomes
     require(doc["schema"] == SCHEMA and binding(doc) == binding(info), "版本、提交或测试包不匹配")
     require(set(doc) == {"schema", "version", "commit", "test_id", "suite", "arm", "model", "experiment",
                          "repeats", "entries"}, "答卷清单字段不符合约定")
@@ -208,6 +242,7 @@ def load_submission(path, info):
 
 
 def score(bundle, host, image_name):
+    import external_suite, isolation, outcomes
     import grade_runs
     doc, tasks, data = bundle
     image = None
@@ -247,7 +282,9 @@ def score(bundle, host, image_name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    info = verify()
+    info = verify(runtime=sys.argv[1:2] in (["export"], ["score"]))
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT / "bench"))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("verify", help="校验当前分包")
     if info["role"] == "test":
@@ -260,12 +297,14 @@ def main():
     else:
         p = sub.add_parser("score", help="核验并离线评分，默认使用本地 Docker 镜像")
         p.add_argument("submission", type=Path)
-        p.add_argument("--out", type=Path, default=Path("scores.json"))
+        p.add_argument("--out", type=Path, default=Path("../scores.json"))
         p.add_argument("--image", default="localhost/dsh-grader:1", help="已预装的可信评分镜像")
         mode = p.add_mutually_exclusive_group()
         mode.add_argument("--check", action="store_true", help="仅验卷，不执行答卷代码")
         mode.add_argument("--host", action="store_true", help="仅用于可信答卷，会在宿主机执行提交的代码")
     args = parser.parse_args()
+    if args.command == "export" or (args.command == "score" and not args.check):
+        require(ROOT not in args.out.resolve().parents, "请用 --out 把答卷或成绩写到分包目录外")
     if args.command == "verify":
         print(f"DSH-Bench {info['version']} {info['role']} {info['commit']} 校验通过")
     elif args.command == "export":

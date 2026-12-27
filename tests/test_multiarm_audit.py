@@ -149,7 +149,7 @@ def test_scorecard_honours_declared_cluster_and_ci(tmp_path):
     cli('scorecard', '--runs', tmp_path, '--config', tmp_path / 'none', '--out', tmp_path / 'sc', '--conf', '.9')
     sc = json.loads((tmp_path / 'sc.json').read_text(encoding='utf-8'))['result']
     info = sc['delta_info']['B']['知识问答']
-    assert info['cluster_ci'] is None and info['p'] == 1
+    assert info['cluster_ci'] is None and info['p'] is None and info['n_clusters'] == 1
     md = (tmp_path / 'sc.md').read_text(encoding='utf-8')
     assert '90%CI' in md and '95%CI' not in md
 
@@ -193,7 +193,7 @@ def test_calibrated_power_only_uses_selected_items(tmp_path):
         d.mkdir(parents=True)
         (d / 'task.json').write_text(json.dumps(dict(task_id=tid, source='audit', role=role)))
         sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(d)))
-        logs += [row('std', tid, i, passed=(tid != 'B'), task_sha=sha) for i in (0, 1)]
+        logs += [row('std', tid, i, passed=(tid != 'B'), task_sha=sha, unverified=False, resampled=0) for i in (0, 1)]
     fp = tmp_path / 'results_std_r0.jsonl'
     write(fp, logs)
     dst = tmp_path / 'cal.json'
@@ -485,7 +485,7 @@ def test_empty_calibration_cannot_overwrite_the_pool(tmp_path):
     source.write_text(json.dumps({'task_id': 'T', 'source': 'audit', 'role': 'main'}), encoding='utf-8')
     before = source.read_bytes()
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tdir)))
-    write(tmp_path / 'results_std_r0.jsonl', [row('std', 'T', r, False, task_sha=sha) for r in (0, 1)])
+    write(tmp_path / 'results_std_r0.jsonl', [row('std', 'T', r, False, task_sha=sha, unverified=False, resampled=0) for r in (0, 1)])
     out = tmp_path / 'final.json'
     out.write_text('{}', encoding='utf-8')
     cli('calibrate', '--tasks', tdir.parent, '--runs', tmp_path, '--apply', '--out', out, expected=2)
@@ -774,3 +774,116 @@ def test_recheck_orphan_work_missing_is_not_a_successful_grade(tmp_path):
     write(dest, [lost])
     cli('grade_runs', '--tasks', task.parent, '--runs', tmp_path, expected=2)
     assert json.loads(dest.read_text(encoding='utf-8')) == lost
+
+
+@pytest.mark.parametrize("fault", ["clean", "unverified", "resampled", "multiple", "model", "plan", "excluded"])
+def test_v140_scorecard_inference_matches_design(tmp_path, monkeypatch, fault):
+    tids = [f"know-{i}" for i in range(30)]
+    sample = [row(a, tid, passed=(a != "std" or i % 3 != 0), cluster=f"cluster-{i // 3}")
+              for a in ("std", "B", "C") for i, tid in enumerate(tids)]
+    flags = planned_report(tmp_path, sample)
+    path, usage = tmp_path / "results_all.jsonl", tmp_path / "usage_all.jsonl"
+    rs = [json.loads(line) for line in path.read_text().splitlines()]
+    # C remains in the plan even though not a single C answer has arrived.
+    rs = [r for r in rs if r["arm"] != "C"]
+    if fault == "unverified":
+        rs[-1]["unverified"] = True
+    if fault == "resampled":
+        rs[-1]["resampled"] = 1
+    if fault == "multiple":
+        rs.append(dict(rs[-1], rid="another", ts=.5))
+    if fault == "plan":
+        del rs[-1]["plan"]
+    if fault == "model":
+        write(usage, [dict(r, resp_model="different" if r["tag"] == rs[-1]["rid"] else "fake")
+                      for r in map(json.loads, usage.read_text().splitlines())])
+    if fault == "excluded":
+        rs[-1]["graded"] = False
+    write(path, rs)
+    monkeypatch.setattr(scorecard, "plot", lambda *args: None)
+    monkeypatch.setattr(sys, "argv", ["scorecard.py", "--runs", str(tmp_path), "--out", str(tmp_path / "card"),
+                                     "--adjust", "holm", *map(str, flags)])
+    assert scorecard.main() == 0
+    card = json.loads((tmp_path / "card.json").read_bytes())
+    result = card["result"]
+    assert result["adjust"]["n_tests"] == 2 and result["adjust"]["delta_conf"] == pytest.approx(.975)
+    info = result["delta_info"]["B"]["知识问答"]
+    if fault == "clean":
+        assert info["p"] == pytest.approx(2/1024) and info["p_adj"] == pytest.approx(4/1024)
+        assert info["ci"] and info["cluster_ci"] and card["cost"]["B"]["value_index"] is not None
+    else:
+        assert "B" in card["design_issues"] and "B" in card["inference_suppressed_arms"]
+        assert all(info[k] is None for k in ("p", "p_adj", "ci", "cluster_ci"))
+        assert card["cost"]["B"]["value_index"] is None and card["cost"]["B"]["cost_ci"] is None
+
+
+@pytest.mark.parametrize("fault", ["unverified", "resampled", "unknown", "multiple", "conflict"])
+def test_v140_dirty_pilots_cannot_change_selection_or_power(tmp_path, fault):
+    tdir = tmp_path / "tasks" / "T"
+    tdir.mkdir(parents=True)
+    source = tdir / "task.json"
+    source.write_text(json.dumps(dict(task_id="T", source="test", role="main")))
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tdir)))
+    logs = [row("std", "T", r, task_sha=sha, resampled=0, unverified=False) for r in (0, 1)]
+    if fault == "unknown":
+        del logs[0]["unverified"]
+    elif fault in ("unverified", "resampled"):
+        logs[0][fault] = True if fault == "unverified" else 1
+    elif fault == "multiple":
+        logs.append(dict(logs[0], rid="new", ts=2))
+    else:
+        logs.append(dict(logs[0], **{"pass": False}))
+    write(tmp_path / "results_std_r0.jsonl", logs)
+    before, dst = source.read_bytes(), tmp_path / "selection.json"
+    for mode in ("--dry", "--apply"):
+        cli("calibrate", "--tasks", tdir.parent, "--runs", tmp_path, "--out", dst, mode, expected=2)
+        assert source.read_bytes() == before and not dst.exists()
+    with pytest.raises(SystemExit):
+        analyze.pre_pass_rates(tmp_path, "std")
+    cli("sample_size", "--pre", tmp_path, expected=2)
+
+
+def test_v140_display_rounding_small_p_and_unbounded_ratios(tmp_path):
+    # 33/80, +1.25 points and a zero-heavy baseline. Use a second arm with 40 positive sign flips.
+    sample = [row(a, f"know-{i}", passed=i < correct, cluster=f"c{i}")
+              for a, correct in (("std", 33), ("B", 34), ("C", 73)) for i in range(80)]
+    flags = planned_report(tmp_path, sample)
+    write(tmp_path / "usage_all.jsonl", [
+        dict(status=200, tag=r["rid"], input_tokens=0 if r["arm"] == "std" and i else 500000,
+             output_tokens=0, resp_model="fake") for i, r in enumerate(sample)])
+    cli("analyze", "--runs", tmp_path, "--out", tmp_path / "report.md", "--json-out", tmp_path / "report.json", *flags)
+    data = json.loads((tmp_path / "report.json").read_bytes())
+    md = (tmp_path / "report.md").read_text("utf8")
+    base = next(x for x in data["overview"] if x["arm"] == "std")
+    pairs = {x["arm"]: x for x in data["paired"]}
+    assert base["acc_display"] == "41.2%" and "41.2%" in md
+    assert pairs["B"]["delta_display"] == "+1.2" and "| +1.2 |" in md
+    assert pairs["C"]["mcnemar_p_display"] == "1.82e-12" and "p=1.82e-12" in md
+    for key in ("tok", "cost"):
+        assert "+∞" in pairs["B"][key + "_ci_display"] and pairs["B"][key + "_display"] in md
+
+    # Exercise the report's actual JS table formatters with the embedded JSON, without a browser.
+    import html_report
+    import shutil
+    html = html_report.render_html(data)
+    if not shutil.which("node"):
+        return
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    payload = html.split('id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    js = """
+const DATA = JSON.parse(require("fs").readFileSync(0, "utf8")).report;
+const paired = DATA.paired, BASE = DATA.meta.base, decisionPct = 95, CUR = "CNY", tables = {};
+const document = { getElementById: () => ({appendChild() {}}) };
+function buildTable(id, title, columns, rows) { tables[id] = rows; }
+function el(tag, attrs) { return attrs.text; }
+"""
+    js += script[script.index("function fmt("):script.index("const themeSel")]
+    js += script[script.index("const pairedHost"):script.index("const hlHost")]
+    js += "console.log(JSON.stringify(tables))"
+    rendered = subprocess.run(["node", "-e", js], input=payload, encoding="utf8",
+                              capture_output=True, check=True, timeout=15)
+    tables = json.loads(rendered.stdout)
+    assert next(r for r in tables["overview-tbl"] if r[0] == "std")[2] == "41.2%"
+    cells = {r[0]: r for r in tables["paired-tbl"]}
+    assert cells["B"][2] == "+1.2" and "p=1.82e-12" in cells["C"][6]
+    assert all("+∞" in text for text in cells["B"][8:10])

@@ -27,7 +27,7 @@
 | `-grader.zip` | [独立评分机](split-grader.md) | 对应题目、判分器、隐藏材料与离线评分工具 |
 | 版本号后直接跟 `.zip` | 开发与历史复现 | 完整题库、答案、生成器和多臂报告工具 |
 
-分别核对 `SHA256SUMS.txt` 与 `SOURCE_COMMIT.txt`。Linux 单机只下载一个包时可运行 `sha256sum --ignore-missing -c SHA256SUMS.txt`，Windows 可用 `Get-FileHash 文件名.zip -Algorithm SHA256` 对照。每个包请解压到独立的新目录。
+分别核对 `SHA256SUMS.txt` 与 `SOURCE_COMMIT.txt`。Linux 单机只下载一个包时可运行 `sha256sum --ignore-missing -c SHA256SUMS.txt`，Windows 可用 `Get-FileHash 文件名.zip -Algorithm SHA256` 对照。每个包请解压到独立的新目录。安装依赖和生成配置前，先在包内执行 `python -I -B bench/exchange.py verify` 核对完整文件树。只在包外保存答卷、报告和虚拟环境。日常命令会自动复核发行文件，测试包仅额外允许根目录的配置及两个运行目录。
 
 1. 按[测试机说明](split-test.md)执行 `doctor`、`setup` 和 `pre --plan`，再按预算启动作答。
 2. 只传 `exchange.py export` 生成的答卷 ZIP。测试端保留本地用量、运行记录和会话，以便排查。提交前可另行登记 ZIP 的 SHA-256。

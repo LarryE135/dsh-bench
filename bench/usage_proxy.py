@@ -9,7 +9,7 @@
 DSH 的 DeepSeek 适配器走 Anthropic Messages 协议，默认地址 https://api.deepseek.com/anthropic；
 公共覆盖层 overlays/common.patch.yml 把它改成 http://127.0.0.1:<端口>/anthropic，请求就先经过这里。
 runner 每跑一道题前会 POST /__tag 设置“当前题号”，日志里每行都带这个标签。
-只用标准库，Windows/macOS/Linux 都能跑。一个臂一个端口、一个代理进程，臂内题目串行，所以标签不会串。
+每份作答另有一次性 URL 前缀，切换标签后旧前缀失效，前缀不转发给上游。
 """
 import argparse, base64, hmac, http.client, json, os, secrets, ssl, sys, threading, time
 import zlib
@@ -141,6 +141,10 @@ def split_upstream(upstream, auth=None):
 def _init_server(srv, log, error_marker=None):
     srv.log = log; srv.tag = None; srv.upstream_auth = None
     srv.dropped = 0; srv.tag_rejected = 0
+    srv.binding = None
+    srv.draining = False
+    srv.active = 0
+    srv.idle = threading.Condition()
     # _fatal_pending 立即阻断新请求；fatal 在错误标记落盘后才对外可见，
     # 避免观察者（测试/外层 runner）看到 fatal=True 却读到空标记的竞态。
     srv.log_errors = 0; srv.fatal = False; srv._fatal_pending = False; srv.unwritten_records = []
@@ -284,15 +288,46 @@ class H(BaseHTTPRequestHandler):
                 body = json.loads(raw or b"{}")
             except ValueError:
                 body = {}
-            self.server.tag = body.get("tag") if isinstance(body, dict) else None
+            tag = body.get("tag") if isinstance(body, dict) else None
+            route = body.get("route") if isinstance(body, dict) else None
+            if tag and (not isinstance(route, str) or not route.startswith("/") or len(route) != 33):
+                self.send_error(400, "missing per-attempt route")
+                return
+            self.server.binding = (tag, route)
+            self.server.tag = tag
             self.send_response(204); self.send_header("Content-Length", "0"); self.end_headers(); return
-        self._forward("POST")
+        self._serve("POST")
 
     def do_GET(self):
         if self.path == "/__health":
             b = json.dumps({"ok": True}).encode()  # 不回当前标签：被测进程不该知道自己的记账 ID
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
-        self._forward("GET")
+        if self.path == "/__accounting":
+            token = getattr(self.server, "tag_token", None)
+            if not token or not hmac.compare_digest(self.headers.get("X-Tag-Token", ""), token):
+                self.send_error(403)
+                return
+            b = json.dumps(drain(self.server), ensure_ascii=True).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
+        self._serve("GET")
+
+    def _serve(self, method):
+        srv = self.server
+        with srv.idle:
+            if srv.draining:
+                self.send_error(503)
+                return
+            srv.active += 1
+        try:
+            self._forward(method)
+        finally:
+            with srv.idle:
+                srv.active -= 1
+                srv.idle.notify_all()
 
     def _forward(self, method):
         if getattr(self.server, "fatal", False) or getattr(self.server, "_fatal_pending", False):
@@ -306,6 +341,14 @@ class H(BaseHTTPRequestHandler):
                 pass
             return
         tag = self.server.tag  # 读取请求体可能阻塞，期间槽的标签可能已切换。
+        binding = getattr(self.server, "binding", None)
+        if binding is not None:
+            tag, route = binding  # tag 和路径必须来自同一快照；清除后也不再接受无前缀请求。
+            if not tag or not route or not self.path.startswith(route + "/"):
+                self.close_connection = True
+                self.send_error(403, "inactive attempt")
+                return
+            self.path = self.path[len(route):]
         up = urlsplit(self.server.upstream)
         n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n) if n else None
         cls = http.client.HTTPSConnection if up.scheme == "https" else http.client.HTTPConnection
@@ -402,6 +445,15 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 self.server.dropped = getattr(self.server, "dropped", 0) + 1
 
+def drain(srv, timeout=10):
+    """Stop accepting forwards and collect failures even if the marker volume is unwritable."""
+    with srv.idle:
+        srv.draining = True
+        srv.idle.wait_for(lambda: srv.active == 0, timeout=timeout)
+        return {k: getattr(srv, k) for k in ("active", "dropped", "tag_rejected", "log_errors",
+                                            "last_log_error", "unwritten_records")}
+
+
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # Windows 上地址复用 = 允许两个进程抢同一端口，必须关掉
     daemon_threads = True
@@ -412,7 +464,7 @@ class Server(ThreadingHTTPServer):
 
 
 def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, extra_headers=None, tag_token=None,
-          error_marker=None, upstream_auth=None):
+          error_marker=None, upstream_auth=None, scoped=False):
     """在后台线程里起一个代理（bench.py 用）。每个代理有自己的“当前题号”，互不串。返回 server，用完调 shutdown()。
     tag_token：/__tag 必须带 X-Tag-Token 头（None = 自动生成一个，放在 srv.tag_token 上给 runner 用）。
     审计 RT-07：启动前先验证用量日志可写，不可写直接抛 OSError 拒绝启动（在付费之前）。"""
@@ -422,6 +474,8 @@ def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, ex
     _init_server(srv, log, error_marker=error_marker)
     srv.upstream = safe_upstream; srv.upstream_auth = upstream_auth
     srv.tag_token = tag_token or secrets.token_hex(16)
+    if scoped:
+        srv.binding = (None, None)  # runner 模式在第一份答卷之前也必须拒绝转发
     srv.inject_usage = inject_usage; srv.extra_headers = dict(extra_headers or {})
     try:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -459,6 +513,8 @@ if __name__ == "__main__":
     srv = Server((a.bind, a.port), H); _init_server(srv, a.log, error_marker=a.error_marker)
     srv.upstream = safe_upstream; srv.upstream_auth = upstream_auth
     srv.tag_token = os.environ.get(a.tag_token_env) if a.tag_token_env else None
+    if a.tag_token_env:
+        srv.binding = (None, None)
     if a.tag_token_env and not srv.tag_token:
         raise SystemExit(f"环境变量 {a.tag_token_env} 为空：拒绝在不鉴权的情况下开代理")
     srv.inject_usage = a.inject_usage

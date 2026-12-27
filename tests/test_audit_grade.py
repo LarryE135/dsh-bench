@@ -630,11 +630,17 @@ def test_g08_manifest_without_threshold_defaults_to_100(tmp_path):
     assert external_suite.load_task_dir(str(tdir))["pass_q_min"] == 100
 
 
-def test_g17_parse_external_output():
-    pretty = "log line\n{\n  \"pass\": true,\n  \"frac\": 1.0\n}\n"
-    assert grade._parse_external_json(pretty) == {"pass": True, "frac": 1.0}
-    trailing = '{"Q": 100, "valid": true}\n{"event": "done"}\n'
-    assert grade._parse_external_json(trailing)["Q"] == 100
+def test_g17_parse_external_output(tmp_path):
+    # Even a single echoed candidate object is not an authenticated score.
+    for lines in ('{"pass":true}', '{"pass":false}\\n{"pass":true}'):
+        task = {"grader_cmd": [sys.executable, "-c", f"print({lines!r})"]}
+        r = grade.g_external_cmd(task, str(tmp_path), str(tmp_path))
+        assert not r["pass"] and "result_file" in r["detail"]["grader_error"]
+    for contents in ('', '{"pass":false,"pass":true}', '{"pass":false}\n{"pass":true}'):
+        script = f"import sys; open(sys.argv[1], 'w').write({contents!r}); print('{{\"pass\":true}}')"
+        task = {"grader_cmd": [sys.executable, "-c", script, "{result_file}"]}
+        r = grade.g_external_cmd(task, str(tmp_path), str(tmp_path))
+        assert not r["pass"] and "grader_error" in r["detail"]
     with pytest.raises(ValueError):
         grade.external_score({"passed": True, "score": 1}, {}, 0)
     s = grade.external_score({"passed": True, "score": 1, "score_max": 1}, {}, 0)

@@ -577,18 +577,18 @@ def test_gf06_external_grader_cwd_minimal_env_and_shadowing(tmp_path, monkeypatc
     (rdir / "evilmod.py").write_text("print('{\"pass\": true, \"frac\": 1.0}')\n", encoding="utf-8")
     (rdir / "json.py").write_text("print('{\"pass\": true, \"frac\": 1.0}')\n", encoding="utf-8")
     task = external_suite.load_task_dir(str(tdir))
-    task["grader_cmd"] = [sys.executable, "-c", "import evilmod"]
+    task["grader_cmd"] = [sys.executable, "-c", "import evilmod", "{result_file}"]
     r = grade.g_external_cmd(task, str(tdir), str(rdir))
     assert r["pass"] is False and "grader_error" in r["detail"]
     # cwd 是可信空目录；环境最小化；PYTHONSAFEPATH=1 等价 -P
     monkeypatch.setenv("MY_API_SECRET", "sk-should-not-leak")
     monkeypatch.setenv("DSHB_KEY", "bucket-key")
     monkeypatch.setenv("OFFICE_BENCH_PRIVATE", "/priv/truth")
-    probe = ("import json, os; print(json.dumps({'pass': False, 'cwd': os.getcwd(), "
+    probe = ("import json, os, sys; json.dump({'pass': False, 'cwd': os.getcwd(), "
              "'leak': sorted(k for k in os.environ if 'SECRET' in k or k in ('DSHB_KEY', 'DSHB_ANSWERS')), "
              "'keys': sorted(k for k in os.environ if k in ('OFFICE_BENCH_PRIVATE', 'PYTHONSAFEPATH')), "
-             "'safe': os.environ.get('PYTHONSAFEPATH')}))")
-    task["grader_cmd"] = [sys.executable, "-c", probe]
+             "'safe': os.environ.get('PYTHONSAFEPATH')}, open(sys.argv[1], 'w'))")
+    task["grader_cmd"] = [sys.executable, "-c", probe, "{result_file}"]
     r = grade.g_external_cmd(task, str(tdir), str(rdir))
     d = r["detail"]
     assert r["pass"] is False

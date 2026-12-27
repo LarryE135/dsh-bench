@@ -4,12 +4,14 @@
 
 主机需要 Python 3.9+。默认使用 Docker。先联网安装依赖和构建镜像，也可以在其他主机构建并用 `docker save`、`docker load` 搬运。评分时无需模型服务。若已有装好 Python 和 openpyxl 的可信镜像，可使用 `--image 镜像名`，报告会记录其镜像 ID。
 
+先对照可信来源的 `SHA256SUMS.txt` 核对下载包，再在全新解压的目录中运行 `verify`。请把虚拟环境、交卷 ZIP 和评分结果放在包目录外。校验会拒绝清单外的文件、目录和链接。
+
 ```sh
+python -I -B bench/exchange.py verify
 python -m pip install -r requirements.txt
-python bench/exchange.py verify
 docker build -t localhost/dsh-grader:1 docker
-python bench/exchange.py score mini.zip --check
-python bench/exchange.py score mini.zip --out scores.json
+python bench/exchange.py score ../mini.zip --check
+python bench/exchange.py score ../mini.zip --out ../scores.json
 ```
 
 `--check` 只核验版本、提交、题单、公开题目指纹、遍次和交付物摘要，不执行代码。正式评分复用原判分器，默认在禁用网络的一次性容器中运行提交的程序。没有 Docker 时不会自动改在宿主机执行。仅对已经审阅、可信的本地答卷可以显式使用 `--host`，这会直接在宿主机执行提交代码。

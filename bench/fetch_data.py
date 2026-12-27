@@ -6,7 +6,7 @@ C-Eval 是 CC BY-NC-SA 4.0（再分发要同协议、还不能商用），LCB �
 要复核或复现全量题单，就在自己机器上抓一次 —— 抓取与使用都发生在你本地，没有再分发，
 许可义务自然落在你自己的使用范围里。
 
-只用标准库：走 HuggingFace 的 datasets-server rows 接口取行，不需要 pandas / pyarrow。
+从 Hugging Face 指定修订下载经过校验的 Parquet 文件。仅本工具需要 pip install duckdb。
 
 用法：
     python bench/fetch_data.py --provider ceval            # 抓取 + 重建到 tasks/
@@ -15,7 +15,7 @@ C-Eval 是 CC BY-NC-SA 4.0（再分发要同协议、还不能商用），LCB �
 抓完重打答案包（新题的答案在本地生成，仓库里的 _answers.bin 不含它们）：
     python bench/answers.py pack tasks && python bench/check_tasks.py
 """
-import argparse, hashlib, json, os, sys, urllib.parse, urllib.request
+import argparse, hashlib, json, os, re, sys, tempfile, time, urllib.request
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -25,40 +25,41 @@ for _s in (sys.stdout, sys.stderr):
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPSTREAM = os.path.join(ROOT, "manifest", "upstream.json")
-ROWS_API = "https://datasets-server.huggingface.co/rows"
 
 
-def _json(url, tries=4):
-    """datasets-server 的 rows 接口会间歇性 502，退避重试（实测一次抓取里能碰上两次）。"""
-    import time
-    last = None
+def _download(url, tries=4):
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "dsh-bench-fetch/1"})
-            with urllib.request.urlopen(req, timeout=180) as r:
-                return json.loads(r.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001
-            last = e
+            req = urllib.request.Request(url, headers={"User-Agent": "dsh-bench-fetch/2"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read(8 << 20)
+        except OSError as ex:
+            if i + 1 == tries:
+                raise SystemExit(f"取数据失败（共 {tries} 次）：{ex}") from ex
             time.sleep(2 * (i + 1))
-    raise SystemExit(f"  取数据失败（已重试 {tries} 次）：{last}")
 
 
-def _rows(dataset, config, split, want_ids=None, page=100):
-    """按页取行，直到取完整个 split（或已拿到想要的 id）。"""
-    out, off = [], 0
-    while True:
-        q = urllib.parse.urlencode({"dataset": dataset, "config": config, "split": split,
-                                    "offset": off, "length": page})
-        j = _json(f"{ROWS_API}?{q}")
-        batch = [r["row"] for r in j.get("rows", [])]
-        out += batch
-        off += len(batch)
-        total = j.get("num_rows_total") or 0
-        if not batch or off >= total:
-            break
-        if want_ids and set(want_ids) <= {int(r["id"]) for r in out}:
-            break
-    return out
+def _rows(pv, subject):
+    revision = pv["revision"]
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise SystemExit("需要完整的上游提交号")
+    expected = pv["val_parquet_sha256"][subject]
+    url = (f"https://huggingface.co/datasets/{pv['dataset']}/resolve/{revision}/"
+           f"{subject}/val-00000-of-00001.parquet")
+    try:
+        import duckdb
+    except ImportError:
+        raise SystemExit("读取固定版本的 C-Eval 需要 python -m pip install duckdb")
+    data = _download(url)
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise SystemExit(f"{subject}: 上游 Parquet 文件摘要不符")
+    with tempfile.TemporaryDirectory() as d, duckdb.connect() as db:
+        path = os.path.join(d, "val.parquet")
+        with open(path, "wb") as f:
+            f.write(data)
+        res = db.execute("SELECT * FROM read_parquet(?)", [path])
+        keys = [desc[0] for desc in res.description]
+        return [dict(zip(keys, row)) for row in res.fetchall()]
 
 
 def _task_json_hash(tid, meta):
@@ -76,10 +77,10 @@ def fetch_ceval(pv, tasks, check=False):
     by_subj = {}
     for t in tasks:
         by_subj.setdefault(t["subject"], []).append(t)
-    bad = []
+    bad, ready = [], []
     for subj, items in sorted(by_subj.items()):
         want = {int(t["row_id"]) for t in items}
-        rows = {int(r["id"]): r for r in _rows(pv["dataset"], subj, "val", want_ids=want)}
+        rows = {int(r["id"]): r for r in _rows(pv, subj)}
         print(f"  {subj}: 取到 {len(rows)} 行，需要 {len(want)} 道")
         for t in sorted(items, key=lambda x: x["task_id"]):
             r = rows.get(int(t["row_id"]))
@@ -95,9 +96,14 @@ def fetch_ceval(pv, tasks, check=False):
                 bad.append((t["task_id"], "重建出来的题面与仓库里记录的哈希不一致"
                                           f"（记录 {t['task_json_sha256'][:12]}，实得 {h[:12]}）——上游数据可能变了"))
                 continue
-            if not check:
-                B.write_task(os.path.join(ROOT, "tasks"), t["task_id"], meta,
-                             hidden_files={"answer.json": json.dumps({"answer": r["answer"]})})
+            answer = json.dumps({"answer": r["answer"]})
+            if hashlib.sha256(answer.encode("utf-8")).hexdigest() != t["answer_json_sha256"]:
+                bad.append((t["task_id"], "隐藏答案文件摘要不符"))
+                continue
+            ready.append((t["task_id"], meta, answer))
+    if not check and not bad:
+        for tid, meta, answer in ready:
+            B.write_task(os.path.join(ROOT, "tasks"), tid, meta, hidden_files={"answer.json": answer})
     return bad
 
 

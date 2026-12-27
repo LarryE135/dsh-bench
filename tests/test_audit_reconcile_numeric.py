@@ -150,7 +150,7 @@ def test_ds11_in_margin_clipped_simulation_is_labelled_power(tmp_path):
         for rep in range(100):
             samples.append({"arm": "std", "task_id": f"T{i}", "task_sha": "v1", "rep": rep, "rid": f"{i}-{rep}",
                             "ts": rep + 1, "graded_at": rep + 1, "status": "ok", "graded": True,
-                            "frac": 0, "pass": False})
+                            "frac": 0, "pass": False, "unverified": False, "resampled": 0})
     f.write_text("".join(json.dumps(x) + "\n" for x in samples), encoding="utf-8")
     p = subprocess.run([sys.executable, "-X", "utf8", str(BENCH / "sample_size.py"), "--pre", str(f), "--sims", "4000"],
                        capture_output=True, encoding="utf-8", errors="replace", timeout=60)

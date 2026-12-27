@@ -80,7 +80,7 @@ def test_grade_runs_lines_and_replace_survive_truncated_multibyte_tail(tmp_path)
 
 
 def test_analyze_reads_truncated_results_usage_and_pre(tmp_path):
-    recs = [_row(a, f"know-mmlupro-{9100 + i}") for a in ("std", "ptc") for i in range(3)]
+    recs = [_row(a, f"know-mmlupro-{9100 + i}", unverified=False, resampled=0) for a in ("std", "ptc") for i in range(3)]
     _rows(tmp_path / "results_all.jsonl", recs, tail=TRUNCATED_TAIL)
     _rows(tmp_path / "usage_std_r0.jsonl", [{"tag": recs[0]["tag"], "status": 200, "dur_s": 1.0,
                                              "prompt_tokens": 100, "completion_tokens": 5}], tail=TRUNCATED_TAIL)

@@ -674,6 +674,10 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   function fmt(v, d = 1) {
     return typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "-";
   }
+  function fmtP(v) {
+    if (typeof v !== "number") return "-";
+    return v > 0 && v < .001 ? v.toPrecision(3) : fmt(v, 3);
+  }
   function fmtSigned(v, d = 1) {
     return typeof v === "number" && Number.isFinite(v) ? (v >= 0 ? "+" : "") + v.toFixed(d) : "-";
   }
@@ -751,7 +755,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     },
     {
       label: "最高相对正确率 Δ",
-      value: bestPaired ? `${fmtSigned(bestPaired.delta_pp, 1)} 分` : "-",
+      value: bestPaired ? `${bestPaired.delta_display ?? fmtSigned(bestPaired.delta_pp, 1)} 分` : "-",
       sub: bestPaired ? `${bestPaired.arm} vs ${BASE} · 非劣效：${bestPaired.non_inferior}` : (rankable ? "尚无配对臂" : "覆盖不同，不作排名"),
     },
     {
@@ -810,17 +814,17 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       return [
         p.arm,
         `${p.n_items} (${p.n_clusters})`,
-        fmtSigned(p.delta_pp, 1),
-        `[${fmtSigned(p.item_ci[0], 1)}, ${fmtSigned(p.item_ci[1], 1)}]`,
-        `[${fmtSigned(p.cluster_ci[0], 1)}, ${fmtSigned(p.cluster_ci[1], 1)}]`,
+        p.delta_display ?? fmtSigned(p.delta_pp, 1),
+        p.item_ci_display ?? `[${fmtSigned(p.item_ci[0], 1)}, ${fmtSigned(p.item_ci[1], 1)}]`,
+        p.cluster_ci_display ?? `[${fmtSigned(p.cluster_ci[0], 1)}, ${fmtSigned(p.cluster_ci[1], 1)}]`,
         el("span", { class: `badge ${niCls}`, text: niText }),
-        `${p.mcnemar_b}/${p.mcnemar_c}, p=${fmt(p.mcnemar_p, 3)}`,
+        `${p.mcnemar_b}/${p.mcnemar_c}, p=${p.mcnemar_p_display ?? fmtP(p.mcnemar_p)}`,
         p.cost_n_items ?? "-",
-        `${fmt(p.tok_ratio, 2)} [${fmt(p.tok_ci[0], 2)}, ${fmt(p.tok_ci[1], 2)}]`,
-        `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
-        fmt(p.cost_nocache_ratio, 2),
+        p.tok_display ?? `${fmt(p.tok_ratio, 2)} [${fmt(p.tok_ci[0], 2)}, ${fmt(p.tok_ci[1], 2)}]`,
+        p.cost_display ?? `${fmt(p.cost_ratio, 2)} [${fmt(p.cost_ci[0], 2)}, ${fmt(p.cost_ci[1], 2)}]`,
+        p.cost_nocache_display ?? fmt(p.cost_nocache_ratio, 2),
         p.wall_n_items ?? "-",
-        fmt(p.wall_ratio, 2),
+        p.wall_display ?? fmt(p.wall_ratio, 2),
         (p.power?.skipped ? "样本太小" : fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2)),
       ];
     });
@@ -857,7 +861,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     "各臂运行总览",
     ["臂", "次数", "正确率", "记账覆盖", "命中 tok", "普通输入 tok", "5 分钟写入 tok", "1 小时写入 tok", "输出 tok", `费用 ${CUR}`, "耗时 h", "工具调用", "API 请求", `单对费用 ${CUR}`, "输出占比"],
     (DATA.overview || []).map(o => [
-      o.arm, o.n, `${fmt(o.acc_pct, 1)}%`, `${o.usage_ok ?? o.n}/${o.n}`,
+      o.arm, o.n, o.acc_display ?? `${fmt(o.acc_pct, 1)}%`, `${o.usage_ok ?? o.n}/${o.n}`,
       fmtTokM(o.hit_m), fmtTokM(o.miss_m), fmtTokM(o.write_5m_m), fmtTokM(o.write_1h_m), fmtTokM(o.out_m),
       fmtCostCov(o.cost, 2, o), o.wall_ok < o.n ? `- (${o.wall_ok}/${o.n})` : fmt(o.wall_h, 2), o.tool_calls, o.requests,
       fmtCostCov(o.cost_per_correct, 4, o),
@@ -932,7 +936,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const dg = (DATA.diagnostics || {})[o.arm] || {};
     return {
       arm: o.arm,
-      acc: o.acc_pct,
+      acc: o.acc_pct, accDisplay: o.acc_display ?? `${fmt(o.acc_pct, 1)}%`,
       cost: typeof o.cost === "number" && Number.isFinite(o.cost) ? o.cost : null,
       cost_partial: !!o.cost_partial,
       usage_ok: o.usage_ok ?? (o.n - (o.usage_missing || 0)),
@@ -1049,14 +1053,14 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const showDetail = p => {
       const onF = frontier.some(f => f.arm === p.arm) ? "（Pareto 非支配前沿）" : "";
       const costStr = p.cost == null ? "-" : `${CUR}${fmt(p.cost, 2)}${p.cost_partial ? ` (已知 ${p.usage_ok}/${p.n})` : ""}`;
-      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${fmt(p.acc, 1)}%（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${fmt(p.wall_h, 2)}h｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
+      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${p.accDisplay}（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${fmt(p.wall_h, 2)}h｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
     };
 
     const placedLabels = [];
     for (const p of plotPts) {
       const cx = sx(p[paretoX]), cy = sy(p.acc);
       const onF = frontier.some(f => f.arm === p.arm);
-      const g = svgEl("g", { tabindex: "0", role: "button", "aria-label": `${p.arm}: 正确率 ${fmt(p.acc, 1)}%`, style: "cursor:pointer" });
+      const g = svgEl("g", { tabindex: "0", role: "button", "aria-label": `${p.arm}: 正确率 ${p.accDisplay}`, style: "cursor:pointer" });
       if (onF) {
         g.appendChild(svgEl("circle", { cx, cy, r: 12, fill: "none", stroke: armColors[p.arm], "stroke-width": 1.6, opacity: 0.55 }));
       }
@@ -1069,7 +1073,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       placedLabels.push({ x: cx, y: ly });
       const lx = cx > W - mr - 120 ? cx - 11 : cx + 11;
       const anchor = cx > W - mr - 120 ? "end" : "start";
-      g.appendChild(svgEl("text", { x: lx, y: ly, "text-anchor": anchor, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${p.arm} (${fmt(p.acc, 1)}%)`));
+      g.appendChild(svgEl("text", { x: lx, y: ly, "text-anchor": anchor, fill: "var(--text)", "font-size": 12, "font-weight": 600 }, `${p.arm} (${p.accDisplay})`));
       g.addEventListener("click", () => showDetail(p));
       g.addEventListener("focus", () => showDetail(p));
       g.addEventListener("mouseenter", () => showDetail(p));
@@ -1150,7 +1154,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
       // 若有 scorecard 的 Δ 置信区间，额外绘制相对基准分差 + 非劣效红线图
       if (SC && SC.delta && Object.keys(SC.delta).length) {
-        const dArms = Object.keys(SC.delta).filter(a => labels.some(l => SC.delta[a] && SC.delta[a][l]));
+        const dArms = Object.keys(SC.delta).filter(a => labels.some(l => Array.isArray(SC.delta[a]?.[l]?.[1])));
         if (dArms.length) {
           const margin = Number(META.margin ?? 5);
           const allVals = [-margin, 0];
@@ -1207,7 +1211,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
             const cs = typeof x.cost === "number" && Number.isFinite(x.cost)
               ? (x.cost_partial ? `${fmt(x.cost, 2)} (${x.usage_ok}/${x.n})` : fmt(x.cost, 2))
               : "-";
-            return `${fmt(x.acc_pct, 1)}% / ${cs}`;
+            return `${x.acc_display ?? (fmt(x.acc_pct, 1) + "%")} / ${cs}`;
           })
         ])
       ));

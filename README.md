@@ -154,16 +154,20 @@ python bench/bench.py stage1 --suite v1-core --plan
 # 方式 A（推荐）：先在 config.json 配好 external_grader_cmd（或设 "grading": "manual"），再跑 stage1 + grade：
 ./run.sh stage1 --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --plan  # 核准后换成 --max-new N
 # 方式 B：已做过结构校验时，可用以下命令指定私有真值判分器并备份、重评；只在可信环境中使用 --host：
-./run.sh grade --host --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/score_one.py --private-root $OFFICE_BENCH_PRIVATE/v5/gold --task-id {task_id} --deliverables {deliverables}"
+./run.sh grade --host --runs runs --regrade --suite-dir ../dsh-flash-presets/benchmarks/office/base-v1 --grader-cmd "python3 $OFFICE_BENCH_PRIVATE/v5/adapter.py --private-root {private_root}/v5/gold --task-id {task_id} --deliverables {deliverables} --result-file {result_file}"
 ```
 
+示例中的 `adapter.py` 由评分方提供。适配器必须将唯一的成绩 JSON 写入 `{result_file}`，标准输出仅用作日志。判分脚本、私有数据请放在独立目录中。外部套件不能自带 `leak_allow.json`。[外部判分接口与缓存规则](docs/technical.md#external-grader)说明了旧判分器的迁移方法。
+
 `stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。`--suite` 是固定清单，默认 `stage1` 用当前 `role=main`（校准后可不同）。按套件、批次或外部目录运行时，`report` 请带相同选择参数。
+
+**从 v1.4.0 迁移到审计修订版**。重新执行 `setup`，再用 `--plan` 确认复用范围。评分指纹已更新。备份后，可用 `python bench/bench.py grade --runs runs --regrade` 对内置题的已保存答卷统一重评。需要沿用预跑时对 `runs_pre` 同样处理，再生成报告和基线。重评无需重新调用模型。分机答卷仍需使用对应提交的评分包。[审计复核记录](docs/audit-v1.4.0.md)列出了变更范围和验证结果。
 
 **1.3.2 的迁移**：从原始 1.3.1 升级时，首轮审计的 `grade.py` 更新会改变 `grading_id`。本轮相对 `20889f8` 没有改动判分器。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
 
 Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的容器内评分。使用外部判分器时，设置 `"manual"` 并对可信答卷显式执行 `grade --host`。判分故障后，修复评分环境并再次执行 `grade` 即可补评。
 
-内置题库的 `calibrate` 使用 `base_arm` 在所选实验中与当前题目指纹匹配的成绩。已开始预跑的题需收齐 `pre_repeats` 个重复号。外部套件沿用自己的选题流程。
+内置题库的 `calibrate` 使用 `base_arm` 在所选实验中与当前题目指纹匹配的成绩。已开始预跑的题需收齐 `pre_repeats` 个重复号。未验证、重抽、质量标记缺失或存在冲突的预跑记录会阻止校准、样本量估计和难度加权。外部套件沿用自己的选题流程。
 
 完整命令：`doctor · setup · smoke · pre · stage1 · stage2 · grade · report · interim · status · suites · snapshot · manifest · leakcheck · retry · forget · calibrate · gpqa`（所有命令均支持全局 `--config <路径>`）。
 
@@ -225,7 +229,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 | `pricing_cny_per_mtok` | 计价口径（元/百万 token），一律按高峰价从 token 重算 |
 | `provider_retry` / `adaptive_slots` | 供应商 503/429 时的重试、熔断探测、错误率高时自动降并发 |
 | `reasoning_effort` / `reasoning_efforts` | 固定推理档位。`null`（默认）= 不固定，跑在 provider/网关默认档，运行记录与报告头写「provider 默认档」；填了（如 `"high"`）同时写进 `agent-default-model.config.reasoningEffort` 和模型条目的 `reasoningEfforts` 声明（deepseek 路线只写前者），并进入实验 id。`reasoning_efforts` 是模型条目声明的可用档位列表，`null` 时只声明 `reasoning_effort` 本身 |
-| `docker_home_mount` | docker 模式下 DSH_HOME 怎么进容器：`profile-ro`（默认）只把这一臂的 profile 只读挂进去，`DSH_HOME` 本身是 tmpfs，别的臂的 profile 与凭据文件不进容器；`rw` 退回旧行为（整个 DSH_HOME 可写挂载） |
+| `docker_home_mount` | 默认 `profile-ro` 只读挂载当前臂的 profile，`DSH_HOME` 使用 tmpfs。诊断模式 `rw` 仅允许当前 profile 可写，`setup` 和作答均需显式添加 `--unverified`。挂载方式计入实验标识 |
 | `failure_rate_warn_pp` | 阶段对账时各臂 timeout/exitN 比例相差超过多少个百分点就提示（默认 10，只提示不判失败） |
 | `grade_time_scale` | 编程题判分时限的机器系数（默认 `null` = 1）；先用 `python bench/grade.py --calibrate` 在本机测出建议值。≠1 时写进 grading_id |
 
@@ -376,7 +380,9 @@ C-Eval Hard 子集的 8 道题是 **CC BY-NC-SA 4.0**（非商用 + 相同方式
 仓库里只留 `manifest/upstream.json`——数据集、修订号、逐题 `source_id` 与内容哈希；要跑就抓回本地：
 
 ```bash
-python bench/fetch_data.py --provider ceval   # 抓取 + 重建，并校验哈希（确认还是同一道题）
+python -m pip install duckdb                  # 仅抓取时需要
+python bench/fetch_data.py --provider ceval --check  # 核对固定修订的原文件、题面、答案，不写入题库
+python bench/fetch_data.py --provider ceval   # 全部校验通过后写入 tasks/
 python bench/answers.py pack tasks            # 答案在本地生成，不来自仓库
 python bench/check_tasks.py                   # 抓回后会提示「已本地抓回，别提交」
 ```

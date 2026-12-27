@@ -306,11 +306,11 @@ def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
     return out + [run]
 
 
-def base_url(cfg, port, docker):
+def base_url(cfg, port, docker, route=""):
     # 模型请求先经过本机记账代理：deepseek 走 /anthropic，其余通用路线直连代理根路径
     host = f"px{port}:8080" if docker else f"127.0.0.1:{port}"
     spec = provider_spec(cfg)
-    return f"http://{host}{spec['proxy_path_prefix']}"
+    return f"http://{host}{route}{spec['proxy_path_prefix']}"
 
 
 def clean_env(cfg, home, rx):
@@ -833,15 +833,24 @@ def docker_cli_env(cfg, env):
     return out
 
 
+def home_mount_mode(cfg):
+    mode = cfg.get("docker_home_mount", "profile-ro")
+    if mode not in ("profile-ro", "rw"):
+        raise SystemExit("docker_home_mount 只能是 profile-ro 或 rw")
+    return mode
+
+
 def docker_home_mounts(cfg, prof):
     """审计 R-14：默认只把这一臂的 profile 只读挂进去（DSH_HOME 本身是容器内的临时目录），
     别的臂的 profile、.credentials.yaml / .env 都不在容器里。会话与存储本来就重定向到 /srv/x。
-    docker_home_mount=rw 退回旧行为（整个 DSH_HOME 可写挂载），只在某个 DSH 版本运行时必须写 profile 时用。"""
+    rw 仅用于需要写入当前 profile 的诊断作答，仍隔离其它 profile。"""
     home = dsh_home(cfg, docker=True)
-    if str(cfg.get("docker_home_mount") or "profile-ro").lower() == "rw":
-        return ["-v", f"{home}:{C_HOME}"]
+    mode = home_mount_mode(cfg)
+    if mode == "rw" and not cfg.get("_unverified"):
+        raise SystemExit("可写的 docker_home_mount=rw 仅限显式 --unverified 诊断")
+    access = "rw" if mode == "rw" else "ro"
     return ["--tmpfs", f"{C_HOME}:rw,mode=1777",
-            "-v", f"{os.path.join(home, 'profiles', prof)}:{C_HOME}/profiles/{prof}:ro"]
+            "-v", f"{os.path.join(home, 'profiles', prof)}:{C_HOME}/profiles/{prof}:{access}"]
 
 
 def docker_cmd(cfg, rid, prof, wdir, sdir, patches, env, prompt, javascript=False, net=None):

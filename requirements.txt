@@ -8,5 +8,6 @@ matplotlib>=3.7,<4      # 评分卡画图（可选：不画图可以不装）
 zstandard>=0.22,<1; python_version < "3.14"  # 读取 DSH 多帧压缩会话
 
 # 只有「重新从公开数据集构建题库」才需要（tools/build_public.py / tools/build_hard2.py）
+# duckdb  # bench/fetch_data.py 读取固定修订的 C-Eval Parquet 文件
 # pandas>=2
 # ijson>=3

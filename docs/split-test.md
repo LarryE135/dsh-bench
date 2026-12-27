@@ -2,14 +2,16 @@
 
 只在测试机解压本包。请将评分包、完整包和历史答卷放在被测进程无法读取的位置。本包没有答案、参考解或判分器。测试机需要 Python 3.9+、Node.js 20+、npm、DSH CLI 与相应的模型凭据。建议在测试目录外创建 Python 虚拟环境。Windows 可使用 `python -X utf8`。
 
+先对照可信来源的 `SHA256SUMS.txt` 核对下载包，再在全新解压的目录中运行 `verify`。请把虚拟环境、交卷 ZIP 和评分结果放在包目录外。校验会拒绝清单外的文件、目录和链接。
+
 ```sh
+python -I -B bench/exchange.py verify
 python -m pip install -r requirements.txt
-python bench/exchange.py verify
 python bench/bench.py suites
 python bench/bench.py doctor
 ```
 
-首次运行 `doctor` 会生成 `config.json`。默认用 DeepSeek 官方接口和 `DEEPSEEK_API_KEY`。请根据实际服务调整模型、供应商和推理档位，密钥通过环境变量提供。默认 `std` 单臂、单遍、单槽。保留 `grading=manual`。若默认端口被占用，修改 `arms.std.proxy_port` 后重跑体检。
+首次运行 `doctor` 会生成 `config.json`。此后作答和导出会自动复核发行文件，允许测试包根目录多出 `config.json`、`runs/` 和 `runs_pre/`。请保留已有账本，重新执行严格的 `verify` 时使用新的解压目录。默认用 DeepSeek 官方接口和 `DEEPSEEK_API_KEY`。请根据实际服务调整模型、供应商和推理档位，密钥通过环境变量提供。默认 `std` 单臂、单遍、单槽。保留 `grading=manual`。若默认端口被占用，修改 `arms.std.proxy_port` 后重跑体检。
 
 本版在 DSH 0.2.2-rc.5 上验证了 Standard 预设。`setup` 会检查同版出厂配置和本机请求路由，预览不发送付费请求。使用独立测试账号或虚拟机。默认 `env` 模式下被测程序能访问当前账号的文件，`setup` 还会把已有的 DSH 凭据复制到专用目录。不要分享这些目录。
 
@@ -22,7 +24,7 @@ python bench/bench.py pre --suite agent-mini --plan
 
 ```sh
 python bench/bench.py pre --suite agent-mini --max-new 4
-python bench/exchange.py export --suite agent-mini --out mini.zip
+python bench/exchange.py export --suite agent-mini --out ../mini.zip
 ```
 
 要扩展到 8 题，保留原配置和 `runs_pre`，先用 `--plan` 确认只剩 4 份。同一实验下会复用已完成的题。
@@ -30,7 +32,7 @@ python bench/exchange.py export --suite agent-mini --out mini.zip
 ```sh
 python bench/bench.py pre --suite agent-focus --plan
 python bench/bench.py pre --suite agent-focus --max-new 4
-python bench/exchange.py export --suite agent-focus --out focus.zip
+python bench/exchange.py export --suite agent-focus --out ../focus.zip
 ```
 
 换模型、修改插件或变更题目会改变复用条件。配置多遍时请按实际待作答数调整限额。如果本地已有多次实验，导出时用 `--experiment` 指定计划中显示的实验标识。自定义配置时，作答命令把 `--config 路径` 放在 `pre` 前，导出命令放在 `export` 后。

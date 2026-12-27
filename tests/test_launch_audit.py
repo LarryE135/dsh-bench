@@ -525,3 +525,13 @@ def test_calibration_shares_launch_and_selection_locks(trial, monkeypatch, lock_
         lock = integrity.ledger_lock(str(trial.root / lock_name))
     with lock, pytest.raises(SystemExit, match='lock'):
         bench.main()
+
+
+def test_v140_zero_pending_never_builds_periodic_gate(trial, monkeypatch):
+    trial.cfg["provider_probe_s"] = 1.0
+    seed(trial)
+    integrity.append_jsonl(str(trial.out / "usage_x.jsonl"), {"tag": "A", "status": 200, "resp_model": "m"})
+    trial.args.unverified = True
+    trial.args.max_new = 0
+    monkeypatch.setattr(bench, "Gate", lambda *a: pytest.fail("started periodic probes"))
+    assert dispatch(trial) == 0 and not trial.calls
