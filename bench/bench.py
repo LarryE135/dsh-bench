@@ -2493,6 +2493,7 @@ def main():
     commands = ("grade", "forget", "doctor", "setup", "pre", "stage1", "stage2", "interim", "report",
                  "status", "manifest", "gpqa", "calibrate", "smoke", "leakcheck", "retry", "suites", "snapshot", "pilot-report")
     if run_bench.TEST_ONLY:
+        import exchange  # 校验后再载入分包支持的题单。
         commands = ("doctor", "setup", "pre", "leakcheck", "suites")
         ap.description = "DSH-Bench 精简测试包，使用 pre 作答，再用 exchange.py export 导出。"
     for name in commands:
