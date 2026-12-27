@@ -252,119 +252,128 @@ def _flatten_text(val, limit=65536):
     return "\n".join(parts)
 
 
-def _frame_end(zstd, data, start):
-    """Find a complete Zstandard frame before streaming it (stream_reader accepts torn tails)."""
-    if len(data) - start < 4:
-        return None
+def _zstd_frame_end(data, start):
+    """RFC 8878 frame boundary scanner without decompression.
+    Returns end offset when a complete frame is present, None when truncated, or raises ValueError('invalid_zstd')."""
+    rem = len(data) - start
+    if rem < 4:
+        tail = bytes(data[start:])
+        if b"\x28\xb5\x2f\xfd".startswith(tail):
+            return None
+        if tail and 0x50 <= tail[0] <= 0x5F and b"\x2a\x4d\x18".startswith(tail[1:]):
+            return None
+        raise ValueError("invalid_zstd")
     magic = int.from_bytes(data[start:start + 4], "little")
     if 0x184D2A50 <= magic <= 0x184D2A5F:  # skippable frame
-        if len(data) - start < 8:
+        if rem < 8:
             return None
-        return start + 8 + int.from_bytes(data[start + 4:start + 8], "little")
+        end = start + 8 + int.from_bytes(data[start + 4:start + 8], "little")
+        return end if end <= len(data) else None
     if magic != 0xFD2FB528:
         raise ValueError("invalid_zstd")
-    if len(data) - start < 6:
+    offset = start + 4
+    if offset >= len(data):
         return None
-    header = data[start:start + 18]
-    offset = start + zstd.frame_header_size(header)
+    fhd = data[offset]
+    offset += 1
+    if (fhd >> 3) & 1:  # reserved bit must be 0
+        raise ValueError("invalid_zstd")
+    fcs_flag = fhd >> 6
+    single_segment = (fhd >> 5) & 1
+    checksum = (fhd >> 2) & 1
+    dict_flag = fhd & 3
+    if not single_segment:
+        offset += 1  # Window_Descriptor
+    offset += (0, 1, 2, 4)[dict_flag]
+    offset += (1 if single_segment else 0, 2, 4, 8)[fcs_flag]
     if offset > len(data):
         return None
-    checksum = zstd.get_frame_parameters(header).has_checksum
     while offset + 3 <= len(data):
         block = int.from_bytes(data[offset:offset + 3], "little")
         kind = (block >> 1) & 3
-        if kind == 3 or (block >> 3) > 131072:
+        bsize = block >> 3
+        if kind == 3 or bsize > 131072:
             raise ValueError("invalid_zstd")
-        offset += 3 + (1 if kind == 1 else block >> 3)  # RLE stores just one byte
+        offset += 3 + (1 if kind == 1 else bsize)  # RLE stores just one byte
         if block & 1:
-            return offset + (4 if checksum else 0)
+            end = offset + (4 if checksum else 0)
+            return end if end <= len(data) else None
     return None
 
 
 def _read_zstd(path, limit):
-    """Bound input, decoder window and each read. Only commit complete frames."""
+    """Bound input, decoder window and each read. Only commit complete frames; never decompress truncated frames."""
     try:
         from compression import zstd
     except ImportError:
+        zstd = None
         import zstandard
-        with open(path, "rb") as source:
-            raw = source.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("size_limit")
-        pos = 0
-        out = bytearray()
-        decoder = zstandard.ZstdDecompressor(max_window_size=64 << 20)
-        while pos < len(raw):
-            committed = len(out)
-            try:
-                end = _frame_end(zstandard, raw, pos)
-                if end is None or end > len(raw):
-                    return out, "truncated_zstd"
-                with decoder.stream_reader(memoryview(raw)[pos:end]) as reader:
-                    while len(out) < limit:
-                        piece = reader.read(min(limit - len(out), 65536))
-                        if not piece:
-                            break
-                        out.extend(piece)
-                if len(out) == limit:
-                    break  # caller requests max_bytes + 1 to signal overflow
-                pos = end
-            except (zstandard.ZstdError, ValueError):
-                del out[committed:]
-                return out, "invalid_zstd"
-        return out, None
+    raw = bytearray()
     with open(path, "rb") as source:
-        raw = source.read(limit + 1)
+        while len(raw) <= limit:
+            chunk = source.read(min(limit + 1 - len(raw), 65536))
+            if not chunk:
+                break
+            raw.extend(chunk)
     if len(raw) > limit:
         raise ValueError("size_limit")
     mv = memoryview(raw)
     pos = 0
     out = bytearray()
-    opts = {zstd.DecompressionParameter.window_log_max: 26}
-    while pos < len(mv) and len(out) < limit:
-        committed = len(out)
-        try:
-            fsize = zstd.get_frame_size(mv[pos:])
-        except zstd.ZstdError:
-            if len(mv) - pos >= 4:
-                magic = int.from_bytes(mv[pos:pos + 4], "little")
-                if magic != 0xFD2FB528 and not (0x184D2A50 <= magic <= 0x184D2A5F):
-                    return out, "invalid_zstd"
+    if zstd is not None:
+        opts = {zstd.DecompressionParameter.window_log_max: 26}
+        while pos < len(mv) and len(out) < limit:
+            committed = len(out)
+            try:
+                end = _zstd_frame_end(mv, pos)
+            except ValueError:
+                return out, "invalid_zstd"
+            if end is None or end > len(mv):
+                return out, "truncated_zstd"
+            magic = int.from_bytes(mv[pos:pos + 4], "little")
+            if 0x184D2A50 <= magic <= 0x184D2A5F:  # complete skippable frame
+                pos = end
+                continue
             dec = zstd.ZstdDecompressor(options=opts)
             try:
-                chunk = dec.decompress(mv[pos:], max_length=limit - len(out))
+                chunk = dec.decompress(mv[pos:end], max_length=min(limit - len(out), 65536))
                 out.extend(chunk)
                 while not dec.eof and not dec.needs_input and len(out) < limit:
-                    chunk = dec.decompress(b"", max_length=limit - len(out))
+                    chunk = dec.decompress(b"", max_length=min(limit - len(out), 65536))
                     if not chunk:
                         break
                     out.extend(chunk)
                 if len(out) == limit:
-                    break
+                    break  # caller requests max_bytes + 1 to signal overflow
+                if not dec.eof:
+                    del out[committed:]
+                    return out, "truncated_zstd"
+                pos = end
             except zstd.ZstdError:
                 del out[committed:]
                 return out, "invalid_zstd"
-            del out[committed:]
-            return out, "truncated_zstd"
-        if fsize <= 0 or pos + fsize > len(mv):
-            return out, "truncated_zstd"
-        dec = zstd.ZstdDecompressor(options=opts)
+        return out, None
+    decoder = zstandard.ZstdDecompressor(max_window_size=64 << 20)
+    while pos < len(mv) and len(out) < limit:
+        committed = len(out)
         try:
-            frame = mv[pos:pos + fsize]
-            chunk = dec.decompress(frame, max_length=min(limit - len(out), 65536))
-            out.extend(chunk)
-            while not dec.eof and not dec.needs_input and len(out) < limit:
-                chunk = dec.decompress(b"", max_length=min(limit - len(out), 65536))
-                if not chunk:
-                    break
-                out.extend(chunk)
+            end = _zstd_frame_end(mv, pos)
+            if end is None or end > len(mv):
+                return out, "truncated_zstd"
+            magic = int.from_bytes(mv[pos:pos + 4], "little")
+            if 0x184D2A50 <= magic <= 0x184D2A5F:
+                pos = end
+                continue
+            with decoder.stream_reader(mv[pos:end]) as reader:
+                while len(out) < limit:
+                    piece = reader.read(min(limit - len(out), 65536))
+                    if not piece:
+                        break
+                    out.extend(piece)
             if len(out) == limit:
                 break
-            if not dec.eof:
-                del out[committed:]
-                return out, "truncated_zstd"
-            pos += fsize
-        except zstd.ZstdError:
+            pos = end
+        except (zstandard.ZstdError, ValueError):
             del out[committed:]
             return out, "invalid_zstd"
     return out, None

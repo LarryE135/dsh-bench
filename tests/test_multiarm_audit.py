@@ -890,18 +890,24 @@ function el(tag, attrs) { return attrs.text; }
 
 
 def test_v140_single_arm_scorecard_preserves_baseline_ci_unless_conflicted(tmp_path, monkeypatch):
-    sample = [row("std", f"know-{i}", passed=(i % 2 == 0), cluster=f"c{i}") for i in range(10)]
+    sample = [row("std", f"know-{i}", passed=(i % 2 == 0), cluster=f"c{i}", unverified=False, resampled=0, host="linux")
+              for i in range(10)]
     write(tmp_path / "results_all.jsonl", sample)
     monkeypatch.setattr(scorecard, "plot", lambda *args: None)
     monkeypatch.setattr(sys, "argv", ["scorecard.py", "--runs", str(tmp_path), "--out", str(tmp_path / "card")])
     assert scorecard.main() == 0
     card = json.loads((tmp_path / "card.json").read_bytes())
     assert card["result"]["ci"]["std"]["知识问答"] is not None
-    # With a same-timestamp score conflict on std, single-arm baseline CI must be suppressed.
-    write(tmp_path / "results_all.jsonl", sample + [dict(sample[0], **{"pass": not sample[0]["pass"]})])
-    assert scorecard.main() == 0
-    card2 = json.loads((tmp_path / "card.json").read_bytes())
-    assert card2["result"]["ci"]["std"]["知识问答"] is None
+    # Single-arm quality faults (unverified / resampled / score conflict) suppress baseline CI.
+    for mutated in (
+        [dict(sample[0], unverified=True), *sample[1:]],
+        [dict(sample[0], resampled=1), *sample[1:]],
+        [*sample, dict(sample[0], **{"pass": not sample[0]["pass"]})],
+    ):
+        write(tmp_path / "results_all.jsonl", mutated)
+        assert scorecard.main() == 0
+        card2 = json.loads((tmp_path / "card.json").read_bytes())
+        assert card2["result"]["ci"]["std"]["知识问答"] is None
 
 
 def test_v140_three_arm_scorecard_avoids_false_rubric_mismatch_on_clean_pair(tmp_path, monkeypatch):
@@ -925,6 +931,14 @@ def test_v140_three_arm_scorecard_avoids_false_rubric_mismatch_on_clean_pair(tmp
     assert "计划题单有 10 题未能配对" not in b_issues
     assert "20/30" in b_issues
     assert "计划题单有 10 题未能配对" in c_issues
+    # When B has misaligned repeats on tasks outside C's 20-task intersection, the note reports 2/30 (not 0/20).
+    rs_mis = list(rs) + [dict(r, rep=1, rid=r["rid"] + "-r1") for r in rs
+                         if r["arm"] == "B" and r["task_id"] in ("know-28", "know-29")]
+    write(path, rs_mis)
+    assert scorecard.main() == 0
+    card_mis = json.loads((tmp_path / "card.json").read_bytes())
+    notes_txt = "\n".join(card_mis["notes"])
+    assert "2/30" in notes_txt and "有 0/20 道" not in notes_txt
 
 
 def test_v140_calibration_file_requires_quality_attestation_in_sample_size(tmp_path):
@@ -952,12 +966,16 @@ def test_v140_calibration_file_requires_quality_attestation_in_sample_size(tmp_p
     legacy = tmp_path / "legacy.json"
     legacy.write_text(json.dumps({"final": doc["final"], "pilot_passes": doc["pilot_passes"]}), encoding="utf-8")
     cli("sample_size", "--calibration", legacy, "--sims", 20, expected=2)
-    # Tampering pilot_passes invalidates pilot_digest.
-    tampered = json.loads(json.dumps(doc))
-    tampered["pilot_passes"]["know-t00"] = [False, True]
-    tampered_path = tmp_path / "tampered.json"
-    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
-    cli("sample_size", "--calibration", tampered_path, "--sims", 20, expected=2)
+    # Tampering pilot_passes, float schema_version, missing final, or extra pilot keys all fail validation.
+    for name, bad in (
+        ("tampered.json", {**doc, "pilot_passes": {**doc["pilot_passes"], "know-t00": [False, True]}}),
+        ("float_ver.json", {**doc, "schema_version": 2.0}),
+        ("no_final.json", {k: v for k, v in doc.items() if k != "final"}),
+        ("extra_key.json", {**doc, "pilot_passes": {**doc["pilot_passes"], "know-extra": [True, True]}}),
+    ):
+        p = tmp_path / name
+        p.write_text(json.dumps(bad), encoding="utf-8")
+        cli("sample_size", "--calibration", p, "--sims", 20, expected=2)
 
 
 def test_v140_overview_dimensions_scorecard_rounding_and_neg_inf(tmp_path):
@@ -1028,3 +1046,24 @@ function svgEl(tag, attrs, text) { if (tag === "text" && text != null) svgTexts.
     assert "41.2%" in out["svgTexts"] and "41.3%" not in out["svgTexts"]
     dim_rows = out["tables"]["dims-tbl"]
     assert any("/ 0.12" in cell for row_cells in dim_rows for cell in row_cells)
+    # Verify diagnostics & disagreements display strings follow Python half-to-even rounding too.
+    dg = analyze.diagnostics({
+        ("t0", 0): {"pass": True, "wall_s": 1.0, "usage": {"requests": 1, "tool_calls": 2, "compactions": 1, "peak_prompt": 100000, "first_prompt": 10000},
+                    "events": {"tool_calls_ev": 2, "tool_dur_ms_total": 1125.0, "tool_errors": 0, "pruned_count": 8,
+                               "reread_after_prune": 1, "compaction_events": 0, "compaction_dur_s": 0.0, "llm_retries": 0,
+                               "tool_stats": {"read": {"calls": 2, "dur_ms": 1125.0, "errors": 0, "pruned": 0}}}},
+        **{("t" + str(k), 0): {"pass": False, "wall_s": 1.0, "usage": {"requests": 1, "tool_calls": 1, "compactions": 1, "peak_prompt": 100000, "first_prompt": 10000},
+                               "events": {}} for k in range(1, 8)},
+    })
+    assert dg["display"]["tools_per_turn"] == "1.12"
+    assert dg["display"]["comp"] == "8 (12%)"
+    assert dg["display"]["reread"] == "8 (12%)"
+    assert dg["tool_stats"]["read"]["dur_s_display"] == "1.12"
+    dis = analyze.build_disagreement_rows({
+        "std": {("T", "s", i): {"task_id": "T", "task_sha": "s", "rep": i, "pass": i == 0, "dimension": "知识",
+                                "usage": {"requests": 2 if i < 6 else 3, "peak_prompt": 2500}} for i in range(8)},
+        "B": {("T", "s", i): {"task_id": "T", "task_sha": "s", "rep": i, "pass": i < 2, "dimension": "知识",
+                              "usage": {"requests": 2, "peak_prompt": 2500}} for i in range(8)},
+    }, "std")["B"]["rows"][0]
+    assert dis["base_rate_display"] == "12%" and dis["delta_display"] == "+12"
+    assert dis["base_turns_display"] == "2.2" and dis["base_peak_k_display"] == "2"

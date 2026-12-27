@@ -947,11 +947,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       usage_ok: o.usage_ok ?? (o.n - (o.usage_missing || 0)),
       timed_runs: dg.timed_runs ?? null,
       local_h: dg.has_api_timing && dg.timed_runs === o.n ? dg.local_h : null,
+      localDisplay: dg.has_api_timing && dg.timed_runs === o.n ? (dg.display?.local_h ?? null) : null,
       wall_h: o.wall_ok < o.n ? null : o.wall_h,
       wallDisplay: o.wall_display ?? null,
       wall_ok: o.wall_ok ?? null,
       n: o.n,
       turns_p50: dg.turns_p50,
+      turnsP50Display: dg.display?.turns_p50 ?? null,
       pruned: dg.pruned_count || 0,
       reread: dg.reread_after_prune || 0,
     };
@@ -1059,8 +1061,10 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     const showDetail = p => {
       const onF = frontier.some(f => f.arm === p.arm) ? "（Pareto 非支配前沿）" : "";
       const costStr = p.cost == null ? "-" : `${CUR}${p.costDisplay ?? (fmt(p.cost, 2) + (p.cost_partial ? ` (已知 ${p.usage_ok}/${p.n})` : ""))}`;
+      const localStr = p.local_h == null ? "-" : `${p.localDisplay ?? fmt(p.local_h, 2)}h`;
       const wallStr = p.wall_h == null ? "-" : `${p.wallDisplay ?? fmt(p.wall_h, 2)}h`;
-      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${p.accDisplay}（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${wallStr}｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
+      const turnsStr = p.turnsP50Display ?? fmt(p.turns_p50, 0);
+      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${p.accDisplay}（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${localStr}｜总耗时 ${wallStr}｜中位轮次 ${turnsStr}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
     };
 
     const placedLabels = [];
@@ -1263,12 +1267,15 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         const yTop = mt + ri * rowH;
         svg.appendChild(svgEl("text", { x: ml - 10, y: yTop + rowH / 2 + 4, "text-anchor": "end", fill: "var(--text)", "font-size": 12, class: "mono" }, tn));
         armNames.forEach((a, ai) => {
-          const val = Number((((diagMap[a] || {}).tool_stats || {})[tn] || {})[toolMetric] || 0);
+          const tsObj = ((diagMap[a] || {}).tool_stats || {})[tn] || {};
+          const val = Number(tsObj[toolMetric] || 0);
           const y = yTop + 4 + ai * (bh + 2);
           const w = (val / maxVal) * pw;
           svg.appendChild(svgEl("rect", { x: ml, y, width: val > 0 ? Math.max(2, w) : 0, height: bh, rx: 3, fill: armColors[a] }));
           if (val > 0) {
-            const txt = toolMetric === "calls" || toolMetric === "pruned" ? String(Math.round(val)) : fmt(val, toolMetric === "dur_s" ? 2 : 1);
+            const txt = toolMetric === "calls" || toolMetric === "pruned"
+              ? String(Math.round(val))
+              : (toolMetric === "dur_s" ? (tsObj.dur_s_display ?? fmt(val, 2)) : (tsObj.avg_ms_display ?? fmt(val, 1)));
             svg.appendChild(svgEl("text", { x: ml + w + 5, y: y + bh - 2, fill: "var(--muted)", "font-size": 10.5 }, `${a}: ${txt}`));
           }
         });
@@ -1284,25 +1291,27 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       ["臂", "轮次 P50/P90", "工具/轮", "多调用响应 / 工具响应", "首轮/峰值上下文", "代理早压缩", "事件工具调用(错)", "事件工具耗时 s", "裁切(返工率)", "真实压缩(s)", "LLM 重试"],
       armNames.map(a => {
         const d = diagMap[a] || {};
+        const disp = d.display || {};
         const batches = d.tool_turns ? d.multi_tool_turns + " / " + d.tool_turns : "—";
+        const turnsTxt = disp.turns_p50_p90 ?? `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`;
+        const tptTxt = disp.tools_per_turn ?? fmt(d.tools_per_turn, 2);
+        const ctxTxt = disp.first_peak_k ?? `${fmt((d.first_p50 || 0) / 1e3, 1)}k / ${fmt((d.peak_p50 || 0) / 1e3, 1)}k`;
+        const pc = disp.comp ?? (d.comp_n ? `${d.comp_n}${d.comp_acc != null ? ` (${Math.round(d.comp_acc * 100)}%)` : ""}` : "0");
         if (d.events_unavailable) {
           const na = "快照未保存";
-          return [a, `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`, fmt(d.tools_per_turn, 2), batches,
-            `${fmt((d.first_p50 || 0) / 1e3, 1)}k / ${fmt((d.peak_p50 || 0) / 1e3, 1)}k`,
-            d.comp_n ? String(d.comp_n) : "0", na, na, na, na, na];
+          return [a, turnsTxt, tptTxt, batches, ctxTxt, pc, na, na, na, na, na];
         }
-        const pr = d.pruned_count ? `${d.pruned_count} (${Math.round((d.reread_rate || 0) * 100)}%)` : "0";
-        const rc = d.real_comp_events ? `${d.real_comp_events} (${fmt(d.real_comp_dur_s, 1)}s)` : "0";
-        const pc = d.comp_n ? `${d.comp_n}${d.comp_acc != null ? ` (${Math.round(d.comp_acc * 100)}%)` : ""}` : "0";
+        const pr = disp.reread ?? (d.pruned_count ? `${d.pruned_count} (${Math.round((d.reread_rate || 0) * 100)}%)` : "0");
+        const rc = disp.real_comp ?? (d.real_comp_events ? `${d.real_comp_events} (${fmt(d.real_comp_dur_s, 1)}s)` : "0");
         return [
           a,
-          `${fmt(d.turns_p50, 0)}/${fmt(d.turns_p90, 0)}`,
-          fmt(d.tools_per_turn, 2),
+          turnsTxt,
+          tptTxt,
           batches,
-          `${fmt((d.first_p50 || 0) / 1e3, 1)}k / ${fmt((d.peak_p50 || 0) / 1e3, 1)}k`,
+          ctxTxt,
           pc,
           `${d.ev_tool_calls || 0} (${d.ev_tool_errors || 0})`,
-          fmt(d.ev_tool_dur_s, 2),
+          disp.ev_tool_dur_s ?? fmt(d.ev_tool_dur_s, 2),
           pr,
           rc,
           d.llm_retries || 0,
@@ -1369,17 +1378,20 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     }
     for (const r of filtered) {
       const cls = r.delta_pp > 0 ? "ok" : "bad";
+      const brDisp = r.base_rate_display ?? `${Math.round(r.base_rate * 100)}%`;
+      const arDisp = r.arm_rate_display ?? `${Math.round(r.arm_rate * 100)}%`;
+      const dDisp = r.delta_display ?? fmtSigned(r.delta_pp, 0);
       const sum = el("summary", null,
         el("span", { class: "mono", style: { fontWeight: 600 }, text: r.task_id }),
         el("span", { class: "badge neutral", text: `${r.arm} vs ${BASE}` }),
         el("span", { class: "badge neutral", text: r.dimension }),
         el("span", { class: "pill", text: `簇 ${r.cluster}` }),
-        el("span", { class: `badge ${cls}`, text: `${Math.round(r.base_rate * 100)}% → ${Math.round(r.arm_rate * 100)}% (${fmtSigned(r.delta_pp, 0)}分)` })
+        el("span", { class: `badge ${cls}`, text: `${brDisp} → ${arDisp} (${dDisp}分)` })
       );
       const grid = el("div", { class: "dis-grid" },
         el("div", { class: "dis-kv" }, el("div", { class: "k", text: "正确率 (对/总)" }), el("div", { class: "v", text: `${BASE}: ${r.base_ok}/${r.base_n} · ${r.arm}: ${r.arm_ok}/${r.arm_n}` })),
-        el("div", { class: "dis-kv" }, el("div", { class: "k", text: "平均 API 轮次" }), el("div", { class: "v", text: `${BASE}: ${fmt(r.base_turns, 1)} · ${r.arm}: ${fmt(r.arm_turns, 1)}` })),
-        el("div", { class: "dis-kv" }, el("div", { class: "k", text: "峰值上下文 (tok)" }), el("div", { class: "v", text: `${BASE}: ${fmt(r.base_peak / 1e3, 1)}k · ${r.arm}: ${fmt(r.arm_peak / 1e3, 1)}k` })),
+        el("div", { class: "dis-kv" }, el("div", { class: "k", text: "平均 API 轮次" }), el("div", { class: "v", text: `${BASE}: ${r.base_turns_display ?? fmt(r.base_turns, 1)} · ${r.arm}: ${r.arm_turns_display ?? fmt(r.arm_turns, 1)}` })),
+        el("div", { class: "dis-kv" }, el("div", { class: "k", text: "峰值上下文 (tok)" }), el("div", { class: "v", text: `${BASE}: ${r.base_peak_k_1f_display ?? fmt(r.base_peak / 1e3, 1)}k · ${r.arm}: ${r.arm_peak_k_1f_display ?? fmt(r.arm_peak / 1e3, 1)}k` })),
         el("div", { class: "dis-kv" }, el("div", { class: "k", text: "裁切 / 返工 / 压缩" }), el("div", { class: "v", text: `${BASE}: ${r.base_pruned}/${r.base_reread}/${r.base_comp} · ${r.arm}: ${r.arm_pruned}/${r.arm_reread}/${r.arm_comp}` }))
       );
       const detailText = r.fail_detail ? JSON.stringify({ status: r.fail_status, detail: r.fail_detail }, null, 2) : (r.why || "（无额外失败详情）");

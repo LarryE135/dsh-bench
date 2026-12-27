@@ -47,10 +47,27 @@
 | 其余展示列与轴图舍入差异 | M5-03 / M5-01 | 低 | 已确认。为总览全部数值列、分维度费用、配对功效与评分卡轴分补充服务端 `*_display` 字段并由 HTML 优先消费；修正 `_ratio_interval` 对 `-∞` 的符号处理。 |
 | `check_tasks` 漏查 C-Eval 答案摘要 | M6-01 | 低 | 已确认。`check_tasks.py` 的本地抓回分支现同时核对明文 `hidden/answer.json` 与答案桶内 `answer.json` 的 `answer_json_sha256`。 |
 
+## 二轮独立复核与三轮收口
+
+针对提交 `0dd331b` 追加两路独立的 **DSH（Cherry · DeepSeek V4.1 Flash 1214）** 对抗复核，进一步发现 5 项中危边界问题与多项低危残余，均已逐项核实并完成收口：
+
+| 复核项 | 关联编号 | 级别 | 核实结论与收口修复 |
+|---|---|---|---|
+| 内置 zstd 截断炸弹内存放大与大读缓冲 | M2-06 | 中 | 已确认。原 `get_frame_size` 失败后的回退解压路径以及 `source.read(limit+1)` 预分配均可在小截断文件上放大内存。已改为纯 Python RFC 8878 帧边界扫描 + 64 KiB 分块读取，截断帧零解压直接返回 `truncated_zstd`，40 MiB 截断炸弹峰值内存 < 512 KiB，与第三方分支语义完全统一。 |
+| `presets_dump` / `factory_headless_rows` 未清洗环境 | M2-03 | 中 | 已确认。原直接继承 `os.environ` 并合并 `cfg.env`，会带入宿主密钥、代理且未禁用遥测。已改用 `isolation.clean_env` 并强制回写隔离 `DSH_HOME`；`check_verified` 先查本地绑定再调 DSH，`--unverified` 直接放行。 |
+| 通行证未绑定出厂 headless 配置与优先级错位 | M2-03 | 中 | 已确认。`live_preset_digest` 现对齐 `preset_rows` 优先级（先内置 `preset-*` 后插件文件），并同步绑定 `factory_headless_rows`（插件预设臂同样受约束），已在真实 DSH `0.2.2-rc.5` 验证确定性；`find_preset_file` 补齐 `docker` 参数。 |
+| 外部判分跨机漂移与包装脚本漏绑 | M3-01 | 中 | 已确认。`criteria["command"]` 改为规范化便携命令（解释器归一、私有根内路径转 `{private_root}/...`）；跳过解释器仅限标准运行时/包装链并支持 `pythonw`/`pypy`，不误跳过私有目录内同名自定义脚本；无扩展名/非白名单扩展名脚本同样绑定所在目录；禁止将 `{work_dir}`/`{deliverables}` 作为脚本执行；私有根按去重目录内容集合绑定（消除环境变量别名漂移）；POSIX 环境变量放行改为精确匹配大写私有根键。 |
+| `leakcheck` `samefile` 异常 fail-open 与 Docker JS 预检 | M2-01 | 低 | 已确认。`leakcheck.scan_dir` 为 `os.path.samefile` 补 `OSError` 捕获确保断链 fail-closed；`cmd_setup` 与 `stage_workspace` 在 Docker 模式下同样拦截 JS 题预置 `workspace/node_modules`。 |
+| 私有 `_execute_slots` 缺 `_pending` 默认放行 | M1-03 | 低 | 已确认。保留并发冲突先检，之后缺 `_pending` 时 fail-closed 直接返回，不建 `Gate` 或代理。 |
+| 单臂评分卡质量检查与三臂缺题提示计数 | M4-01 | 低 | 已确认。单臂基准现同样执行 `outcomes.quality_issues` 与多平台检查，脏数据时抑制基准 CI；三臂截断场景的 `misaligned` 提示改报逐臂完整配对缺题数与全臂共同题缺题数。 |
+| 校准文件边界校验与自证说明 | M4-02 | 低 | 已确认。`sample_size --calibration` 严校验 `type(schema_version) is int`、必填非空 `final`、并对原始 `pilot_passes` 与 `final` 整体核对 `pilot_digest`（该摘要用于防误用/旧文件自检，不替代加密签名）；`calibrate.py` 额外记录 `complete` 与 `unpiloted` 计数。 |
+| 诊断表与分歧浏览器的剩余舍入差异 | M5-03 | 低 | 已确认。为 `diagnostics`、`tool_stats` 与 `disagreements` 补充服务端 `*_display` 字段并由 `html_report.py` 优先消费。 |
+| `check_tasks` 受 `DSHB_ANSWERS` 影响与缺摘要静默跳过 | M6-01 | 低 | 已确认。`check_tasks.py` 强制核验本地 `tasks/_answers.bin`（忽略 `DSHB_ANSWERS` 并提示），并对 `upstream.json` 缺少 `answer_json_sha256` 报错。 |
+
 ## 迁移与验证范围
 
 - 升级前备份账本和交付物。重新执行 `setup`，并在实际作答前用 `--plan` 复核题数。评分指纹发生变化，按 [README](../README.md) 统一重评已归档答卷。保留旧账本原样，既有 `archive_error` 仍需核实是否已经形成有效答卷。
 - 外部判分器需按[接口说明](technical.md#external-grader)提供专用结果文件，并为无法自动追踪的动态依赖声明版本。旧版 `final_ids.json` 需重跑 `calibrate.py`（或改用 `sample_size.py --pre`）。回归使用合成判分器，没有运行第三方私有 Office 判分器。
 - 测试机与评分机使用[同一提交的配套分包](split-release.md)。先对照可信的整包摘要，再在全新目录中校验。日常命令仅允许测试端额外保留配置和运行目录。清单本身无法认证发行者身份。
-- 二次修订后回归覆盖 Windows（Python 3.14.3，974 通过、7 项平台/权限跳过）与 WSL Ubuntu（Python 3.14.4，972 通过、9 项跳过），10 题三臂演练通过 52/52 项；并在真实 DSH 0.2.2-rc.5 + Docker 下完成精简测试包与评分包离线联调及两次独立打包逐字节比对。未调用付费模型。
+- 二轮复核收口后回归覆盖 Windows（Python 3.14.3，977 通过、7 项平台/权限跳过）与 WSL Ubuntu（Python 3.14.4，975 通过、9 项跳过）；并在真实 DSH `0.2.2-rc.5` + Docker 下完成精简测试包与评分包离线联调及两次独立打包逐字节比对。未调用付费模型。
 - 进程清理以 Windows Job 或 POSIX 进程组为边界。模拟启动器验证了普通子进程的清理。主动脱离 POSIX 进程组的程序仍需系统级隔离，`env` 模式不提供安全沙箱。

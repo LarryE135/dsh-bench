@@ -413,14 +413,15 @@ def prepare_experiment(cfg):
 def stage_workspace(task, tdir, wdir, docker, cfg=None):
     """准备工作目录。env 模式 JS 题返回本次挂的 nodekit 信息（核对篡改用），其余返回 None。"""
     external_suite.stage_workspace(task, tdir, wdir)
-    if task["grader"] == "polyglot_javascript" and not docker:
-        cache, _ = grade.js_cache(os.path.join(tdir, "workspace", "package.json"))
-        src = os.path.join(cache, "node_modules")
-        kit_dir, kit_fp, src_fp = isolation.agent_nodekit(cfg or {}, src)  # 审计 R-04：挂只读副本，不挂判分侧原件
+    if task["grader"] == "polyglot_javascript":
         if os.path.lexists(os.path.join(wdir, "node_modules")):
             raise ValueError("JS 工作目录已包含 node_modules，不能挂载本次工具包")
-        isolation.link_node_modules(wdir, kit_dir)
-        return {"src": src, "dir": kit_dir, "fp": kit_fp, "src_fp": src_fp}
+        if not docker:
+            cache, _ = grade.js_cache(os.path.join(tdir, "workspace", "package.json"))
+            src = os.path.join(cache, "node_modules")
+            kit_dir, kit_fp, src_fp = isolation.agent_nodekit(cfg or {}, src)  # 审计 R-04：挂只读副本，不挂判分侧原件
+            isolation.link_node_modules(wdir, kit_dir)
+            return {"src": src, "dir": kit_dir, "fp": kit_fp, "src_fp": src_fp}
     return None
 
 

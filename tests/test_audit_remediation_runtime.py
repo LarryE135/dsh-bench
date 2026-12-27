@@ -759,14 +759,22 @@ def test_v140_verified_pass_invalidated_when_builtin_bundle_preset_changes(tmp_p
     tasks = tmp_path / "tasks"
     _make_task(tasks, "T1", workspace={"notes.txt": "clean"})
     bundle = tmp_path / "bundle_preset.txt"
+    factory_file = tmp_path / "factory_headless.txt"
     base_padding = "# " + ("x" * 1200) + "\n"
     bundle.write_text(base_padding + "- id: preset-standard\n  config:\n    plugins:\n      - id: p1\n        config:\n          mode: v1\n", encoding="utf-8")
+    factory_rows = "\n".join(f"- id: base-{i}\n  config:\n    val: {i}" for i in range(6)) + "\n"
+    factory_file.write_text(factory_rows, encoding="utf-8")
+    env_capture = tmp_path / "captured_env.json"
     launcher = tmp_path / "fake_dsh.py"
     launcher.write_text(
-        "import pathlib, sys\n"
+        "import json, os, pathlib, sys\n"
         "if '--version' in sys.argv:\n"
         "    print('dsh 0.2.2-rc.5')\n"
+        "elif '--from-default-profile' in sys.argv:\n"
+        f"    pathlib.Path({str(env_capture)!r}).write_text(json.dumps(dict(os.environ)), encoding='utf-8')\n"
+        f"    print(pathlib.Path({str(factory_file)!r}).read_text(encoding='utf-8'))\n"
         "elif '--dump-config' in sys.argv:\n"
+        f"    pathlib.Path({str(env_capture)!r}).write_text(json.dumps(dict(os.environ)), encoding='utf-8')\n"
         f"    print(pathlib.Path({str(bundle)!r}).read_text(encoding='utf-8'))\n",
         encoding="utf-8",
     )
@@ -774,6 +782,9 @@ def test_v140_verified_pass_invalidated_when_builtin_bundle_preset_changes(tmp_p
     web_dir.mkdir(parents=True)
     (web_dir / "package.json").write_text('{"name":"dsh-profile-web","dependencies":{}}', encoding="utf-8")
     (tmp_path / "home" / "profiles" / "pA").mkdir(parents=True)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-host-key")
+    monkeypatch.setenv("DSHB_KEY", "secret-bucket-key")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9999")
     cfg = {
         "seed": 1, "model": "m", "grading": "manual",
         "dsh_command": [sys.executable, str(launcher)],
@@ -790,16 +801,34 @@ def test_v140_verified_pass_invalidated_when_builtin_bundle_preset_changes(tmp_p
     out.mkdir(parents=True)
     (out / "std.dump.txt").write_text("dump", encoding="utf-8")
     bench.write_verified(cfgv, str(out), {"dsh_version": exp["dsh_version"]})
+    # Verify clean_env stripped host secrets, proxies, and disabled telemetry.
+    seen_env = json.loads(env_capture.read_text(encoding="utf-8"))
+    assert "OPENAI_API_KEY" not in seen_env and "DSHB_KEY" not in seen_env
+    assert seen_env.get("DSH_TELEMETRY_MODE") == "DISABLED"
+    assert seen_env.get("HTTP_PROXY") != "http://127.0.0.1:9999"
     assert bench.check_verified(cfgv) is True
-    # Replace the bundle preset in-place while version, launcher script, and profiles/web stay untouched.
+    # 1) Replacing the bundle preset in-place invalidates passport.
     bundle.write_text(base_padding + "- id: preset-standard\n  config:\n    plugins:\n      - id: p1\n        config:\n          mode: v2\n", encoding="utf-8")
     assert bench.check_verified(cfgv) is False
-    # Docker flag is forwarded to isolation.dsh_home in presets_dump.
+    bundle.write_text(base_padding + "- id: preset-standard\n  config:\n    plugins:\n      - id: p1\n        config:\n          mode: v1\n", encoding="utf-8")
+    assert bench.check_verified(cfgv) is True
+    # 2) Replacing ONLY factory_headless_rows in-place also invalidates passport.
+    factory_file.write_text(factory_rows.replace("val: 0", "val: 999"), encoding="utf-8")
+    assert bench.check_verified(cfgv) is False
+    factory_file.write_text(factory_rows, encoding="utf-8")
+    # 3) --unverified fast-paths before spawning DSH; tampered setup_binding also fails before spawning DSH.
+    with monkeypatch.context() as m:
+        m.setattr(preset_fidelity, "live_preset_digest", lambda *a, **kw: pytest.fail("should not spawn DSH"))
+        assert bench.check_verified(dict(cfgv, _unverified=True)) is True
+        (web_dir / "package.json").write_text('{"name":"tampered"}', encoding="utf-8")
+        assert bench.check_verified(cfgv) is False
+    # 4) Docker flag is forwarded to isolation.dsh_home in both presets_dump and find_preset_file.
     seen_docker = []
     orig_home = isolation.dsh_home
     monkeypatch.setattr(isolation, "dsh_home", lambda c, docker=False: seen_docker.append(docker) or orig_home(c, docker))
     preset_fidelity.presets_dump(dict(cfg, isolation="docker"), None, "dsh 0.2.2-rc.5")
-    assert seen_docker == [True]
+    preset_fidelity.find_preset_file("standard", dict(cfg, isolation="docker"), "std")
+    assert seen_docker == [True, True]
 
 
 def test_v140_builtin_zstd_preserves_complete_frames_and_bounds_memory(tmp_path):
@@ -810,6 +839,12 @@ def test_v140_builtin_zstd_preserves_complete_frames_and_bounds_memory(tmp_path)
     p.write_bytes(f1 + f2)
     errs = {}
     assert len(list(events.iter_jsonl(str(p), read_errors=errs))) == 3 and not errs
+    # Skippable frame + empty 0-byte frame + valid frame.
+    skip = (0x184D2A50).to_bytes(4, "little") + (4).to_bytes(4, "little") + b"SKIP"
+    empty = zstd.compress(b"")
+    p.write_bytes(skip + empty + f1)
+    errs_sk = {}
+    assert len(list(events.iter_jsonl(str(p), read_errors=errs_sk))) == 2 and not errs_sk
     # Trailing truncated frame preserves the complete first frame and marks truncated_zstd.
     p.write_bytes(f1 + f2[:-5])
     errs2 = {}
@@ -820,9 +855,10 @@ def test_v140_builtin_zstd_preserves_complete_frames_and_bounds_memory(tmp_path)
     errs3 = {}
     got3 = list(events.iter_jsonl(str(p), read_errors=errs3))
     assert len(got3) == 3 and errs3[str(p)] == "invalid_zstd"
-    # Compression bomb stays bounded in memory and reports size_limit.
+    # Complete compression bomb stays bounded in memory and reports size_limit.
     bomb = tmp_path / "bomb.jsonl.zstd"
-    bomb.write_bytes(zstd.compress(b"a" * (8 << 20)))
+    bomb_bytes = zstd.compress(b"a" * (8 << 20))
+    bomb.write_bytes(bomb_bytes)
     import tracemalloc
     tracemalloc.start()
     try:
@@ -834,6 +870,40 @@ def test_v140_builtin_zstd_preserves_complete_frames_and_bounds_memory(tmp_path)
     errs4 = {}
     assert list(events.iter_jsonl(str(bomb), max_bytes=32768, read_errors=errs4)) == []
     assert errs4[str(bomb)] == "size_limit"
+    # Truncated 40 MiB bomb at default 40 MB limit must NOT decompress at all (zero amplification).
+    big_trunc = tmp_path / "big_trunc.jsonl.zstd"
+    big_trunc.write_bytes(zstd.compress(b"a" * (40 << 20))[:-1])
+    tracemalloc.start()
+    try:
+        tdata, terr = events._read_zstd(str(big_trunc), 40_000_001)
+        tpeak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert tdata == bytearray() and terr == "truncated_zstd" and tpeak < 512 * 1024
+
+
+def test_v140_leakcheck_samefile_error_fails_closed(tmp_path, monkeypatch):
+    wdir = tmp_path / "work"
+    wdir.mkdir()
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    def fake_walk(root, **kw):
+        kw["on_issue"]("link", "node_modules", "dangling link")
+        return iter([])
+    monkeypatch.setattr(run_bench.leakcheck, "safe_walk", fake_walk)
+    monkeypatch.setattr(os.path, "samefile", lambda *a: (_ for _ in ()).throw(OSError("broken link")))
+    out = []
+    run_bench.leakcheck.scan_dir(str(wdir), out, label_root=False, nodekit=str(kit))
+    assert any(h["term"] == "UNSAFE_LINK" and h["where"] == "scan:node_modules" for h in out)
+
+
+def test_v140_js_preexisting_node_modules_blocked_in_docker_mode(tmp_path):
+    tdir = tmp_path / "task"
+    (tdir / "workspace" / "node_modules").mkdir(parents=True)
+    wdir = tmp_path / "work"
+    task = {"task_id": "js-ext", "grader": "polyglot_javascript"}
+    with pytest.raises(ValueError, match="node_modules"):
+        run_bench.stage_workspace(task, str(tdir), str(wdir), docker=True)
 
 
 def test_v140_config_templates_match_rw_mount_policy():

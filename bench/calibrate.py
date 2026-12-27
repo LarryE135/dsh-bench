@@ -148,14 +148,17 @@ def main():
         selected_ids = {item["task_id"] for item in final}
         pilot_passes = {tid: [r["pass"] for _, r in sorted(rs.items())]
                         for tid, rs in runs.items() if tid in selected_ids}
+        unpiloted = sum(1 for item in final if item.get("layer") == "unpiloted")
         quality = {
             "verified": True,
+            "complete": unpiloted == 0,
+            "unpiloted": unpiloted,
             "arm": a.arm,
             "repeats": a.repeats,
             "experiment": experiment,
             "pilot_issues": [],
             "pilot_digest": provenance.digest([
-                experiment, a.arm, a.repeats,
+                experiment, a.arm, a.repeats, final,
                 sorted((tid, passes) for tid, passes in pilot_passes.items()),
             ]),
         }

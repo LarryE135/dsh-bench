@@ -741,12 +741,61 @@ def test_v140_external_grading_id_stable_across_shell_env_and_private_root_move(
     # Semantic allowlisted variable change still invalidates grading_id.
     monkeypatch.setenv("TOLERANCE", "0.02")
     assert grade._grading_id(task, {}) != gid1
-    # Standard interpreter at argv[0] is ignored even if PATH changes.
+    # Standard interpreter at argv[0] or under wrappers normalizes portably.
     task_py = dict(task, grader_cmd=["python", str(script), "{private_root}", "{result_file}"])
+    task_sys = dict(task, grader_cmd=[sys.executable, str(script), "{private_root}", "{result_file}"])
     monkeypatch.setenv("TOLERANCE", "0.01")
-    g_py1 = grade._grading_id(task_py, {})
-    monkeypatch.setenv("TEMP", str(tmp_path / "t3"))
-    assert grade._grading_id(task_py, {}) == g_py1
+    assert grade._grading_id(task_py, {}) == gid1
+    assert grade._grading_id(task_sys, {}) == gid1
+    # OFFICE_BENCH_PRIVATE vs DSHB_PRIVATE_ROOT vs both pointing to the same dir produce identical grading_id.
+    monkeypatch.delenv("DSHB_PRIVATE_ROOT", raising=False)
+    monkeypatch.setenv("OFFICE_BENCH_PRIVATE", str(priv_a))
+    assert grade._grading_id(task, {}) == gid1
+    monkeypatch.setenv("DSHB_PRIVATE_ROOT", str(priv_a))
+    assert grade._grading_id(task, {}) == gid1
+    # Script placed inside private_root keeps grading_id identical when private_root moves.
+    (priv_a / "judge.py").write_text("print('ok')\n", encoding="utf-8")
+    (priv_b / "judge.py").write_text("print('ok')\n", encoding="utf-8")
+    monkeypatch.delenv("OFFICE_BENCH_PRIVATE", raising=False)
+    monkeypatch.setenv("DSHB_PRIVATE_ROOT", str(priv_a))
+    t_rel_a = dict(task, grader_cmd=[sys.executable, str(priv_a / "judge.py"), "{result_file}"])
+    g_rel_a = grade._grading_id(t_rel_a, {})
+    monkeypatch.setenv("DSHB_PRIVATE_ROOT", str(priv_b))
+    t_rel_b = dict(task, grader_cmd=["{python}", str(priv_b / "judge.py"), "{result_file}"])
+    assert grade._grading_id(t_rel_b, {}) == g_rel_a
+    # Wrapper commands (env/cmd) and pythonw skip standard interpreter binary without drift.
+    inp_wrap = grade._external_inputs(["cmd", "/c", "{python}", str(script), "{result_file}"], task)
+    assert not any("{python}" in k for k in inp_wrap["scripts"])
+    assert grade._canonical_interpreter("pythonw") == "{python}"
+    # Custom binary named 'python' in a private directory is NOT skipped as an interpreter.
+    fake_py_dir = tmp_path / "custom_bin"
+    fake_py_dir.mkdir()
+    fake_py = fake_py_dir / "python"
+    fake_py.write_text("#!/bin/sh\necho v1\n", encoding="utf-8")
+    assert grade._canonical_interpreter(str(fake_py), str(fake_py)) is None
+    t_custom = dict(task, grader_cmd=[str(fake_py), "{result_file}"])
+    gc1 = grade._grading_id(t_custom, {})
+    fake_py.write_text("#!/bin/sh\necho v2\n", encoding="utf-8")
+    assert grade._grading_id(t_custom, {}) != gc1
+    # Extensionless wrapper script binds sibling helper in its directory.
+    wrap_dir = tmp_path / "wrap_dir"
+    wrap_dir.mkdir()
+    wrapper = wrap_dir / "run_grader"
+    sib = wrap_dir / "helper.dat"
+    wrapper.write_text("echo ok\n", encoding="utf-8")
+    sib.write_text("v1", encoding="utf-8")
+    t_wrap = dict(task, grader_cmd=["bash", str(wrapper), "{result_file}"])
+    gw1 = grade._grading_id(t_wrap, {})
+    sib.write_text("v2", encoding="utf-8")
+    assert grade._grading_id(t_wrap, {}) != gw1
+    # Executing a script from candidate-writable {work_dir}/{deliverables} is refused; passing {work_dir} as data arg is allowed.
+    for bad_cmd in (["{python}", "{work_dir}/grader.py", "{result_file}"],
+                    ["{deliverables}/eval.sh", "{result_file}"]):
+        with pytest.raises(ValueError, match="被测工作区"):
+            grade._external_inputs(bad_cmd, task)
+        res_bad = grade.g_external_cmd(dict(task, grader_cmd=bad_cmd), str(tmp_path), str(tmp_path))
+        assert res_bad["pass"] is False and "被测工作区" in res_bad["detail"].get("grader_error", "")
+    assert grade._external_inputs(["{python}", str(script), "{work_dir}", "{result_file}"], task)["scripts"]
 
 
 def test_v140_check_tasks_verifies_local_fetched_answer_hash(tmp_path):
@@ -787,6 +836,11 @@ def test_v140_check_tasks_verifies_local_fetched_answer_hash(tmp_path):
     answers.pack(str(root / "tasks"))  # pack both regular-1 and know-ceval-demo into _answers.bin
     p_ok = cli("check_tasks.py", "--root", root)
     assert "三方一致" in p_ok.stdout
+    # DSHB_ANSWERS pointing elsewhere must NOT mask or break local tasks/_answers.bin verification.
+    env_override = dict(__import__("os").environ, DSHB_ANSWERS=str(tmp_path / "nonexistent.bin"))
+    p_env = subprocess.run([sys.executable, str(BENCH / "check_tasks.py"), "--root", str(root)],
+                           capture_output=True, encoding="utf-8", errors="replace", env=env_override)
+    assert p_env.returncode == 0 and "已忽略 DSHB_ANSWERS" in p_env.stdout
     # Tamper plain hidden/answer.json
     (ce / "hidden").mkdir(exist_ok=True)
     (ce / "hidden" / "answer.json").write_bytes(b'{"answer": "B"}')
@@ -797,3 +851,9 @@ def test_v140_check_tasks_verifies_local_fetched_answer_hash(tmp_path):
     assert not (ce / "hidden").exists()
     p_bad_pack = cli("check_tasks.py", "--root", root, expected=1)
     assert "答案桶内" in p_bad_pack.stdout and "answer.json" in p_bad_pack.stdout
+    # Missing answer_json_sha256 in upstream.json is rejected rather than silently skipped.
+    bad_up = json.loads(json.dumps(upstream))
+    del bad_up["tasks"][0]["answer_json_sha256"]
+    (root / "manifest" / "upstream.json").write_text(json.dumps(bad_up), encoding="utf-8")
+    p_no_hash = cli("check_tasks.py", "--root", root, expected=1)
+    assert "缺少必填字段 answer_json_sha256" in p_no_hash.stdout

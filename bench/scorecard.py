@@ -488,6 +488,17 @@ def main():
         if not B:
             design_blocks.update({name: ["缺少基准臂"] for name in loaded})
             notes.append("缺少基准臂，仅展示观测值。")
+        elif len(loaded) == 1:
+            import outcomes as _outcomes
+            single_issues = _outcomes.quality_issues(B.values())
+            hosts_b = {r.get("host") or "unknown" for r in B.values()}
+            if len(hosts_b - {"unknown"}) > 1:
+                single_issues.append("单臂记录混合了多个平台")
+            if a.baseline and "excluded" not in snap_meta:
+                single_issues.append("旧基线的排除记录未知")
+            if single_issues:
+                design_blocks[a.base] = single_issues
+                notes.append(f"单臂 {a.base} 仅展示观测值，不给置信区间。" + "；".join(single_issues))
         for arm, A in loaded.items():
             if arm == a.base or not B:
                 continue
@@ -518,8 +529,15 @@ def main():
                 notes.append(f"{arm} 对 {a.base} 仅展示观测值，不作配对推断。" + "；".join(issues))
             if len(aligned) != len(common_set) or len(pair_aligned) != len(pair_common):
                 misaligned_arms.add(arm)
-                notes.append(f"{arm} 与 {a.base} 有 {len(common_set) - len(aligned)}/{len(common_set)} 道共同题的遍次未对齐或未按计划完成；"
-                             "评分卡仍列出观测分差，但该臂的区间、p 值与性价比不作配对推断。")
+                if common_set != pair_common:
+                    notes.append(
+                        f"{arm} 与 {a.base} 在逐臂完整配对中有 {len(pair_common) - len(pair_aligned)}/{len(pair_common)} 道题遍次未对齐"
+                        f"（全臂共同题中 {len(common_set) - len(aligned)}/{len(common_set)} 题）；"
+                        "评分卡仍列出观测分差，但该臂的区间、p 值与性价比不作配对推断。"
+                    )
+                else:
+                    notes.append(f"{arm} 与 {a.base} 有 {len(common_set) - len(aligned)}/{len(common_set)} 道共同题的遍次未对齐或未按计划完成；"
+                                 "评分卡仍列出观测分差，但该臂的区间、p 值与性价比不作配对推断。")
             ccom = analyze.billed_items(aligned, A, B)
             if len(ccom) < len(common_set):
                 notes.append(f"{arm} 与 {a.base} 的费用比较仅含遍次对齐且各遍记账完整的 {len(ccom)}/{len(common_set)} 题。")

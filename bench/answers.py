@@ -119,11 +119,11 @@ def _write_member(root, parts, data, *, replace=False):
         f.write(data)
 
 
-def hidden_from_pack(tasks_dir, tid):
+def hidden_from_pack(tasks_dir, tid, *, use_env=True):
     """只读地从答案包取某题 hidden/ 的原始内容 {相对路径: bytes}；没有答案包返回 None。
 
     供外部套件指纹（审计 G-F08）在不解包、不落盘的前提下纳入隐藏测试/真值哈希。"""
-    z = _load(tasks_dir)
+    z = _load(tasks_dir, use_env=use_env)
     if z is None:
         return None
     out = {}
@@ -157,10 +157,10 @@ def _xor(b):
 _CACHE = {}
 
 
-def _load(tasks_dir):
+def _load(tasks_dir, *, use_env=True):
     # 22.7 MB 的包整体 XOR 一次要 1.2 s（纯 Python 逐字节），而判分是「每题一次 view()」。
     # 660 次作答的复评原来要花约 13 分钟在解密上（审计 P3-1）。按 (路径, mtime, 大小) 缓存。
-    p = os.environ.get("DSHB_ANSWERS") or os.path.join(tasks_dir, PACK)
+    p = (os.environ.get("DSHB_ANSWERS") if use_env else None) or os.path.join(tasks_dir, PACK)
     if not os.path.exists(p):
         return None
     st = os.stat(p)

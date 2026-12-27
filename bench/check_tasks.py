@@ -55,9 +55,9 @@ def load_csv(path):
 
 
 def answer_bucket(tasks_dir):
-    """复用 answers._load（支持 DSHB_KEY / DSHB_ANSWERS 且走快速异或），只读列目录。"""
+    """核验仓库本地 tasks/_answers.bin，不因 DSHB_ANSWERS 指向外部副本而掩盖本地答案桶问题。"""
     import answers
-    z = answers._load(tasks_dir)
+    z = answers._load(tasks_dir, use_env=False)
     if z is None:
         return None
     return collections.Counter(n.split("/", 1)[0] for n in z.namelist() if "/" in n)
@@ -151,7 +151,7 @@ def check_xlsx_hygiene(tasks_dir, dir_ids, problems):
                         n += _scan_xlsx_hygiene(rel, raw, problems)
     try:
         import answers
-        z = answers._load(tasks_dir)
+        z = answers._load(tasks_dir, use_env=False)
     except Exception:
         z = None
     if z is not None:
@@ -251,6 +251,8 @@ def main():
         elif g == "polyglot_javascript" and os.path.lexists(os.path.join(tdir, "workspace", "node_modules")):
             problems.append("%s：JS 题 workspace 不得预置 node_modules（env 模式需挂载只读测试工具包）" % tid)
 
+    if os.environ.get("DSHB_ANSWERS"):
+        notes.append("已忽略 DSHB_ANSWERS 环境变量，直接核对本地 tasks/_answers.bin")
     bucket = answer_bucket(tasks_dir)
     if bucket is None:
         problems.append("缺 tasks/_answers.bin（判分读不到答案与隐藏测试）")
@@ -302,6 +304,9 @@ def main():
 
     if up_spec is not None:
         ext = [x["task_id"] for x in up_spec.get("tasks", [])]
+        for item in up_spec.get("tasks", []):
+            if not item.get("answer_json_sha256"):
+                problems.append("%s：upstream.json 缺少必填字段 answer_json_sha256" % item.get("task_id", "<unknown>"))
         if local_fetched:
             import answers as _answers
             for tid in local_fetched:
@@ -322,7 +327,7 @@ def main():
                         got_ans = hashlib.sha256(open(ans_plain, "rb").read()).hexdigest()
                         if got_ans != want_ans:
                             problems.append("%s：本地抓回的 hidden/answer.json 哈希与 upstream.json 不符" % tid)
-                    pack_hidden = _answers.hidden_from_pack(tasks_dir, tid)
+                    pack_hidden = _answers.hidden_from_pack(tasks_dir, tid, use_env=False)
                     if pack_hidden and "answer.json" in pack_hidden:
                         found_ans = True
                         got_pack = hashlib.sha256(pack_hidden["answer.json"]).hexdigest()

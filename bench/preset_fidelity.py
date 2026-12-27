@@ -226,13 +226,13 @@ def cache_path(path, dsh_version, launcher=None):
 
 def presets_dump(cfg, path, dsh_version=None):
     """每次重新取得预设定义。带版本的文件只留作诊断，不能作为保真判据复用。"""
-    import run_bench
+    import isolation, leakcheck, run_bench
     launcher = run_bench.resolve_dsh(cfg)
     cpath = cache_path(path, dsh_version, launcher) if path else None
-    import isolation
     cmd = launcher + ["--profile", "web", "--dump-config"]
-    env = dict(os.environ, **(cfg.get("env") or {}))
-    env["DSH_HOME"] = isolation.dsh_home(cfg, cfg.get("isolation") == "docker")
+    home = isolation.dsh_home(cfg, cfg.get("isolation") == "docker")
+    env = isolation.clean_env(cfg, home, leakcheck.RX)
+    env["DSH_HOME"] = home
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     if p.returncode != 0 or len(p.stdout or "") < 1000:
         raise SystemExit("拿不到预设来源 dump（--profile web --dump-config 失败）：" + (p.stderr or "")[:300])
@@ -251,7 +251,7 @@ def presets_dump(cfg, path, dsh_version=None):
 
 
 def live_preset_digest(cfg, arms=None):
-    """绑定本次启用臂的实际预设定义（含 DSH 包内内置预设，而非仅 profiles/web 目录）。"""
+    """绑定本次启用臂的实际预设定义与同版出厂 headless 配置（优先级与 preset_rows 一致）。"""
     import provenance
     if cfg.get("isolation") == "docker":
         return None
@@ -260,33 +260,35 @@ def live_preset_digest(cfg, arms=None):
     targets = [(arm, arm_map[arm].get("preset")) for arm in names if isinstance(arm_map.get(arm), dict) and arm_map[arm].get("preset")]
     if not targets:
         return None
-    web_rows = None
+    web_rows = split_rows(presets_dump(cfg, None))
     items = []
     for arm, preset in targets:
-        pf = find_preset_file(preset, cfg, arm)
-        if pf:
-            items.append([arm, preset, "file", provenance.file_digest(pf)])
-            continue
-        if web_rows is None:
-            web_rows = split_rows(presets_dump(cfg, None))
         key = "preset-" + preset
-        if key not in web_rows:
+        if key in web_rows:
+            items.append([arm, preset, "builtin", provenance.digest(web_rows[key])])
+            continue
+        pf = find_preset_file(preset, cfg, arm)
+        if not pf:
             raise SystemExit(f"找不到预设 {preset}：既不在 --profile web --dump-config 里，也没在 profile 的 node_modules 里")
-        items.append([arm, preset, "builtin", provenance.digest(web_rows[key])])
-    if web_rows is not None:
-        all_presets = sorted((k, v) for k, v in web_rows.items() if k.startswith("preset-"))
-        items.append(["*", "builtin_presets", provenance.digest(all_presets)])
+        items.append([arm, preset, "file", provenance.file_digest(pf)])
+    all_presets = sorted((k, v) for k, v in web_rows.items() if k.startswith("preset-"))
+    items.append(["*", "builtin_presets", provenance.digest(all_presets)])
+    factory = factory_headless_rows(cfg)
+    items.append(["*", "factory_headless", provenance.digest(
+        sorted((k, json.dumps(v, sort_keys=True)) for k, v in factory.items())
+    )])
     return provenance.digest(items)
 
 
 def factory_headless_rows(cfg):
     """读取同一 CLI 在独立目录生成的出厂配置，不安装实验插件，不加载实验覆盖层。"""
-    import run_bench
+    import isolation, leakcheck, run_bench
     cmd = run_bench.resolve_dsh(cfg) + ["--profile", "clean", "--from-default-profile", "headless", "--dump-config"]
     with tempfile.TemporaryDirectory(prefix="wh-") as home:
-        env = {**os.environ, **(cfg.get("env") or {}), "DSH_HOME": home, "DSH_TELEMETRY_MODE": "DISABLED"}
+        env = isolation.clean_env(cfg, home, leakcheck.RX)
+        env["DSH_HOME"] = home
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
         except (OSError, subprocess.SubprocessError) as ex:
             raise ValueError(f"无法读取出厂 headless 配置：{ex}") from ex
     rows = {rid: parse_entry(lines) for rid, lines in split_rows(p.stdout).items()}
@@ -308,7 +310,7 @@ def find_preset_file(preset_id, cfg=None, arm=None):
         prof = isolation.profile_of(cfg, arm)
     except (SystemExit, KeyError):
         return None
-    base = os.path.join(isolation.dsh_home(cfg), "profiles", prof, "node_modules")
+    base = os.path.join(isolation.dsh_home(cfg, cfg.get("isolation") == "docker"), "profiles", prof, "node_modules")
     # 审计 RT-02：不用递归 glob（会跟随目录链接）；安全遍历，不跟随链接/junction、realpath 校验、带上限
     hits = []
     target = preset_id + ".patch.yml"

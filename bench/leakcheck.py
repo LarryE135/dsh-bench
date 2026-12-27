@@ -259,8 +259,11 @@ def scan_dir(wdir, out, label_root=True, *, nodekit=None, max_files=None, max_by
         # Only the fresh link installed by stage_workspace, never a name-only exemption.
         if kind == "link" and nodekit and rel == "node_modules":
             target = os.path.join(wdir, rel)
-            if os.path.isdir(nodekit) and os.path.samefile(target, nodekit):
-                return
+            try:
+                if os.path.isdir(nodekit) and os.path.samefile(target, nodekit):
+                    return
+            except OSError:
+                pass
         _scan_issue(out, kind, rel, detail)
 
     for root, dirs, files in safe_walk(wdir, max_files=max_files, max_bytes=max_bytes, on_issue=on_issue):

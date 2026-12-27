@@ -90,7 +90,10 @@ if __name__ == "__main__":
             if not isinstance(calibration, dict):
                 ap.error("校准文件格式无效")
             quality = calibration.get("quality")
-            if (calibration.get("schema_version") != 2 or not isinstance(quality, dict)
+            final = calibration.get("final")
+            if (type(calibration.get("schema_version")) is not int or calibration.get("schema_version") != 2
+                    or not isinstance(quality, dict)
+                    or not isinstance(final, list) or not final
                     or quality.get("verified") is not True
                     or quality.get("pilot_issues") != []
                     or not isinstance(quality.get("arm"), str) or not quality["arm"]
@@ -98,20 +101,19 @@ if __name__ == "__main__":
                     or not calibration.get("experiment")
                     or quality.get("experiment") != calibration.get("experiment")):
                 ap.error("校准文件缺少有效的预跑质量核验记录（可能是旧版或未通过质量门的文件），请重新运行 calibrate.py 或改用 --pre")
-            d = calibration.get("pilot_passes")
-            if not isinstance(d, dict):
+            raw_passes = calibration.get("pilot_passes")
+            if not isinstance(raw_passes, dict):
                 ap.error("校准文件缺少 pilot_passes")
-            if "final" in calibration:  # 旧版校准文件还含淘汰题与未入选候补
-                chosen = {x["task_id"] if isinstance(x, dict) else x for x in calibration["final"]}
-                d = {tid: v for tid, v in d.items() if tid in chosen and v}
-                if chosen - set(d):
-                    ap.error("正式题单含未预跑题，不能按残缺题单估计功效")
             want_digest = provenance.digest([
-                quality["experiment"], quality["arm"], quality["repeats"],
-                sorted((tid, passes) for tid, passes in d.items()),
+                quality["experiment"], quality["arm"], quality["repeats"], final,
+                sorted((tid, passes) for tid, passes in raw_passes.items()),
             ])
             if quality.get("pilot_digest") != want_digest:
                 ap.error("校准文件的预跑成绩摘要与质量记录不一致，请重新运行 calibrate.py 或改用 --pre")
+            chosen = {x["task_id"] if isinstance(x, dict) else x for x in final}
+            d = {tid: v for tid, v in raw_passes.items() if tid in chosen and v}
+            if chosen - set(d):
+                ap.error("正式题单含未预跑题，不能按残缺题单估计功效")
         else:
             import glob, os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

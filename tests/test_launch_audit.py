@@ -543,3 +543,11 @@ def test_v140_direct_run_slots_zero_pending_skips_gate_without_max_new(trial, mo
     cfg = dict(trial.cfg)  # neither _require_verified nor _max_new set
     monkeypatch.setattr(bench, "Gate", lambda *a: pytest.fail("direct run_slots built Gate with 0 pending"))
     assert bench.run_slots(cfg, [("std", [0])], "all", str(trial.out), tasks_dir=str(trial.tasks)) is True
+
+
+def test_v140_execute_slots_without_pending_fails_closed(trial, monkeypatch):
+    cfg = run_bench.prepare_experiment(dict(trial.cfg))
+    monkeypatch.setattr(bench, "Gate", lambda *a: pytest.fail("_execute_slots built Gate without _pending"))
+    monkeypatch.setattr(bench.usage_proxy, "start", lambda *a, **kw: pytest.fail("proxy started without _pending"))
+    assert bench._execute_slots(cfg, [("std", [0])], "all", str(trial.out), None, str(trial.tasks),
+                                False, None, [], {}, {}, {}, [{"task_id": "T"}]) is True

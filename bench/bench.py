@@ -622,14 +622,14 @@ def write_verified(cfg, out, info):
     check_version(cfg, exp.get("dsh_version"))
     if exp["dsh_version"] != info.get("dsh_version", "")[:240] or set(dumps) != set(active_arms(cfg)):
         raise SystemExit("setup 的 DSH 版本发生变化或合成配置不完整")
-    binding = setup_binding(cfg)
     preset_digest = None
     if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
         import preset_fidelity
         preset_digest = preset_fidelity.live_preset_digest(cfg, active_arms(cfg))
+    binding = setup_binding(cfg)
     rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": exp["dsh_version"],
            "policy": _policy_from_binding(binding), "host": isolation.host_platform(cfg),
-           # 审计 RT-03/RT-10：绑定题集/放行表/已安装插件实际内容，任何一项变化都使通行证失效
+           # 审计 RT-03/RT-10：绑定题集/放行表/已安装插件与实测内置预设/出厂配置，任何一项变化都使通行证失效
            "docker_home_mount": binding["docker_home_mount"],
            "preset_dump_digest": preset_digest,
            "suite_digest": binding["suite_digest"], "suite_dir": binding["suite_dir"],
@@ -648,6 +648,10 @@ def check_verified(cfg):
     if not cfg.get("_require_verified"):
         return True
     exp = (cfg.get("_experiment") or {}).get("id")
+    if cfg.get("_unverified"):
+        print(f" {WARN} --unverified：实验 {exp} 没有 setup 全绿的记录（金丝雀/保真/启动探针没过或没跑），"
+              "照样开跑；每条记录都会带 unverified=true，报告头会标出来")
+        return True
     if exp and os.path.isfile(verified_path(exp)):
         path = verified_path(exp)
         try:
@@ -659,33 +663,30 @@ def check_verified(cfg):
             with open(os.path.join(os.path.dirname(path), "setup.id"), encoding="ascii") as f:
                 generation = f.read().strip()
             binding = setup_binding(cfg)
-            want_preset_digest = None
-            if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
-                import preset_fidelity
-                want_preset_digest = preset_fidelity.live_preset_digest(cfg, active_arms(cfg))
             fidelity = rec.get("fidelity") or {}
             fid_bad = [arm for arm, v in fidelity.items() if isinstance(v, dict) and v.get("rc") not in (0, None)
                        and not v.get("skipped")]
-            if (generation and rec.get("setup_id") == generation
-                    and rec.get("experiment_id") == exp and rec.get("policy") == _policy_from_binding(binding)
-                    and rec.get("preset_dump_digest") == want_preset_digest
-                    and rec.get("suite_digest") == binding["suite_digest"]
-                    and rec.get("allow_sha256") == binding["allow_sha256"]
-                    and rec.get("profile_content") == binding["profile_content"]
-                    and not fid_bad
-                    and rec.get("host") == isolation.host_platform(cfg)
-                    and rec.get("dsh_version") == cfg["_experiment"]["dsh_version"]
-                    and set(dumps) == set(active_arms(cfg))
-                    and all(provenance.file_digest(os.path.join(os.path.dirname(path), f"{arm}.dump.txt")) == sha
-                            for arm, sha in dumps.items())):
-                return True
-            print(f" {WARN} setup 记录无效，或题集/题面指纹/放行表/已安装插件/配置/平台已变化，请重新 setup。")
+            local_ok = (generation and rec.get("setup_id") == generation
+                        and rec.get("experiment_id") == exp and rec.get("policy") == _policy_from_binding(binding)
+                        and rec.get("suite_digest") == binding["suite_digest"]
+                        and rec.get("allow_sha256") == binding["allow_sha256"]
+                        and rec.get("profile_content") == binding["profile_content"]
+                        and not fid_bad
+                        and rec.get("host") == isolation.host_platform(cfg)
+                        and rec.get("dsh_version") == cfg["_experiment"]["dsh_version"]
+                        and set(dumps) == set(active_arms(cfg))
+                        and all(provenance.file_digest(os.path.join(os.path.dirname(path), f"{arm}.dump.txt")) == sha
+                                for arm, sha in dumps.items()))
+            if local_ok:
+                want_preset_digest = None
+                if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
+                    import preset_fidelity
+                    want_preset_digest = preset_fidelity.live_preset_digest(cfg, active_arms(cfg))
+                if rec.get("preset_dump_digest") == want_preset_digest:
+                    return True
+            print(f" {WARN} setup 记录无效，或题集/题面指纹/放行表/已安装插件/内置预设/配置/平台已变化，请重新 setup。")
         except (Exception, SystemExit) as ex:
             print(f" {WARN} setup 记录无效或无法重算（{ex}），请重新 setup。")
-    if cfg.get("_unverified"):
-        print(f" {WARN} --unverified：实验 {exp} 没有 setup 全绿的记录（金丝雀/保真/启动探针没过或没跑），"
-              "照样开跑；每条记录都会带 unverified=true，报告头会标出来")
-        return True
     print(f" {BAD} 实验 {exp} 没有 setup 全绿的记录（runs/_setup/verified_{exp}.json）：金丝雀、预设保真、启动探针"
           "要么没跑、要么有 ✘，要么 setup 之后改过覆盖层/插件/DSH 版本。先跑 python bench/bench.py setup 并修到全绿；"
           "确实要跳过（例如 docker 模式下做不了保真）请加 --unverified，结果会被标注")
@@ -743,12 +744,11 @@ def cmd_setup(a):
     js_tasks = [t for t in run_bench.load_tasks(tdir, "all" if is_external_dir(tdir) else "pool")
                 if t["grader"] == "polyglot_javascript"]
     has_js = bool(js_tasks)
-    if not docker:
-        bad_js = [t["task_id"] for t in js_tasks
-                  if os.path.lexists(os.path.join(t.get("_task_dir") or os.path.join(tdir, t["task_id"]), "workspace", "node_modules"))]
-        if bad_js:
-            print(f" {BAD} 以下 JS 题的 workspace 已包含 node_modules，env 模式无法挂载只读测试工具包：{', '.join(bad_js[:5])}")
-            return 1
+    bad_js = [t["task_id"] for t in js_tasks
+              if os.path.lexists(os.path.join(t.get("_task_dir") or os.path.join(tdir, t["task_id"]), "workspace", "node_modules"))]
+    if bad_js:
+        print(f" {BAD} 以下 JS 题的 workspace 已包含 node_modules，不能挂载只读测试工具包：{', '.join(bad_js[:5])}")
+        return 1
     if not docker and has_js and not os.environ.get("DSHBENCH_SKIP_JS_CACHE"):
         print("== 预装 JS 测试工具（断网跑题时给模型自测用，判分也用它）")
         info["js_ready"] = preinstall_js(os.path.join(HERE, "..", "docker", "nodekit-package.json"))
@@ -1323,7 +1323,7 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
 
 
 def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
-    if not cfg.get("_pending", True):
+    if "_pending" in cfg and not cfg["_pending"]:
         return True  # 即使直接调用也不能为零份答卷启动周期探测。
     # 基础设施故障只阻止新作答，不把其它槽已成功的在途答卷误记为用户中断。
     halt = threading.Event()
@@ -1341,6 +1341,8 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
         print(f" {BAD} 拒绝续跑：同一实验 {cfg['_experiment']['id']} 的并发/分片条件已改变：{'；'.join(conflicts[:6])}")
         print("   恢复原配置后重试；若确实要改并发，请先完整备份并将旧 runs 目录改名归档，再用空的新 runs 目录重新 setup、登记为新实验。未请求上游。")
         return False
+    if not cfg.get("_pending"):
+        return True  # 私有入口缺 _pending 时同样 fail-closed，不启动 Gate 或代理。
     if shards > 1:
         ids_all = [t["task_id"] for t in tasks]
         groups = [set(ids_all[j::shards]) for j in range(shards)]

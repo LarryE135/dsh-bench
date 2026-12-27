@@ -1093,58 +1093,85 @@ def diagnostics(recs):
             cur["pruned"] += int(ts.get("pruned") or 0)
 
     n_runs = max(len(rs), 1)
-    tool_stats = {
-        k: {
+    tool_stats = {}
+    for k, v in sorted(tool_agg.items(), key=lambda kv: (-kv[1]["dur_ms"], -kv[1]["calls"], kv[0])):
+        dur_s = round(v["dur_ms"] / 1000.0, 3)
+        avg_ms = round(v["dur_ms"] / max(v["calls"], 1), 2)
+        tool_stats[k] = {
             "calls": v["calls"],
             "calls_per_run": round(v["calls"] / n_runs, 2),
             "dur_ms": round(v["dur_ms"], 2),
-            "dur_s": round(v["dur_ms"] / 1000.0, 3),
-            "avg_ms": round(v["dur_ms"] / max(v["calls"], 1), 2),
+            "dur_s": dur_s,
+            "dur_s_display": f"{dur_s:.2f}",
+            "avg_ms": avg_ms,
+            "avg_ms_display": f"{avg_ms:.1f}",
             "errors": v["errors"],
             "pruned": v["pruned"],
         }
-        for k, v in sorted(tool_agg.items(), key=lambda kv: (-kv[1]["dur_ms"], -kv[1]["calls"], kv[0]))
-    }
+
+    turns_p50 = pct(turns, 0.5)
+    turns_p90 = pct(turns, 0.9)
+    tools_per_turn = tot_tools / max(tot_turns, 1e-9)
+    first_p50 = pct(first_p, 0.5)
+    peak_p50 = pct(peak_p, 0.5)
+    peak_p90 = pct(peak_p, 0.9)
+    comp_acc = sum(r["pass"] for r in comp_runs) / max(len(comp_runs), 1) if comp_runs else None
+    ev_tool_dur_s = round(ev_tool_dur_ms / 1000.0, 3)
+    reread_rate = (reread_after_prune / pruned_count) if pruned_count > 0 else 0.0
+    real_comp_dur_s_r = round(real_comp_dur_s, 2)
+    local_h = sum(local_list) / 3600.0
+    has_api_timing = bool(api_list)
 
     return {
         "n_runs": len(rs),
         **tool_batches(rs),
         "n_with_u": len(with_u),
-        "turns_p50": pct(turns, 0.5), "turns_p90": pct(turns, 0.9),
+        "turns_p50": turns_p50, "turns_p90": turns_p90,
         "tools_p50": pct(tools, 0.5), "tools_p90": pct(tools, 0.9),
-        "tools_per_turn": tot_tools / max(tot_turns, 1e-9),
-        "first_p50": pct(first_p, 0.5), "peak_p50": pct(peak_p, 0.5), "peak_p90": pct(peak_p, 0.9),
+        "tools_per_turn": tools_per_turn,
+        "first_p50": first_p50, "peak_p50": peak_p50, "peak_p90": peak_p90,
         "comp_n": len(comp_runs),
         "comp_rate": len(comp_runs) / max(len(with_u), 1),
-        "comp_acc": sum(r["pass"] for r in comp_runs) / max(len(comp_runs), 1) if comp_runs else None,
+        "comp_acc": comp_acc,
         "nocomp_acc": sum(r["pass"] for r in nocomp_runs) / max(len(nocomp_runs), 1) if nocomp_runs else None,
         "api_h": sum(api_list) / 3600.0,
-        "local_h": sum(local_list) / 3600.0,
+        "local_h": local_h,
         "local_share": sum(local_list) / max(wall_with_api, 1e-9) if wall_with_api > 0 else 0.0,
         "queue_h": queue_s / 3600.0,
         "backoff_h": backoff_s / 3600.0,
         "local_p50": pct(local_list, 0.5),
-        "has_api_timing": bool(api_list),
+        "has_api_timing": has_api_timing,
         "timed_runs": len(timed),
         # v1.3 事件级归因
         "ev_tool_calls": ev_tool_calls,
-        "ev_tool_dur_s": round(ev_tool_dur_ms / 1000.0, 3),
+        "ev_tool_dur_s": ev_tool_dur_s,
         "ev_tool_errors": ev_tool_errors,
         "pruned_count": pruned_count,
         "pruned_chars": pruned_chars,
         "pruned_tokens": pruned_tokens,
         "reread_after_prune": reread_after_prune,
-        "reread_rate": (reread_after_prune / pruned_count) if pruned_count > 0 else 0.0,
+        "reread_rate": reread_rate,
         "real_comp_events": real_comp_events,
         "real_comp_runs": len(real_comp_runs),
         "real_comp_acc": (sum(r["pass"] for r in real_comp_runs) / len(real_comp_runs)) if real_comp_runs else None,
-        "real_comp_dur_s": round(real_comp_dur_s, 2),
+        "real_comp_dur_s": real_comp_dur_s_r,
         "llm_retries": llm_retries,
         "event_read_errors": dict(event_read_errors),
         "session_partial_runs": session_partial_runs,
         "untrusted_fields": dict(untrusted_fields),
         "tool_stats": tool_stats,
         "has_event_tools": bool(ev_tool_calls or pruned_count or real_comp_events or llm_retries),
+        "display": {
+            "turns_p50": f"{turns_p50:.0f}",
+            "turns_p50_p90": f"{turns_p50:.0f}/{turns_p90:.0f}",
+            "tools_per_turn": f"{tools_per_turn:.2f}",
+            "first_peak_k": f"{first_p50 / 1e3:.1f}k / {peak_p50 / 1e3:.1f}k",
+            "comp": f"{len(comp_runs)} ({comp_acc * 100:.0f}%)" if comp_acc is not None else "0",
+            "ev_tool_dur_s": f"{ev_tool_dur_s:.2f}",
+            "reread": f"{pruned_count} ({reread_rate * 100:.0f}%)" if pruned_count else "0",
+            "real_comp": f"{real_comp_events} ({real_comp_dur_s_r:.1f}s)" if real_comp_events else "0",
+            "local_h": f"{local_h:.2f}" if has_api_timing else "-",
+        },
     }
 
 
@@ -1163,6 +1190,11 @@ def mark_events_unavailable(dg):
     out["untrusted_fields"] = {}
     out["events_unavailable"] = True
     out["has_event_tools"] = False
+    if isinstance(out.get("display"), dict):
+        disp = dict(out["display"])
+        for k in ("ev_tool_dur_s", "reread", "real_comp"):
+            disp[k] = "快照未保存"
+        out["display"] = disp
     return out
 
 
@@ -1208,6 +1240,7 @@ def build_disagreement_rows(res, base_name):
                 fail_status = fail_b.get("status")
                 fail_detail = fail_b.get("detail") or {}
                 why = f"{base_name} 失败：{fail_status} " + json.dumps(fail_detail, ensure_ascii=False)[:120]
+            delta_val = (pa - pb) * 100.0
             rows.append({
                 "arm": arm,
                 "base": base_name,
@@ -1216,16 +1249,25 @@ def build_disagreement_rows(res, base_name):
                 "cluster": declared.get((tid, sha), suites.cluster_of(tid)),
                 "dimension": dim,
                 "base_rate": pb,
+                "base_rate_display": f"{pb * 100:.0f}%",
                 "base_ok": round(pb * len(brs)),
                 "base_n": len(brs),
                 "arm_rate": pa,
+                "arm_rate_display": f"{pa * 100:.0f}%",
                 "arm_ok": round(pa * len(ars)),
                 "arm_n": len(ars),
-                "delta_pp": round((pa - pb) * 100.0, 2),
+                "delta_pp": round(delta_val, 2),
+                "delta_display": f"{delta_val:+.0f}",
                 "base_turns": round(bturn, 2),
+                "base_turns_display": f"{bturn:.1f}",
                 "arm_turns": round(aturn, 2),
+                "arm_turns_display": f"{aturn:.1f}",
                 "base_peak": int(bpeak),
+                "base_peak_k_display": f"{bpeak / 1e3:.0f}",
+                "base_peak_k_1f_display": f"{bpeak / 1e3:.1f}",
                 "arm_peak": int(apeak),
+                "arm_peak_k_display": f"{apeak / 1e3:.0f}",
+                "arm_peak_k_1f_display": f"{apeak / 1e3:.1f}",
                 "base_pruned": bpruned,
                 "arm_pruned": apruned,
                 "base_reread": breread,
@@ -1259,10 +1301,10 @@ def build_disagreements_md(res, base_name):
             safe_why = r["why"].replace("|", "\\|").replace("\n", " ")
             lines.append(
                 f"| `{r['task_id']}` | `{r['cluster']}` | {r['dimension']} | "
-                f"{r['base_rate']*100:.0f}% ({r['base_ok']}/{r['base_n']}) | "
-                f"{r['arm_rate']*100:.0f}% ({r['arm_ok']}/{r['arm_n']}) | "
-                f"{r['delta_pp']:+.0f} | {r['base_turns']:.1f}/{r['arm_turns']:.1f} | "
-                f"{r['base_peak']/1e3:.0f}/{r['arm_peak']/1e3:.0f} | "
+                f"{r['base_rate_display']} ({r['base_ok']}/{r['base_n']}) | "
+                f"{r['arm_rate_display']} ({r['arm_ok']}/{r['arm_n']}) | "
+                f"{r['delta_display']} | {r['base_turns_display']}/{r['arm_turns_display']} | "
+                f"{r['base_peak_k_display']}/{r['arm_peak_k_display']} | "
                 f"{r['base_pruned']}({r['base_reread']})/{r['arm_pruned']}({r['arm_reread']}) | {safe_why} |"
             )
     if not any_row:

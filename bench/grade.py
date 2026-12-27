@@ -3910,7 +3910,7 @@ def _external_env(extra=None):
     PYTHONSAFEPATH=1 等价 -P：即使模板用 -m/-c，当前目录与脚本目录也不会进 sys.path 首位（配合可信空 cwd）。"""
     env = {}
     for k, v in os.environ.items():
-        if k.upper() in _EXT_ENV_KEEP or k in _EXT_ENV_PASS or k.upper() in _EXT_ENV_PASS:
+        if k.upper() in _EXT_ENV_KEEP or k in _EXT_ENV_PASS or (os.name == "nt" and k.upper() in _EXT_ENV_PASS):
             env[k] = v
     allow = (os.environ.get("DSHB_EXTERNAL_ENV_ALLOW") or "").replace(";", ",")
     for k in allow.split(","):
@@ -3968,6 +3968,10 @@ def g_external_cmd(task, tdir, rdir):
     }
     if "{result_file}" not in str(tmpl):
         return result(False, grader_error="外部判分命令必须通过 {result_file} 写入成绩，stdout 仅用于日志")
+    try:
+        _check_external_script_tokens(tmpl)
+    except ValueError as ex:
+        return result(False, grader_error=str(ex))
     with tempfile.TemporaryDirectory(prefix="dshb_ext_cwd_") as run_cwd, \
             tempfile.TemporaryDirectory(prefix="dshb_ext_result_") as result_dir:
         subs["result_file"] = os.path.join(result_dir, "result.json")
@@ -4173,9 +4177,18 @@ GRADERS = {"mcq": g_mcq, "exact_int": g_exact_int, "lcb_stdio": g_lcb_stdio, "lc
 
 
 _INTERPRETER_RX = re.compile(
-    r"^(?:python(?:\d+(?:\.\d+)*)?|py|node|nodejs|bash|sh|dash|zsh|pwsh|powershell|cmd|ruby|perl)(?:\.(?:exe|cmd|bat))?$",
+    r"^(?:pythonw?(?:\d+(?:\.\d+)*)?|pypy(?:\d+(?:\.\d+)*)?|py|node|nodejs|bash|sh|dash|zsh|pwsh|powershell|cmd|env|ruby|perl)(?:\.(?:exe|cmd|bat))?$",
     re.IGNORECASE,
 )
+_PY_INTERPRETER_RX = re.compile(
+    r"^(?:pythonw?(?:\d+(?:\.\d+)*)?|pypy(?:\d+(?:\.\d+)*)?|py)(?:\.(?:exe|cmd|bat))?$",
+    re.IGNORECASE,
+)
+_SCRIPT_EXTS = frozenset((
+    ".py", ".pyw", ".js", ".cjs", ".mjs", ".sh", ".bash", ".zsh", ".ps1", ".rb",
+    ".cmd", ".bat", ".pl", ".lua", ".php", ".jar",
+))
+_WRAPPER_NAMES = frozenset(("env", "cmd", "bash", "sh", "dash", "zsh", "pwsh", "powershell"))
 
 
 def _private_digest(root):
@@ -4214,56 +4227,141 @@ def _semantic_external_env():
     return out
 
 
-def _is_interpreter_token(raw_token, resolved):
+def _canonical_interpreter(raw_token, resolved=None, env_path=None):
+    """确认标准解释器/包装命令并返回规范名，否则返回 None。自定义目录里的同名脚本不会被误跳过。"""
     tok = str(raw_token).strip('"')
     if tok == "{python}":
-        return True
-    for candidate in (tok, resolved):
-        base = os.path.basename(str(candidate or "").rstrip("/\\"))
-        if base and _INTERPRETER_RX.match(base):
-            return True
-    return False
+        return "{python}"
+    base = os.path.basename(tok.rstrip("/\\"))
+    if not base or not _INTERPRETER_RX.match(base):
+        return None
+    bare = ("/" not in tok and "\\" not in tok)
+    if not bare:
+        res_real = os.path.realpath(resolved or tok)
+        py_real = os.path.realpath(PY)
+        on_path = shutil.which(base, path=env_path)
+        path_real = os.path.realpath(on_path) if on_path else None
+        if res_real != py_real and (not path_real or res_real != path_real):
+            return None
+    stem = re.sub(r"\.(?:exe|cmd|bat)$", "", base, flags=re.IGNORECASE).lower()
+    return "{python}" if _PY_INTERPRETER_RX.match(base) else stem
+
+
+def _split_template(template):
+    return [str(t) for t in template] if isinstance(template, list) else shlex.split(template or "", posix=os.name != "nt")
+
+
+def _check_external_script_tokens(template, env_path=None):
+    """拒绝把被测工作区或交付目录（{work_dir}/{deliverables}）当作判分脚本或可执行文件执行。"""
+    args = _split_template(template)
+    expect_exec = True
+    for i, token in enumerate(args):
+        raw = str(token).strip('"')
+        if expect_exec:
+            if "{work_dir}" in raw or "{deliverables}" in raw:
+                raise ValueError("外部判分命令不得从被测工作区或交付目录执行脚本")
+            if raw.startswith("-"):
+                if raw in ("-c", "-m", "/c", "/C"):
+                    expect_exec = False
+                continue
+            resolved = shutil.which(raw, path=env_path) or raw if i == 0 else raw
+            canon = _canonical_interpreter(raw, resolved, env_path)
+            if canon:
+                if canon in _WRAPPER_NAMES:
+                    continue  # wrapper may be followed by another interpreter or script
+                continue
+            expect_exec = False
 
 
 def _external_inputs(template, task):
     import provenance
     env = _external_env()
-    private_roots = {}
+    env_path = env.get("PATH")
+    _check_external_script_tokens(template, env_path=env_path)
+    private_map = {}
     for key in ("OFFICE_BENCH_PRIVATE", "DSHB_PRIVATE_ROOT"):
         if env.get(key):
-            private_roots[key] = _private_digest(env[key])
+            real = os.path.realpath(env[key])
+            if real not in private_map:
+                private_map[real] = _private_digest(env[key])
     private_val = env.get("OFFICE_BENCH_PRIVATE") or env.get("DSHB_PRIVATE_ROOT") or ""
-    subs = {"python": PY, "private_root": private_val, "task_id": str(task.get("task_id", ""))}
-    args = template if isinstance(template, list) else shlex.split(template or "", posix=os.name != "nt")
+    task_dir_val = os.path.abspath(task.get("_task_dir")) if task.get("_task_dir") else ""
+    subs = {"python": PY, "private_root": private_val, "task_dir": task_dir_val,
+            "task_id": str(task.get("task_id", ""))}
+    args = _split_template(template)
     files = {}
     arg_dirs = {}
-    seen_roots = {os.path.realpath(env[k]) for k in private_roots}
+    canonical_cmd = []
+    seen_roots = set(private_map)
+    expect_exec = True
+
+    def _portable_path(p):
+        real = os.path.realpath(p)
+        for root_real in sorted(private_map, key=len, reverse=True):
+            try:
+                if os.path.commonpath([real, root_real]) == root_real:
+                    rel = os.path.relpath(real, root_real).replace(os.sep, "/")
+                    return "{private_root}" if rel == "." else f"{{private_root}}/{rel}"
+            except ValueError:
+                pass
+        return None
+
     for i, token in enumerate(args):
         raw_token = str(token).strip('"')
+        if raw_token == "{python}":
+            canonical_cmd.append("{python}")
+            continue
         arg = _expand_placeholders(raw_token, subs)
         if i == 0:
-            resolved = shutil.which(arg, path=env.get("PATH")) or arg
-            if _is_interpreter_token(raw_token, resolved):
+            resolved = shutil.which(arg, path=env_path) or arg
+            canon = _canonical_interpreter(raw_token, resolved, env_path)
+            if canon:
+                canonical_cmd.append(canon)
                 continue
             arg = resolved
-        elif arg.startswith("-") and "=" in arg:
-            arg = arg.split("=", 1)[1].strip('"')
-        if not os.path.isabs(arg):
+        elif expect_exec and not raw_token.startswith("-"):
+            resolved = shutil.which(arg, path=env_path) or arg
+            canon = _canonical_interpreter(raw_token, resolved, env_path)
+            if canon:
+                canonical_cmd.append(canon)
+                continue
+        is_flag = raw_token.startswith("-")
+        if expect_exec and is_flag and raw_token in ("-c", "-m", "/c", "/C"):
+            expect_exec = False
+        flag_prefix = ""
+        check_arg = arg
+        if is_flag and "=" in arg:
+            flag_prefix, val = arg.split("=", 1)
+            check_arg = val.strip('"')
+        portable = _portable_path(check_arg) if os.path.isabs(check_arg) else None
+        if portable is not None:
+            canonical_cmd.append(f"{flag_prefix}={portable}" if flag_prefix else portable)
+        else:
+            canonical_cmd.append(raw_token)
+        if not os.path.isabs(check_arg):
+            if expect_exec and not is_flag:
+                expect_exec = False
             continue
-        if os.path.isfile(arg):
-            files[f"{i}:{raw_token}"] = provenance.file_digest(arg)
-            if os.path.splitext(arg)[1].lower() in (".py", ".pyw", ".js", ".cjs", ".mjs", ".sh", ".ps1", ".rb"):
-                parent = os.path.dirname(os.path.realpath(arg))
+        key_token = portable or raw_token
+        if os.path.isfile(check_arg):
+            files[f"{i}:{key_token}"] = provenance.file_digest(check_arg)
+            ext = os.path.splitext(check_arg)[1].lower()
+            if (expect_exec and not is_flag) or ext in _SCRIPT_EXTS:
+                parent = os.path.dirname(os.path.realpath(check_arg))
                 if parent not in seen_roots:
                     seen_roots.add(parent)
-                    arg_dirs[f"script_dir:{i}:{raw_token}"] = _private_digest(parent)
-        elif os.path.isdir(arg):
-            real = os.path.realpath(arg)
+                    arg_dirs[f"script_dir:{i}:{key_token}"] = _private_digest(parent)
+            if expect_exec and not is_flag:
+                expect_exec = False
+        elif os.path.isdir(check_arg):
+            real = os.path.realpath(check_arg)
             if real not in seen_roots:
                 seen_roots.add(real)
-                arg_dirs[f"dir:{i}:{raw_token}"] = _private_digest(arg)
-    return {"scripts": files, "private_roots": private_roots, "dependencies": arg_dirs,
-            "environment": provenance.digest(_semantic_external_env())}
+                arg_dirs[f"dir:{i}:{key_token}"] = _private_digest(check_arg)
+            if expect_exec and not is_flag:
+                expect_exec = False
+    return {"command": canonical_cmd, "scripts": files, "private_roots": sorted(private_map.values()),
+            "dependencies": arg_dirs, "environment": provenance.digest(_semantic_external_env())}
 
 
 def _criteria(task, grader_version=None):
@@ -4272,7 +4370,6 @@ def _criteria(task, grader_version=None):
                 if not k.startswith("_") and k not in ("role", "layer", "source", "grader_cmd", "role_note")}
     if task["grader"] == "external_cmd":
         template = task.get("grader_cmd") or os.environ.get("DSHB_EXTERNAL_GRADER")
-        criteria["command"] = template
         criteria["version"] = (grader_version or task.get("grader_version") or
                                os.environ.get("DSHB_EXTERNAL_GRADER_VERSION"))
         criteria.update(_external_inputs(template, task))
