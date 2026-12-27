@@ -12,7 +12,7 @@
   "permission_mode": "danger-full-access",
   "isolation": "env",
   "docker_home_mount": "profile-ro",
-  "_docker_home_mount说明": "docker 模式下 DSH_HOME 怎么挂进容器（审计 R-14）。profile-ro（默认）= 只把这一臂的 profile 只读挂进去，别的臂的 profile 与 .credentials.yaml/.env 不进容器；rw = 旧行为，整个 DSH_HOME 可写挂载（只在某个 DSH 版本运行时必须写 profile 时用）",
+  "_docker_home_mount说明": "docker 模式下 DSH_HOME 怎么挂进容器（审计 R-14 / M2-02）。profile-ro（默认）= 只把这一臂的 profile 只读挂进去，DSH_HOME 使用 tmpfs，别的臂的 profile 与 .credentials.yaml/.env 不进容器；rw = 诊断模式，仅允许当前 profile 可写，setup 和作答均需显式添加 --unverified 且不发通行证。挂载方式计入实验标识",
   "work_root": null,
   "state_root": null,
   "dsh_home": null,

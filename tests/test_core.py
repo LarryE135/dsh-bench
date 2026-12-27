@@ -1202,23 +1202,34 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
                 def shutdown(self): pass
                 def server_close(self): pass
 
-            with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
-                 mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
-                 mock.patch.object(bench_mod.usage_proxy, "drain"), \
-                 mock.patch.object(bench_mod, "port_free", return_value=True), \
-                 mock.patch.object(run_bench, "run_slot", return_value=0), \
+            with mock.patch.object(bench_mod, "Gate", side_effect=AssertionError("0 pending must not build Gate")), \
+                 mock.patch.object(bench_mod.usage_proxy, "start", side_effect=AssertionError("0 pending must not start proxy")), \
                  mock.patch.object(bench_mod, "grade_runs_dir", return_value=1) as grader:
                 self.assertFalse(bench_mod.run_slots(cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
                 grader.assert_called_once()
 
             # Even if grade_runs_dir returns 0 without producing results_*.jsonl, verification must fail!
-            with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
-                 mock.patch.object(bench_mod.usage_proxy, "start", return_value=DummySrv()), \
-                 mock.patch.object(bench_mod.usage_proxy, "drain"), \
-                 mock.patch.object(bench_mod, "port_free", return_value=True), \
-                 mock.patch.object(run_bench, "run_slot", return_value=0), \
+            with mock.patch.object(bench_mod, "Gate", side_effect=AssertionError("0 pending must not build Gate")), \
+                 mock.patch.object(bench_mod.usage_proxy, "start", side_effect=AssertionError("0 pending must not start proxy")), \
                  mock.patch.object(bench_mod, "grade_runs_dir", return_value=0):
                 self.assertFalse(bench_mod.run_slots(cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+
+            with mock.patch.object(bench_mod, "Gate", side_effect=AssertionError("0 pending must not build Gate")), \
+                 mock.patch.object(bench_mod.isolation, "docker_start_proxy", side_effect=AssertionError("0 pending must not start docker proxy")), \
+                 mock.patch.object(bench_mod.isolation, "docker_stop_proxy") as stop_proxy, \
+                 mock.patch.object(bench_mod, "grade_runs_dir", return_value=1) as grader:
+                docker_cfg = dict(cfg, isolation="docker", _docker_image="image")
+                self.assertFalse(bench_mod.run_slots(docker_cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+                self.assertTrue(grader.call_args.kwargs["use_docker"])
+                self.assertEqual(grader.call_args.kwargs["image"], "image")
+                stop_proxy.assert_not_called()
+
+            # With an actual pending attempt (rep=1), docker proxy starts, stops, and grading failure still propagates.
+            def write_rep1(*_args, **_kwargs):
+                with open(os.path.join(out_dir, "attempts_std_r0_p8701.jsonl"), "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"arm": "std", "task_id": "T1", "task_sha": sha, "rep": 1, "rid": "r2",
+                                         "graded": True, "status": "ok", "ts": 11.0, "experiment": {"id": "current"}}) + "\n")
+                return 1
 
             with mock.patch.object(bench_mod, "Gate", return_value=DummyGate()), \
                  mock.patch.object(bench_mod.isolation, "docker_start_proxy", return_value="proxy"), \
@@ -1226,10 +1237,10 @@ class TestExternalAuditV13Fixes(unittest.TestCase):
                  mock.patch.object(bench_mod.isolation, "docker_stop_proxy") as stop_proxy, \
                  mock.patch.object(bench_mod, "port_free", return_value=True), \
                  mock.patch.object(bench_mod.time, "sleep"), \
-                 mock.patch.object(run_bench, "run_slot", return_value=0), \
+                 mock.patch.object(run_bench, "run_slot", side_effect=write_rep1), \
                  mock.patch.object(bench_mod, "grade_runs_dir", return_value=1) as grader:
                 docker_cfg = dict(cfg, isolation="docker", _docker_image="image")
-                self.assertFalse(bench_mod.run_slots(docker_cfg, [("std", [0])], "all", out_dir, tasks_dir=tasks_dir))
+                self.assertFalse(bench_mod.run_slots(docker_cfg, [("std", [0, 1])], "all", out_dir, tasks_dir=tasks_dir))
                 self.assertTrue(grader.call_args.kwargs["use_docker"])
                 self.assertEqual(grader.call_args.kwargs["image"], "image")
                 stop_proxy.assert_called_once_with("proxy")

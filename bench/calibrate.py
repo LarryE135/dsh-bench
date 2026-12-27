@@ -148,7 +148,20 @@ def main():
         selected_ids = {item["task_id"] for item in final}
         pilot_passes = {tid: [r["pass"] for _, r in sorted(rs.items())]
                         for tid, rs in runs.items() if tid in selected_ids}
-        json.dump({"final": final, "log": log, "experiment": experiment, "pilot_passes": pilot_passes}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        quality = {
+            "verified": True,
+            "arm": a.arm,
+            "repeats": a.repeats,
+            "experiment": experiment,
+            "pilot_issues": [],
+            "pilot_digest": provenance.digest([
+                experiment, a.arm, a.repeats,
+                sorted((tid, passes) for tid, passes in pilot_passes.items()),
+            ]),
+        }
+        json.dump({"schema_version": 2, "final": final, "log": log, "experiment": experiment,
+                   "pilot_passes": pilot_passes, "quality": quality},
+                  open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     if a.apply and not a.dry:
         chosen = {f["task_id"]: f["layer"] for f in final}
         for tid, t in tasks.items():

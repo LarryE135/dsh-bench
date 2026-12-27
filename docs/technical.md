@@ -103,7 +103,7 @@ runs/
 
 报告 JSON 中，`paired[].n_items` 为正确率配对题数，`cost_n_items`、`wall_n_items` 分别为可计价和可比较墙钟的配对题数。`overview[].wall_ok` 是有有效墙钟的运行次数，覆盖不全则 `wall_h` 为空；`diagnostics[臂].timed_runs / n_runs` 为 API 和本地耗时归因的运行覆盖。全待评时 `report` 更新诊断页并返回非零，不嵌入旧评分卡。
 
-配对表和总览可优先读取 `*_display` 字段，沿用 Markdown 的精度和舍入。数值字段供运算使用，JSON 中非有限数值仍为 `null`。区间上界无穷时，展示字段以 `+∞` 区别于缺失。评分卡使用主报告的实验设计检查和计划比较臂集合，诊断数据仅展示描述性结果，具体原因见 `design_issues`。
+配对表、总览、分维度与评分卡轴分均提供服务端格式化的 `*_display` 字段，HTML 优先消费以与 Markdown 保持同一舍入规则。数值字段供运算使用，JSON 中非有限数值仍为 `null`。区间端点无穷时，展示字段以 `+∞` / `-∞` 区别于缺失。评分卡按逐臂完整配对执行主报告的实验设计检查，并沿用计划比较臂集合；若多臂交集被其他臂缩减，评分卡会注明覆盖缩减并抑制截断子集上的配对推断（完整逐臂配对仍以主报告为准），诊断数据仅展示描述性结果，具体原因见 `design_issues`。
 
 新快照在 schema 1 中增加 `suite_digest_kind=task_versions_v1`、`excluded`、`n_excluded`，并保留各次尝试、排队和退避时长。`suite_sha256` 是题号与版本集合摘要（截取前 16 位十六进制），不是对成绩或文件的签名。旧快照没有排除清单时仅供描述；从原始账本重新冻结，不要手工补一个空清单。
 
@@ -119,7 +119,7 @@ with open(args.result_file, "x", encoding="utf-8") as f:
 
 只读取一份 UTF-8 JSON 对象，上限 4 MiB，拒绝重复键、链接和额外文本。支持 `{"pass": true, "frac": 1, "detail": {}}`、`{"valid": true, "Q": 80}`、`{"exact": true, "score_percent": 100}` 和旧式 `{"passed": true, "score": 100, "score_max": 100}`。布尔字段用 JSON 布尔值，`frac` 取 0–1，百分制分数取 0–100。通过使用退出码 0，退出码 1 可搭配明确的未通过结果。缺失或无效成绩记为 `grader_error`，可重新评分。
 
-优先使用参数数组与绝对路径。将脚本、辅助模块及只读数据放在专用目录，另选位置保存账本、日志和临时文件。评分指纹覆盖命令、可识别的绝对路径文件和脚本所在目录、目录参数、`OFFICE_BENCH_PRIVATE` 或 `DSHB_PRIVATE_ROOT` 指定的目录，以及实际传入的环境变量摘要。目录树跳过 `.git` 和 `__pycache__`，拒绝链接。切勿将结果目录与判分脚本放在同一目录树中。
+优先使用参数数组与绝对路径（解释器建议写 `{python}`）。将脚本、辅助模块及只读数据放在不含符号链接的专用普通文件目录，另选位置保存账本、日志和临时文件。评分指纹覆盖命令、脚本与文件参数（自动跳过标准解释器二进制本身）、脚本所在目录、目录参数、`OFFICE_BENCH_PRIVATE` 或 `DSHB_PRIVATE_ROOT` 的目录内容摘要，以及 `DSHB_EXTERNAL_ENV_ALLOW` 显式放行的语义环境变量（排除 `TEMP`/`PATH`/`HOME` 等机器与会话变量，避免跨 shell 或跨机漂移）。目录树跳过 `.git` 和 `__pycache__`，拒绝链接。切勿将结果目录与判分脚本放在同一目录树中。
 
 仅在显式声明 `external_grader_version`、题目 `grader_version` 或 `DSHB_EXTERNAL_GRADER_VERSION` 且指纹相同时复用已评成绩。动态导入、系统库和外部服务无法全部自动追踪，这些依赖变化时请更新版本标记。缺少版本时每次重新判已有答卷。
 

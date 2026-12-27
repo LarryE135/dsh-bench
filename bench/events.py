@@ -313,14 +313,61 @@ def _read_zstd(path, limit):
                 del out[committed:]
                 return out, "invalid_zstd"
         return out, None
-    try:
-        with zstd.open(path, "rb") as reader:
-            return bytearray(reader.read(limit)), None
-    except EOFError:
-        # Python 3.14 compression.zstd 对不完整帧报 EOFError：按截断尾帧处理（已读部分不提交）
-        return bytearray(), "truncated_zstd"
-    except zstd.ZstdError as exc:
-        raise ValueError("invalid_zstd") from exc
+    with open(path, "rb") as source:
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("size_limit")
+    mv = memoryview(raw)
+    pos = 0
+    out = bytearray()
+    opts = {zstd.DecompressionParameter.window_log_max: 26}
+    while pos < len(mv) and len(out) < limit:
+        committed = len(out)
+        try:
+            fsize = zstd.get_frame_size(mv[pos:])
+        except zstd.ZstdError:
+            if len(mv) - pos >= 4:
+                magic = int.from_bytes(mv[pos:pos + 4], "little")
+                if magic != 0xFD2FB528 and not (0x184D2A50 <= magic <= 0x184D2A5F):
+                    return out, "invalid_zstd"
+            dec = zstd.ZstdDecompressor(options=opts)
+            try:
+                chunk = dec.decompress(mv[pos:], max_length=limit - len(out))
+                out.extend(chunk)
+                while not dec.eof and not dec.needs_input and len(out) < limit:
+                    chunk = dec.decompress(b"", max_length=limit - len(out))
+                    if not chunk:
+                        break
+                    out.extend(chunk)
+                if len(out) == limit:
+                    break
+            except zstd.ZstdError:
+                del out[committed:]
+                return out, "invalid_zstd"
+            del out[committed:]
+            return out, "truncated_zstd"
+        if fsize <= 0 or pos + fsize > len(mv):
+            return out, "truncated_zstd"
+        dec = zstd.ZstdDecompressor(options=opts)
+        try:
+            frame = mv[pos:pos + fsize]
+            chunk = dec.decompress(frame, max_length=min(limit - len(out), 65536))
+            out.extend(chunk)
+            while not dec.eof and not dec.needs_input and len(out) < limit:
+                chunk = dec.decompress(b"", max_length=min(limit - len(out), 65536))
+                if not chunk:
+                    break
+                out.extend(chunk)
+            if len(out) == limit:
+                break
+            if not dec.eof:
+                del out[committed:]
+                return out, "truncated_zstd"
+            pos += fsize
+        except zstd.ZstdError:
+            del out[committed:]
+            return out, "invalid_zstd"
+    return out, None
 
 
 def _json_rows(lines, bad=None):

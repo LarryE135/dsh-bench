@@ -29,10 +29,28 @@
 | M5-03 | 已确认，两端舍入结果可不同 | 正确率、分差和配对区间共用显示文本。33/80 显示为 41.2%，分差 +1.25 显示为 +1.2。 |
 | M6-01 | 已确认，抓取未固定修订且未核验答案 | 固定上游提交并核验 5 份 Parquet 文件及 8 对题面与答案摘要。Windows 重建统一使用 LF，实际落盘的 16 份文件全部匹配。仓库仅保存来源与摘要。 |
 
+## 两路独立复核与二次修订
+
+针对首轮修订 `52f94df`，分两路派出独立的 **DSH（Cherry · DeepSeek V4.1 Flash 1214）** 只读复核（第一路覆盖 M1-01 至 M2-06，第二路覆盖 M3-01 至 M6-01）。两路均确认未发现阻断项，原 20 项主修复路径及 M1-03 正式 CLI 异议均成立，同时发现 1 项中危回归（M3-01）、1 项中危待验证缺口（M2-03）及若干低危残余。全部已对照源码逐项核实并完成二次修订：
+
+| 复核项 | 关联编号 | 级别 | 核实结论与二次修复 |
+|---|---|---|---|
+| 外部判分指纹随进程环境漂移 | M3-01 | 中（回归） | 已确认。`_external_inputs` 原对整份 `_external_env()` 求摘要且哈希解释器文件，导致切换 `TEMP`/`PATH`/venv 或跨机判分时 `grading_id` 漂移并被 `compatible_items` 剔除配对。已改为仅绑定 `DSHB_EXTERNAL_ENV_ALLOW` 语义变量、`OFFICE_BENCH_PRIVATE`/`DSHB_PRIVATE_ROOT` 目录内容（按逻辑变量名而非宿主路径）及脚本/文件参数，跳过标准解释器二进制本身；链接拒绝报错补充路径与迁移提示。 |
+| 通行证未绑定包内内置预设 | M2-03 | 中 | 已确认。真实 `profiles/web/package.json` 通过 bundle 引用内置预设，原 `preset_source` 仅哈希 `profiles/web`。已在 `preset_fidelity.live_preset_digest` 中绑定实测内置预设定义，由 `write_verified`/`check_verified` 校验（同版同路径替换包内预设即失效），并已在真实 DSH 0.2.2-rc.5 验证确定性；同时修复 `presets_dump` 遗漏 `docker` 参数。 |
+| 内部入口缺 `_pending` 检查 | M1-03 | 低 | 已确认。`_run_slots_locked` 现无条件计算 `pending_grid` 并写入 `_pending`，直接调用 `run_slots` 且未传 `_require_verified`/`_max_new` 时零待答也不再建 `Gate` 或起代理。 |
+| Python 3.14 内置 zstd 截断行为 | M2-06 | 低 | 已确认（既有行为）。重写 `compression.zstd` 分支为逐帧受限解压（限制压缩输入、`window_log_max=26`、分块读取），截断尾帧或尾随垃圾时保留此前完整帧，与第三方 `zstandard` 分支语义一致。 |
+| JS 题预置 `node_modules` 提示 | M2-01 | 低 | 已确认。保留 `stage_workspace` 的 fail-closed 拦截，并在 `check_tasks.py` 与 `bench.py setup` 提前报错提示。 |
+| 配置模板 `rw` 说明过期 | M2-02 | 低 | 已确认。同步 `config.example.json` 与 `configs/*.example.json` 共 6 份模板的 `_docker_home_mount说明`。 |
+| 单臂评分卡隐藏基准 CI | M4-01 | 低（回归） | 已确认。仅存在基准臂时保留其各轴置信区间；当基准臂自身存在同戳评分冲突时仍正确抑制。 |
+| 三臂评分卡误报评分标准不一致 | M4-01 | 低 | 已确认。改用逐臂完整配对集合调用 `design_issues` 与 `complete_repeats`，消除被第三臂波及导致的误报；全臂交集缩减时改为准确注明覆盖缩减并抑制截断子集配对推断，引导以主报告逐臂完整配对为准。 |
+| `sample_size --calibration` 绕过质量门 | M4-02 | 低 | 已确认。`calibrate.py` 输出升至 `schema_version=2` 并附 `quality` 核验字段与 `pilot_digest`；`sample_size --calibration` 校验质量元信息与摘要，拒绝旧版或篡改校准文件。 |
+| 其余展示列与轴图舍入差异 | M5-03 / M5-01 | 低 | 已确认。为总览全部数值列、分维度费用、配对功效与评分卡轴分补充服务端 `*_display` 字段并由 HTML 优先消费；修正 `_ratio_interval` 对 `-∞` 的符号处理。 |
+| `check_tasks` 漏查 C-Eval 答案摘要 | M6-01 | 低 | 已确认。`check_tasks.py` 的本地抓回分支现同时核对明文 `hidden/answer.json` 与答案桶内 `answer.json` 的 `answer_json_sha256`。 |
+
 ## 迁移与验证范围
 
 - 升级前备份账本和交付物。重新执行 `setup`，并在实际作答前用 `--plan` 复核题数。评分指纹发生变化，按 [README](../README.md) 统一重评已归档答卷。保留旧账本原样，既有 `archive_error` 仍需核实是否已经形成有效答卷。
-- 外部判分器需按[接口说明](technical.md#external-grader)提供专用结果文件，并为无法自动追踪的动态依赖声明版本。回归使用合成判分器，没有运行第三方私有 Office 判分器。
+- 外部判分器需按[接口说明](technical.md#external-grader)提供专用结果文件，并为无法自动追踪的动态依赖声明版本。旧版 `final_ids.json` 需重跑 `calibrate.py`（或改用 `sample_size.py --pre`）。回归使用合成判分器，没有运行第三方私有 Office 判分器。
 - 测试机与评分机使用[同一提交的配套分包](split-release.md)。先对照可信的整包摘要，再在全新目录中校验。日常命令仅允许测试端额外保留配置和运行目录。清单本身无法认证发行者身份。
-- 运行回归覆盖 Windows 和 WSL Ubuntu。真实 DSH 0.2.2-rc.5 的 Standard 预设与本地模拟服务、Docker 离线评分完成 4 题扩展到 8 题和零新增续跑。未调用付费模型。44 题三臂模拟演练通过 53 项检查。题库自检覆盖 224 份空答卷、224 份正向答案及 107 组作弊样例，JS 未跳过。
+- 二次修订后回归覆盖 Windows（Python 3.14.3，974 通过、7 项平台/权限跳过）与 WSL Ubuntu（Python 3.14.4，972 通过、9 项跳过），10 题三臂演练通过 52/52 项；并在真实 DSH 0.2.2-rc.5 + Docker 下完成精简测试包与评分包离线联调及两次独立打包逐字节比对。未调用付费模型。
 - 进程清理以 Windows Job 或 POSIX 进程组为边界。模拟启动器验证了普通子进程的清理。主动脱离 POSIX 进程组的程序仍需系统级隔离，`env` 模式不提供安全沙箱。

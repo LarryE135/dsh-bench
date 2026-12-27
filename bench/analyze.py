@@ -1314,7 +1314,7 @@ def ratio(numerator, denominator):
 def _ratio_interval(lo, hi):
     if math.isnan(lo) or math.isnan(hi):
         return "[区间不可估计]"
-    return "[" + ", ".join("+∞" if math.isinf(x) else f"{x:.2f}" for x in (lo, hi)) + "]"
+    return "[" + ", ".join(("+∞" if x > 0 else "-∞") if math.isinf(x) else f"{x:.2f}" for x in (lo, hi)) + "]"
 
 
 def _jnum(v):
@@ -1777,23 +1777,9 @@ def main():
         cpc_v = round(t["cost"] / corr_u, 6) if (has_usage and corr_u > 0) else None
         out_share = (round((t["out"] * price.get("output", 8) / 1e6) / t["cost"] * 100, 1)
                      if (has_usage and t["cost"] > 0) else (0.0 if has_usage else None))
-        ov_row = {
-            "arm": arm, "n": n, "correct": int(correct), "acc_pct": round(acc * 100, 2),
-            "acc_display": f"{acc*100:.1f}%",
-            "usage_ok": u_ok, "usage_missing": u_miss, "usage_coverage": cov, "cost_partial": partial_usage,
-            "hit_m": hit_m, "miss_m": miss_m, "write_5m_m": write_5m_m, "write_1h_m": write_1h_m, "out_m": out_m,
-            "cost": cost_v, "wall_ok": int(t["wall_ok"]),
-            "wall_h": round(t["wall"] / 3600, 4) if t["wall_ok"] == n else None,
-            "tool_calls": int(t["tool_calls"]), "requests": int(t["requests"]),
-            "cost_per_correct": cpc_v,
-            "output_cost_pct": out_share,
-        }
-        if baseline_recorded_info and baseline_recorded_info["arm"] == arm:
-            ov_row["cost_recorded"] = baseline_recorded_info["cost_recorded"]
-            ov_row["cost_recorded_currency"] = baseline_recorded_info["currency"]
-        report_data["overview"].append(ov_row)
-        token_cells = " | ".join(f"{val:.2f}M" if val is not None else "-"
-                                 for val in (hit_m, miss_m, write_5m_m, write_1h_m, out_m))
+        tok_disp = [f"{val:.2f}M" if val is not None else "-"
+                    for val in (hit_m, miss_m, write_5m_m, write_1h_m, out_m)]
+        token_cells = " | ".join(tok_disp)
         if cost_v is None:
             cost_cell = "-"
             overview_usage_notes.append(f"`{arm}` 0/{n} 次有完整 token 记账，总费用与单对费用记为空（不按 0 元计入成本图）")
@@ -1810,6 +1796,23 @@ def main():
             cpc_cell = f"{cpc_v:.4f}"
         os_cell = f"{out_share:.0f}%" if out_share is not None else "-"
         wall_cell = f"{t['wall']/3600:.2f}" if t["wall_ok"] == n else f"- ({int(t['wall_ok'])}/{n})"
+        ov_row = {
+            "arm": arm, "n": n, "correct": int(correct), "acc_pct": round(acc * 100, 2),
+            "acc_display": f"{acc*100:.1f}%",
+            "usage_ok": u_ok, "usage_missing": u_miss, "usage_coverage": cov, "cost_partial": partial_usage,
+            "hit_m": hit_m, "miss_m": miss_m, "write_5m_m": write_5m_m, "write_1h_m": write_1h_m, "out_m": out_m,
+            "hit_m_display": tok_disp[0], "miss_m_display": tok_disp[1], "write_5m_m_display": tok_disp[2],
+            "write_1h_m_display": tok_disp[3], "out_m_display": tok_disp[4],
+            "cost": cost_v, "cost_display": cost_cell, "wall_ok": int(t["wall_ok"]),
+            "wall_h": round(t["wall"] / 3600, 4) if t["wall_ok"] == n else None, "wall_display": wall_cell,
+            "tool_calls": int(t["tool_calls"]), "requests": int(t["requests"]),
+            "cost_per_correct": cpc_v, "cost_per_correct_display": cpc_cell,
+            "output_cost_pct": out_share, "output_cost_pct_display": os_cell,
+        }
+        if baseline_recorded_info and baseline_recorded_info["arm"] == arm:
+            ov_row["cost_recorded"] = baseline_recorded_info["cost_recorded"]
+            ov_row["cost_recorded_currency"] = baseline_recorded_info["currency"]
+        report_data["overview"].append(ov_row)
         L.append(f"| {arm} | {n} | {ov_row['acc_display']} | {u_ok}/{n} | {token_cells} | "
                  f"{cost_cell} | {wall_cell} | {int(t['tool_calls'])} | {int(t['requests'])} | {cpc_cell} | {os_cell} |")
     if overview_usage_notes:
@@ -1976,6 +1979,7 @@ def main():
                 else:
                     estimate = sample_size.design_power(design, a.margin / 100, sims=300, conf=CONF)
                     power["power"] = round(estimate, 3)
+                    power["power_display"] = f"{estimate:.2f}"
                     power_notes.append(f"> 题级功效（{arm} 对 {a.base}）：假设 {len(common)} 道配对题相互独立，"
                                        f"{arm} 每题 {arm_range[0]}–{arm_range[1]} 遍，{a.base} 每题 {base_range[0]}–{base_range[1]} 遍，"
                                        f"在 {CONF:.0%} 置信水平、界限 {a.margin:g} 分、真实 Δ=0 时，估计功效约为 **{estimate:.2f}**"
@@ -2050,6 +2054,7 @@ def main():
                          wall_display=f"{wr:.2f}" if math.isfinite(wr) else "-")
             for key, point, lower, upper in (("tok", tr, tlo, thi), ("cost", cr, clo, chi)):
                 interval = _ratio_interval(lower, upper)
+                cells[key + "_ratio_display"] = f"{point:.2f}" if math.isfinite(point) else "-"
                 cells[key + "_ci_display"] = interval
                 cells[key + "_display"] = f"{point:.2f} {interval}" if math.isfinite(point) else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {cells['delta_display']} | "
@@ -2196,12 +2201,14 @@ def main():
                     u_rs = [r for r in rs if not r.get("usage_missing")]
                     cst = sum(r["usage"].get("cost", 0) for r in u_rs) if u_rs else None
                     partial_d = 0 < len(u_rs) < len(rs)
+                    cstr = "-" if cst is None else (f"{cst:.2f} ({len(u_rs)}/{len(rs)})" if partial_d else f"{cst:.2f}")
                     drow["arms"][arm] = {
                         "n": len(rs), "acc_pct": round(apct, 2), "acc_display": f"{apct:.0f}%",
+                        "acc_1f_display": f"{apct:.1f}%",
                         "cost": round(cst, 4) if cst is not None else None,
+                        "cost_display": cstr,
                         "usage_ok": len(u_rs), "cost_partial": partial_d,
                     }
-                    cstr = "-" if cst is None else (f"{cst:.2f}({len(u_rs)}/{len(rs)})" if partial_d else f"{cst:.2f}")
                     cells.append(f"{drow['arms'][arm]['acc_display']} / {cstr}")
                 else:
                     cells.append("-")

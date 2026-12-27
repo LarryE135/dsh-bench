@@ -4172,6 +4172,12 @@ GRADERS = {"mcq": g_mcq, "exact_int": g_exact_int, "lcb_stdio": g_lcb_stdio, "lc
            "external_cmd": g_external_cmd, "office_structural": g_office_structural}
 
 
+_INTERPRETER_RX = re.compile(
+    r"^(?:python(?:\d+(?:\.\d+)*)?|py|node|nodejs|bash|sh|dash|zsh|pwsh|powershell|cmd|ruby|perl)(?:\.(?:exe|cmd|bat))?$",
+    re.IGNORECASE,
+)
+
+
 def _private_digest(root):
     """Content-bind declared grader inputs. A missing/unreadable dependency cannot be a cache hit."""
     import provenance
@@ -4181,7 +4187,9 @@ def _private_digest(root):
     def visit(path, rel):
         st = os.lstat(path)
         if isolation.is_link_like(path, st):
-            raise ValueError("外部判分依赖含链接，请使用独立的普通文件目录")
+            raise ValueError(
+                f"外部判分依赖含链接（{path}），请将判分脚本与私有数据放在不含符号链接的独立普通文件目录"
+            )
         if stat.S_ISREG(st.st_mode):
             rows.append((rel, provenance.file_digest(path)))
         elif stat.S_ISDIR(st.st_mode):
@@ -4190,35 +4198,72 @@ def _private_digest(root):
                 if name not in ("__pycache__", ".git"):
                     visit(os.path.join(path, name), rel + "/" + name)
         else:
-            raise ValueError("外部判分依赖含非常规文件")
+            raise ValueError(f"外部判分依赖含非常规文件（{path}）")
     visit(root, "")
     return provenance.digest(rows)
+
+
+def _semantic_external_env():
+    """仅绑定显式放行的业务环境变量，避免 TEMP/PATH/HOME 等机器或会话变量导致跨环境漂移。"""
+    out = {}
+    allow = (os.environ.get("DSHB_EXTERNAL_ENV_ALLOW") or "").replace(";", ",")
+    for k in allow.split(","):
+        k = k.strip()
+        if k and k in os.environ and not _ENV_DROP_RX.search(k):
+            out[k] = os.environ[k]
+    return out
+
+
+def _is_interpreter_token(raw_token, resolved):
+    tok = str(raw_token).strip('"')
+    if tok == "{python}":
+        return True
+    for candidate in (tok, resolved):
+        base = os.path.basename(str(candidate or "").rstrip("/\\"))
+        if base and _INTERPRETER_RX.match(base):
+            return True
+    return False
 
 
 def _external_inputs(template, task):
     import provenance
     env = _external_env()
-    roots = {env[k] for k in ("OFFICE_BENCH_PRIVATE", "DSHB_PRIVATE_ROOT") if env.get(k)}
-    subs = {"python": PY, "private_root": env.get("OFFICE_BENCH_PRIVATE") or env.get("DSHB_PRIVATE_ROOT") or "",
-            "task_id": str(task.get("task_id", ""))}
+    private_roots = {}
+    for key in ("OFFICE_BENCH_PRIVATE", "DSHB_PRIVATE_ROOT"):
+        if env.get(key):
+            private_roots[key] = _private_digest(env[key])
+    private_val = env.get("OFFICE_BENCH_PRIVATE") or env.get("DSHB_PRIVATE_ROOT") or ""
+    subs = {"python": PY, "private_root": private_val, "task_id": str(task.get("task_id", ""))}
     args = template if isinstance(template, list) else shlex.split(template or "", posix=os.name != "nt")
     files = {}
+    arg_dirs = {}
+    seen_roots = {os.path.realpath(env[k]) for k in private_roots}
     for i, token in enumerate(args):
-        arg = _expand_placeholders(str(token).strip('"'), subs)
+        raw_token = str(token).strip('"')
+        arg = _expand_placeholders(raw_token, subs)
         if i == 0:
-            arg = shutil.which(arg, path=env.get("PATH")) or arg
+            resolved = shutil.which(arg, path=env.get("PATH")) or arg
+            if _is_interpreter_token(raw_token, resolved):
+                continue
+            arg = resolved
         elif arg.startswith("-") and "=" in arg:
             arg = arg.split("=", 1)[1].strip('"')
         if not os.path.isabs(arg):
             continue
         if os.path.isfile(arg):
-            files[arg] = provenance.file_digest(arg)
+            files[f"{i}:{raw_token}"] = provenance.file_digest(arg)
             if os.path.splitext(arg)[1].lower() in (".py", ".pyw", ".js", ".cjs", ".mjs", ".sh", ".ps1", ".rb"):
-                roots.add(os.path.dirname(os.path.realpath(arg)))  # sibling modules, packages and fixtures
+                parent = os.path.dirname(os.path.realpath(arg))
+                if parent not in seen_roots:
+                    seen_roots.add(parent)
+                    arg_dirs[f"script_dir:{i}:{raw_token}"] = _private_digest(parent)
         elif os.path.isdir(arg):
-            roots.add(arg)
-    return {"scripts": files, "dependencies": {p: _private_digest(p) for p in sorted(roots)},
-            "environment": provenance.digest(env)}
+            real = os.path.realpath(arg)
+            if real not in seen_roots:
+                seen_roots.add(real)
+                arg_dirs[f"dir:{i}:{raw_token}"] = _private_digest(arg)
+    return {"scripts": files, "private_roots": private_roots, "dependencies": arg_dirs,
+            "environment": provenance.digest(_semantic_external_env())}
 
 
 def _criteria(task, grader_version=None):

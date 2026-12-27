@@ -752,3 +752,114 @@ def test_v140_setup_binds_fidelity_source(tmp_path, monkeypatch):
     first = bench.setup_policy(cfg)
     source.write_text("name: new", encoding="utf8")
     assert first != bench.setup_policy(cfg)
+
+
+def test_v140_verified_pass_invalidated_when_builtin_bundle_preset_changes(tmp_path, monkeypatch):
+    import preset_fidelity
+    tasks = tmp_path / "tasks"
+    _make_task(tasks, "T1", workspace={"notes.txt": "clean"})
+    bundle = tmp_path / "bundle_preset.txt"
+    base_padding = "# " + ("x" * 1200) + "\n"
+    bundle.write_text(base_padding + "- id: preset-standard\n  config:\n    plugins:\n      - id: p1\n        config:\n          mode: v1\n", encoding="utf-8")
+    launcher = tmp_path / "fake_dsh.py"
+    launcher.write_text(
+        "import pathlib, sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('dsh 0.2.2-rc.5')\n"
+        "elif '--dump-config' in sys.argv:\n"
+        f"    print(pathlib.Path({str(bundle)!r}).read_text(encoding='utf-8'))\n",
+        encoding="utf-8",
+    )
+    web_dir = tmp_path / "home" / "profiles" / "web"
+    web_dir.mkdir(parents=True)
+    (web_dir / "package.json").write_text('{"name":"dsh-profile-web","dependencies":{}}', encoding="utf-8")
+    (tmp_path / "home" / "profiles" / "pA").mkdir(parents=True)
+    cfg = {
+        "seed": 1, "model": "m", "grading": "manual",
+        "dsh_command": [sys.executable, str(launcher)],
+        "dsh_home": str(tmp_path / "home"), "work_root": str(tmp_path / "wk"), "state_root": str(tmp_path / "st"),
+        "arms": {"std": {"profile": "pA", "preset": "standard", "patches": [], "expect": {"rules": 0}}},
+        "suite_dir": str(tasks),
+    }
+    monkeypatch.setattr(bench, "ROOT", str(tmp_path))
+    monkeypatch.setattr(bench, "TASKS", str(tasks))
+    monkeypatch.setattr(isolation, "profiles_file", lambda: str(tmp_path / "none.json"))
+    exp = run_bench.prepare_experiment(cfg)["_experiment"]
+    cfgv = dict(cfg, _require_verified=True, _experiment=exp)
+    out = tmp_path / "runs" / "_setup"
+    out.mkdir(parents=True)
+    (out / "std.dump.txt").write_text("dump", encoding="utf-8")
+    bench.write_verified(cfgv, str(out), {"dsh_version": exp["dsh_version"]})
+    assert bench.check_verified(cfgv) is True
+    # Replace the bundle preset in-place while version, launcher script, and profiles/web stay untouched.
+    bundle.write_text(base_padding + "- id: preset-standard\n  config:\n    plugins:\n      - id: p1\n        config:\n          mode: v2\n", encoding="utf-8")
+    assert bench.check_verified(cfgv) is False
+    # Docker flag is forwarded to isolation.dsh_home in presets_dump.
+    seen_docker = []
+    orig_home = isolation.dsh_home
+    monkeypatch.setattr(isolation, "dsh_home", lambda c, docker=False: seen_docker.append(docker) or orig_home(c, docker))
+    preset_fidelity.presets_dump(dict(cfg, isolation="docker"), None, "dsh 0.2.2-rc.5")
+    assert seen_docker == [True]
+
+
+def test_v140_builtin_zstd_preserves_complete_frames_and_bounds_memory(tmp_path):
+    zstd = pytest.importorskip("compression.zstd")
+    f1 = zstd.compress(b'{"type":"tool/call","callId":"1","toolName":"read"}\n{"type":"tool/call","callId":"2","toolName":"read"}\n')
+    f2 = zstd.compress(b'{"type":"tool/call","callId":"3","toolName":"read"}\n')
+    p = tmp_path / "multi.jsonl.zstd"
+    p.write_bytes(f1 + f2)
+    errs = {}
+    assert len(list(events.iter_jsonl(str(p), read_errors=errs))) == 3 and not errs
+    # Trailing truncated frame preserves the complete first frame and marks truncated_zstd.
+    p.write_bytes(f1 + f2[:-5])
+    errs2 = {}
+    got = list(events.iter_jsonl(str(p), read_errors=errs2))
+    assert len(got) == 2 and errs2[str(p)] == "truncated_zstd"
+    # Trailing garbage preserves complete frames and marks invalid_zstd.
+    p.write_bytes(f1 + f2 + b"garbage-bytes")
+    errs3 = {}
+    got3 = list(events.iter_jsonl(str(p), read_errors=errs3))
+    assert len(got3) == 3 and errs3[str(p)] == "invalid_zstd"
+    # Compression bomb stays bounded in memory and reports size_limit.
+    bomb = tmp_path / "bomb.jsonl.zstd"
+    bomb.write_bytes(zstd.compress(b"a" * (8 << 20)))
+    import tracemalloc
+    tracemalloc.start()
+    try:
+        data, err = events._read_zstd(str(bomb), 32769)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(data) == 32769 and err is None and peak < 2 << 20
+    errs4 = {}
+    assert list(events.iter_jsonl(str(bomb), max_bytes=32768, read_errors=errs4)) == []
+    assert errs4[str(bomb)] == "size_limit"
+
+
+def test_v140_config_templates_match_rw_mount_policy():
+    templates = [ROOT / "config.example.json", *sorted((ROOT / "configs").glob("*.example.json"))]
+    assert len(templates) == 6
+    for path in templates:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        note = doc.get("_docker_home_mount说明", "")
+        assert "整个 DSH_HOME 可写" not in note, path.name
+        assert "--unverified" in note and "仅允许当前 profile 可写" in note, path.name
+
+
+def test_v140_check_tasks_rejects_preexisting_js_node_modules(tmp_path):
+    root = tmp_path / "repo"
+    tdir = root / "tasks" / "code-poly-javascript-bad"
+    (tdir / "workspace" / "node_modules").mkdir(parents=True)
+    (tdir / "hidden").mkdir(parents=True)
+    (root / "manifest").mkdir(parents=True)
+    task = {"task_id": "code-poly-javascript-bad", "dimension": "编程", "source": "self", "role": "main",
+            "grader": "polyglot_javascript", "prompt": "solve", "test_files": ["a.spec.js"]}
+    (tdir / "task.json").write_text(json.dumps(task), encoding="utf-8")
+    (root / "manifest" / "manifest.csv").write_text(
+        "task_id,dimension,source,role,grader\ncode-poly-javascript-bad,编程,self,main,polyglot_javascript\n",
+        encoding="utf-8",
+    )
+    (root / "manifest" / "manifest.jsonl").write_text(json.dumps(task) + "\n", encoding="utf-8")
+    p = subprocess.run([sys.executable, str(BENCH / "check_tasks.py"), "--root", str(root)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert p.returncode == 1 and "不得预置 node_modules" in p.stdout

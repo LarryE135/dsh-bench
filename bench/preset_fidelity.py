@@ -228,11 +228,11 @@ def presets_dump(cfg, path, dsh_version=None):
     """每次重新取得预设定义。带版本的文件只留作诊断，不能作为保真判据复用。"""
     import run_bench
     launcher = run_bench.resolve_dsh(cfg)
-    cpath = cache_path(path, dsh_version, launcher)
+    cpath = cache_path(path, dsh_version, launcher) if path else None
     import isolation
     cmd = launcher + ["--profile", "web", "--dump-config"]
     env = dict(os.environ, **(cfg.get("env") or {}))
-    env["DSH_HOME"] = isolation.dsh_home(cfg)
+    env["DSH_HOME"] = isolation.dsh_home(cfg, cfg.get("isolation") == "docker")
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     if p.returncode != 0 or len(p.stdout or "") < 1000:
         raise SystemExit("拿不到预设来源 dump（--profile web --dump-config 失败）：" + (p.stderr or "")[:300])
@@ -248,6 +248,35 @@ def presets_dump(cfg, path, dsh_version=None):
             if os.path.exists(tmp):
                 os.remove(tmp)
     return p.stdout
+
+
+def live_preset_digest(cfg, arms=None):
+    """绑定本次启用臂的实际预设定义（含 DSH 包内内置预设，而非仅 profiles/web 目录）。"""
+    import provenance
+    if cfg.get("isolation") == "docker":
+        return None
+    arm_map = cfg.get("arms") or {}
+    names = sorted(arms) if arms is not None else sorted(arm_map)
+    targets = [(arm, arm_map[arm].get("preset")) for arm in names if isinstance(arm_map.get(arm), dict) and arm_map[arm].get("preset")]
+    if not targets:
+        return None
+    web_rows = None
+    items = []
+    for arm, preset in targets:
+        pf = find_preset_file(preset, cfg, arm)
+        if pf:
+            items.append([arm, preset, "file", provenance.file_digest(pf)])
+            continue
+        if web_rows is None:
+            web_rows = split_rows(presets_dump(cfg, None))
+        key = "preset-" + preset
+        if key not in web_rows:
+            raise SystemExit(f"找不到预设 {preset}：既不在 --profile web --dump-config 里，也没在 profile 的 node_modules 里")
+        items.append([arm, preset, "builtin", provenance.digest(web_rows[key])])
+    if web_rows is not None:
+        all_presets = sorted((k, v) for k, v in web_rows.items() if k.startswith("preset-"))
+        items.append(["*", "builtin_presets", provenance.digest(all_presets)])
+    return provenance.digest(items)
 
 
 def factory_headless_rows(cfg):

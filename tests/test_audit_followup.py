@@ -704,3 +704,96 @@ def test_v140_grading_id_binds_named_file_arguments(tmp_path):
     before = grade._grading_id(task, {})
     path.write_bytes(b"v2")
     assert grade._grading_id(task, {}) != before
+
+
+def test_v140_external_grading_id_stable_across_shell_env_and_private_root_move(tmp_path, monkeypatch):
+    import os
+    scripts = tmp_path / "judge"
+    scripts.mkdir()
+    script = scripts / "grader.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    priv_a = tmp_path / "priv_a"
+    priv_b = tmp_path / "priv_b"
+    for d in (priv_a, priv_b):
+        d.mkdir()
+        (d / "truth.txt").write_text("42", encoding="utf-8")
+    task = dict(task_id="O01", grader="external_cmd",
+                grader_cmd=["{python}", str(script), "{private_root}", "{result_file}"])
+    monkeypatch.setenv("DSHB_PRIVATE_ROOT", str(priv_a))
+    monkeypatch.setenv("DSHB_EXTERNAL_ENV_ALLOW", "TOLERANCE")
+    monkeypatch.setenv("TOLERANCE", "0.01")
+    monkeypatch.setenv("TEMP", str(tmp_path / "t1"))
+    monkeypatch.setenv("TMP", str(tmp_path / "t1"))
+    monkeypatch.setenv("HOME", str(tmp_path / "h1"))
+    gid1 = grade._grading_id(task, {})
+    # Varying OS/shell boilerplate env vars and relocating identical private data must preserve grading_id.
+    monkeypatch.setenv("TEMP", str(tmp_path / "t2"))
+    monkeypatch.setenv("TMP", str(tmp_path / "t2"))
+    monkeypatch.setenv("HOME", str(tmp_path / "h2"))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("DSHB_PRIVATE_ROOT", str(priv_b))
+    gid2 = grade._grading_id(task, {})
+    assert gid1 == gid2
+    # Two arms graded in different shells/temp dirs remain pairable in analyze.compatible_items.
+    arm_a = {("O01", "sha1", 0): {"grading_id": gid1}}
+    arm_b = {("O01", "sha1", 0): {"grading_id": gid2}}
+    assert analyze.compatible_items(arm_a, arm_b) == {("O01", "sha1")}
+    # Semantic allowlisted variable change still invalidates grading_id.
+    monkeypatch.setenv("TOLERANCE", "0.02")
+    assert grade._grading_id(task, {}) != gid1
+    # Standard interpreter at argv[0] is ignored even if PATH changes.
+    task_py = dict(task, grader_cmd=["python", str(script), "{private_root}", "{result_file}"])
+    monkeypatch.setenv("TOLERANCE", "0.01")
+    g_py1 = grade._grading_id(task_py, {})
+    monkeypatch.setenv("TEMP", str(tmp_path / "t3"))
+    assert grade._grading_id(task_py, {}) == g_py1
+
+
+def test_v140_check_tasks_verifies_local_fetched_answer_hash(tmp_path):
+    import hashlib
+    root = tmp_path / "repo"
+    (root / "manifest").mkdir(parents=True)
+    # Minimal regular task so check_tasks runs cleanly alongside the fetched upstream task.
+    t1 = root / "tasks" / "regular-1"
+    (t1 / "workspace").mkdir(parents=True)
+    (t1 / "hidden").mkdir(parents=True)
+    t1_meta = {"task_id": "regular-1", "dimension": "知识", "source": "self", "source_id": "self-1",
+               "license": "MIT", "role": "main", "grader": "exact_int", "prompt": "1+1", "timeout_s": 60}
+    (t1 / "task.json").write_text(json.dumps(t1_meta), encoding="utf-8")
+    (t1 / "hidden" / "answer.json").write_text('{"answer": 2}', encoding="utf-8")
+    (root / "manifest" / "manifest.csv").write_text(
+        "task_id,dimension,source,source_id,license,role,grader,timeout_s\n"
+        "regular-1,知识,self,self-1,MIT,main,exact_int,60\n",
+        encoding="utf-8",
+    )
+    (root / "manifest" / "manifest.jsonl").write_text(json.dumps(t1_meta) + "\n", encoding="utf-8")
+    # Local fetched C-Eval task
+    ce = root / "tasks" / "know-ceval-demo"
+    (ce / "workspace").mkdir(parents=True)
+    (ce / "hidden").mkdir(parents=True)
+    ce_task_bytes = json.dumps({"task_id": "know-ceval-demo", "grader": "mcq", "prompt": "q"}).encode("utf-8")
+    ce_ans_bytes = b'{"answer": "A"}'
+    (ce / "task.json").write_bytes(ce_task_bytes)
+    (ce / "hidden" / "answer.json").write_bytes(ce_ans_bytes)
+    upstream = {
+        "providers": {"ceval": {"dataset": "ceval/ceval-exam", "revision": "a" * 40}},
+        "tasks": [{
+            "task_id": "know-ceval-demo", "provider": "ceval",
+            "task_json_sha256": hashlib.sha256(ce_task_bytes).hexdigest(),
+            "answer_json_sha256": hashlib.sha256(ce_ans_bytes).hexdigest(),
+        }],
+    }
+    (root / "manifest" / "upstream.json").write_text(json.dumps(upstream), encoding="utf-8")
+    answers.pack(str(root / "tasks"))  # pack both regular-1 and know-ceval-demo into _answers.bin
+    p_ok = cli("check_tasks.py", "--root", root)
+    assert "三方一致" in p_ok.stdout
+    # Tamper plain hidden/answer.json
+    (ce / "hidden").mkdir(exist_ok=True)
+    (ce / "hidden" / "answer.json").write_bytes(b'{"answer": "B"}')
+    p_bad_plain = cli("check_tasks.py", "--root", root, expected=1)
+    assert "hidden/answer.json 哈希" in p_bad_plain.stdout
+    # Repack tampered answer into _answers.bin (plain hidden/ removed by pack)
+    answers.pack(str(root / "tasks"))
+    assert not (ce / "hidden").exists()
+    p_bad_pack = cli("check_tasks.py", "--root", root, expected=1)
+    assert "答案桶内" in p_bad_pack.stdout and "answer.json" in p_bad_pack.stdout

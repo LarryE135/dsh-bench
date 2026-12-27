@@ -887,3 +887,144 @@ function el(tag, attrs) { return attrs.text; }
     cells = {r[0]: r for r in tables["paired-tbl"]}
     assert cells["B"][2] == "+1.2" and "p=1.82e-12" in cells["C"][6]
     assert all("+∞" in text for text in cells["B"][8:10])
+
+
+def test_v140_single_arm_scorecard_preserves_baseline_ci_unless_conflicted(tmp_path, monkeypatch):
+    sample = [row("std", f"know-{i}", passed=(i % 2 == 0), cluster=f"c{i}") for i in range(10)]
+    write(tmp_path / "results_all.jsonl", sample)
+    monkeypatch.setattr(scorecard, "plot", lambda *args: None)
+    monkeypatch.setattr(sys, "argv", ["scorecard.py", "--runs", str(tmp_path), "--out", str(tmp_path / "card")])
+    assert scorecard.main() == 0
+    card = json.loads((tmp_path / "card.json").read_bytes())
+    assert card["result"]["ci"]["std"]["知识问答"] is not None
+    # With a same-timestamp score conflict on std, single-arm baseline CI must be suppressed.
+    write(tmp_path / "results_all.jsonl", sample + [dict(sample[0], **{"pass": not sample[0]["pass"]})])
+    assert scorecard.main() == 0
+    card2 = json.loads((tmp_path / "card.json").read_bytes())
+    assert card2["result"]["ci"]["std"]["知识问答"] is None
+
+
+def test_v140_three_arm_scorecard_avoids_false_rubric_mismatch_on_clean_pair(tmp_path, monkeypatch):
+    tids = [f"know-{i}" for i in range(30)]
+    sample = [row(a, tid, passed=(a != "std" or i % 3 != 0), cluster=f"cluster-{i // 3}")
+              for a in ("std", "B", "C") for i, tid in enumerate(tids)]
+    flags = planned_report(tmp_path, sample)
+    path = tmp_path / "results_all.jsonl"
+    rs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    # Drop 10 tasks from C only; std and B remain 30/30 complete with identical grading_id.
+    rs = [r for r in rs if not (r["arm"] == "C" and int(r["task_id"].split("-")[1]) >= 20)]
+    write(path, rs)
+    monkeypatch.setattr(scorecard, "plot", lambda *args: None)
+    monkeypatch.setattr(sys, "argv", ["scorecard.py", "--runs", str(tmp_path), "--out", str(tmp_path / "card"),
+                                     "--adjust", "holm", *map(str, flags)])
+    assert scorecard.main() == 0
+    card = json.loads((tmp_path / "card.json").read_bytes())
+    b_issues = "；".join(card["design_issues"].get("B", []))
+    c_issues = "；".join(card["design_issues"].get("C", []))
+    assert "评分标准不一致" not in b_issues
+    assert "计划题单有 10 题未能配对" not in b_issues
+    assert "20/30" in b_issues
+    assert "计划题单有 10 题未能配对" in c_issues
+
+
+def test_v140_calibration_file_requires_quality_attestation_in_sample_size(tmp_path):
+    tasks_dir = tmp_path / "tasks"
+    runs_dir = tmp_path / "runs_pre"
+    runs_dir.mkdir()
+    records = []
+    for i in range(20):
+        tid = f"know-t{i:02d}"
+        tdir = tasks_dir / tid
+        tdir.mkdir(parents=True)
+        (tdir / "task.json").write_text(json.dumps({"task_id": tid, "source": "s", "role": "main"}), encoding="utf-8")
+        sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tdir)))
+        for rep in (0, 1):
+            records.append(row("std", tid, rep, passed=(rep == 0 or i < 10), task_sha=sha, unverified=False, resampled=0))
+    write(runs_dir / "results_std_r0.jsonl", records)
+    cal = tmp_path / "final_ids.json"
+    cli("calibrate", "--tasks", tasks_dir, "--runs", runs_dir, "--out", cal)
+    doc = json.loads(cal.read_text(encoding="utf-8"))
+    assert doc["schema_version"] == 2 and doc["quality"]["verified"] is True
+    # Valid v2 attested calibration passes sample_size --calibration.
+    ok = cli("sample_size", "--calibration", cal, "--sims", 20)
+    assert "题数 20" in ok.stdout
+    # Legacy calibration file without quality metadata is refused.
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"final": doc["final"], "pilot_passes": doc["pilot_passes"]}), encoding="utf-8")
+    cli("sample_size", "--calibration", legacy, "--sims", 20, expected=2)
+    # Tampering pilot_passes invalidates pilot_digest.
+    tampered = json.loads(json.dumps(doc))
+    tampered["pilot_passes"]["know-t00"] = [False, True]
+    tampered_path = tmp_path / "tampered.json"
+    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    cli("sample_size", "--calibration", tampered_path, "--sims", 20, expected=2)
+
+
+def test_v140_overview_dimensions_scorecard_rounding_and_neg_inf(tmp_path):
+    assert analyze._ratio_interval(float("-inf"), float("inf")) == "[-∞, +∞]"
+    # Construct half-to-even boundary values:
+    # 33/80 = 41.25% -> 41.2%; cost = 0.125 -> 0.12; output_cost_pct = 24.5% -> 24%.
+    sample = [row(a, f"know-{i}", passed=i < correct, cluster=f"c{i}", wall_s=450.0 / 80)
+              for a, correct in (("std", 33), ("B", 34)) for i in range(80)]
+    flags = planned_report(tmp_path, sample)
+    # Default prices (CNY/Mtok): input=2, output=8.
+    # For 80 runs of std: want total cost = 0.125 CNY and output cost share = 24.5%:
+    # output_cost = 0.125 * 0.245 = 0.030625 CNY -> output_tokens = 3828.125 -> use price override or exact counts:
+    # With input_price=1, output_price=1 (custom config? No, default input=2, output=8):
+    # input_tokens total = 47187.5 -> 0.094375 CNY; output_tokens total = 3828.125 -> 0.030625 CNY.
+    # Multiply by 16? No, 80 runs: put exact tokens on run 0 and 0 on runs 1..79, and scale prices cleanly?
+    # Even simpler: total cost = 0.1250 -> 50000 input tokens at 2/M = 0.10, plus 3125 output tokens at 8/M = 0.025 (20%).
+    # To get output_cost_pct = 24.5% AND cost = 2.000: 1960000*2/1e6? Use 1510000 miss (3.02) + 122500 out (0.98) -> cost=4.00, out%=24.5%!
+    # And for B: cost = 0.125 (50000 miss = 0.10 + 3125 out = 0.025).
+    usage_rows = []
+    for r in sample:
+        if r["arm"] == "std" and r["task_id"] == "know-0":
+            usage_rows.append(dict(status=200, tag=r["rid"], input_tokens=1510000, output_tokens=122500, resp_model="fake"))
+        elif r["arm"] == "B" and r["task_id"] == "know-0":
+            usage_rows.append(dict(status=200, tag=r["rid"], input_tokens=50000, output_tokens=3125, resp_model="fake"))
+        else:
+            usage_rows.append(dict(status=200, tag=r["rid"], input_tokens=0, output_tokens=0, resp_model="fake"))
+    write(tmp_path / "usage_all.jsonl", usage_rows)
+    cli("analyze", "--runs", tmp_path, "--out", tmp_path / "report.md", "--json-out", tmp_path / "report.json", *flags)
+    cli("scorecard", "--runs", tmp_path, "--out", tmp_path / "card", *flags)
+    data = json.loads((tmp_path / "report.json").read_bytes())
+    sc = json.loads((tmp_path / "card.json").read_bytes())
+    md = (tmp_path / "report.md").read_text("utf-8")
+    ov = {x["arm"]: x for x in data["overview"]}
+    assert ov["std"]["output_cost_pct"] == 24.5 and ov["std"]["output_cost_pct_display"] == "24%"
+    assert ov["B"]["cost"] == 0.125 and ov["B"]["cost_display"] == "0.12"
+    assert ov["B"]["wall_display"] == "0.12"
+    assert "| 0.12 |" in md and "| 24% |" in md
+    assert sc["result"]["axes_display"]["std"]["知识问答"] == "41.2"
+    import html_report
+    import shutil
+    html = html_report.render_html(data, sc)
+    if not shutil.which("node"):
+        return
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    payload = html.split('id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+    js = """
+const PAYLOAD = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const DATA = PAYLOAD.report, SC = PAYLOAD.scorecard;
+const META = DATA.meta || {}, paired = DATA.paired, BASE = META.base, decisionPct = 95, CUR = "CNY", tables = {};
+const armNames = (DATA.overview || []).map(o => o.arm), armColors = Object.fromEntries(armNames.map(a => [a, "#000"]));
+const svgTexts = [];
+const mkNode = () => ({ appendChild() {}, replaceChildren() {}, setAttribute() {} });
+const document = { getElementById: () => mkNode() };
+function buildTable(id, title, columns, rows) { tables[id] = rows; }
+function el(tag, attrs) { const n = mkNode(); n.text = attrs?.text ?? ""; return n; }
+function svgEl(tag, attrs, text) { if (tag === "text" && text != null) svgTexts.push(String(text)); return mkNode(); }
+"""
+    js += script[script.index("function fmt("):script.index("const themeSel")]
+    js += script[script.index("const pairedHost"):script.index("const hlHost")]
+    js += script[script.index("function renderAxes()"):script.index("// 8. Tab 3:")]
+    js += "console.log(JSON.stringify({tables, svgTexts}))"
+    rendered = subprocess.run(["node", "-e", js], input=payload, encoding="utf-8",
+                              capture_output=True, check=True, timeout=15)
+    out = json.loads(rendered.stdout)
+    ov_rows = {r[0]: r for r in out["tables"]["overview-tbl"]}
+    assert ov_rows["std"][14] == "24%"
+    assert ov_rows["B"][9] == "0.12" and ov_rows["B"][10] == "0.12"
+    assert "41.2%" in out["svgTexts"] and "41.3%" not in out["svgTexts"]
+    dim_rows = out["tables"]["dims-tbl"]
+    assert any("/ 0.12" in cell for row_cells in dim_rows for cell in row_cells)

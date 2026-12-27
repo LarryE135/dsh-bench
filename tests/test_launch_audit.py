@@ -535,3 +535,11 @@ def test_v140_zero_pending_never_builds_periodic_gate(trial, monkeypatch):
     trial.args.max_new = 0
     monkeypatch.setattr(bench, "Gate", lambda *a: pytest.fail("started periodic probes"))
     assert dispatch(trial) == 0 and not trial.calls
+
+
+def test_v140_direct_run_slots_zero_pending_skips_gate_without_max_new(trial, monkeypatch):
+    trial.cfg["provider_probe_s"] = 1.0
+    seed(trial)
+    cfg = dict(trial.cfg)  # neither _require_verified nor _max_new set
+    monkeypatch.setattr(bench, "Gate", lambda *a: pytest.fail("direct run_slots built Gate with 0 pending"))
+    assert bench.run_slots(cfg, [("std", [0])], "all", str(trial.out), tasks_dir=str(trial.tasks)) is True

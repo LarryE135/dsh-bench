@@ -623,10 +623,15 @@ def write_verified(cfg, out, info):
     if exp["dsh_version"] != info.get("dsh_version", "")[:240] or set(dumps) != set(active_arms(cfg)):
         raise SystemExit("setup 的 DSH 版本发生变化或合成配置不完整")
     binding = setup_binding(cfg)
+    preset_digest = None
+    if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
+        import preset_fidelity
+        preset_digest = preset_fidelity.live_preset_digest(cfg, active_arms(cfg))
     rec = {"experiment_id": exp["id"], "ts": time.time(), "dsh_version": exp["dsh_version"],
            "policy": _policy_from_binding(binding), "host": isolation.host_platform(cfg),
            # 审计 RT-03/RT-10：绑定题集/放行表/已安装插件实际内容，任何一项变化都使通行证失效
            "docker_home_mount": binding["docker_home_mount"],
+           "preset_dump_digest": preset_digest,
            "suite_digest": binding["suite_digest"], "suite_dir": binding["suite_dir"],
            "allow_sha256": binding["allow_sha256"], "profile_content": binding["profile_content"],
            "setup_id": info.get("setup_id") or begin_setup(out),
@@ -654,11 +659,16 @@ def check_verified(cfg):
             with open(os.path.join(os.path.dirname(path), "setup.id"), encoding="ascii") as f:
                 generation = f.read().strip()
             binding = setup_binding(cfg)
+            want_preset_digest = None
+            if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
+                import preset_fidelity
+                want_preset_digest = preset_fidelity.live_preset_digest(cfg, active_arms(cfg))
             fidelity = rec.get("fidelity") or {}
             fid_bad = [arm for arm, v in fidelity.items() if isinstance(v, dict) and v.get("rc") not in (0, None)
                        and not v.get("skipped")]
             if (generation and rec.get("setup_id") == generation
                     and rec.get("experiment_id") == exp and rec.get("policy") == _policy_from_binding(binding)
+                    and rec.get("preset_dump_digest") == want_preset_digest
                     and rec.get("suite_digest") == binding["suite_digest"]
                     and rec.get("allow_sha256") == binding["allow_sha256"]
                     and rec.get("profile_content") == binding["profile_content"]
@@ -730,7 +740,15 @@ def cmd_setup(a):
         info["profiles"][prof] = json.load(open(pj, encoding="utf-8")) if os.path.exists(pj) else None
     tdir = tasks_dir_of(cfg, a)
     cfg = dict(cfg, suite_dir=os.path.abspath(tdir))  # 审计 RT-03：通行证绑定实际生效的题集（含 --suite-dir）
-    has_js = any(t["grader"] == "polyglot_javascript" for t in run_bench.load_tasks(tdir, "all" if is_external_dir(tdir) else "pool"))
+    js_tasks = [t for t in run_bench.load_tasks(tdir, "all" if is_external_dir(tdir) else "pool")
+                if t["grader"] == "polyglot_javascript"]
+    has_js = bool(js_tasks)
+    if not docker:
+        bad_js = [t["task_id"] for t in js_tasks
+                  if os.path.lexists(os.path.join(t.get("_task_dir") or os.path.join(tdir, t["task_id"]), "workspace", "node_modules"))]
+        if bad_js:
+            print(f" {BAD} 以下 JS 题的 workspace 已包含 node_modules，env 模式无法挂载只读测试工具包：{', '.join(bad_js[:5])}")
+            return 1
     if not docker and has_js and not os.environ.get("DSHBENCH_SKIP_JS_CACHE"):
         print("== 预装 JS 测试工具（断网跑题时给模型自测用，判分也用它）")
         info["js_ready"] = preinstall_js(os.path.join(HERE, "..", "docker", "nodekit-package.json"))
@@ -1280,8 +1298,9 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
     if not check_verified(cfg):
         return False
     with integrity.ledger_lock(out_dir, "_grade.lock"):
-        if cfg.get("_require_verified") or cfg.get("_max_new") is not None:
-            pending = pending_grid(cfg, plan, tasks, tdir, out_dir)
+        pending = pending_grid(cfg, plan, tasks, tdir, out_dir)
+        cfg = dict(cfg, _pending=pending)
+        if cfg.get("_require_verified") or cfg.get("_max_new") is not None or cfg.get("_plan_only"):
             pending_ids = {tid for _, tid, _, _ in pending}
             if not docker and any(t["grader"] == "polyglot_javascript" and t["task_id"] in pending_ids for t in tasks):
                 kit = os.environ.get("DSHB_NODEKIT") or os.path.expanduser("~/.cache/nodekit")
@@ -1292,10 +1311,9 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
             if cfg.get("_plan_only"):
                 print("仅核对计划：未探测上游、未作答、未评分。作答份数不是 API 请求数或金额上限。")
                 return True
-            cfg = dict(cfg, _pending=pending)
             if pending and not cfg.get("_no_gate") and not health_gate(cfg):
                 return False
-        if cfg.get("_pending", True):
+        if pending:
             if not _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
                 return False
         if cfg.get("_require_verified"):

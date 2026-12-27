@@ -760,8 +760,8 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     },
     {
       label: "最低费用比（÷基准）",
-      value: cheapest ? `×${fmt(cheapest.cost_ratio, 2)}` : "-",
-      sub: cheapest ? `${cheapest.arm} · token 比 ×${fmt(cheapest.tok_ratio, 2)}` : (costRankable ? "无记账对比数据" : "费用样本不同，不作排名"),
+      value: cheapest ? `×${cheapest.cost_ratio_display ?? fmt(cheapest.cost_ratio, 2)}` : "-",
+      sub: cheapest ? `${cheapest.arm} · token 比 ×${cheapest.tok_ratio_display ?? fmt(cheapest.tok_ratio, 2)}` : (costRankable ? "无记账对比数据" : "费用样本不同，不作排名"),
     },
     {
       label: "工具裁切 / 返工 / 真实压缩",
@@ -825,7 +825,7 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
         p.cost_nocache_display ?? fmt(p.cost_nocache_ratio, 2),
         p.wall_n_items ?? "-",
         p.wall_display ?? fmt(p.wall_ratio, 2),
-        (p.power?.skipped ? "样本太小" : fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2)),
+        (p.power?.skipped ? "样本太小" : (p.power?.power_display ?? (paired.length === 1 ? DATA.power?.power_display : null) ?? fmt(p.power?.power ?? (paired.length === 1 ? DATA.power?.power : null), 2))),
       ];
     });
     pairedHost.appendChild(buildTable(
@@ -862,10 +862,14 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     ["臂", "次数", "正确率", "记账覆盖", "命中 tok", "普通输入 tok", "5 分钟写入 tok", "1 小时写入 tok", "输出 tok", `费用 ${CUR}`, "耗时 h", "工具调用", "API 请求", `单对费用 ${CUR}`, "输出占比"],
     (DATA.overview || []).map(o => [
       o.arm, o.n, o.acc_display ?? `${fmt(o.acc_pct, 1)}%`, `${o.usage_ok ?? o.n}/${o.n}`,
-      fmtTokM(o.hit_m), fmtTokM(o.miss_m), fmtTokM(o.write_5m_m), fmtTokM(o.write_1h_m), fmtTokM(o.out_m),
-      fmtCostCov(o.cost, 2, o), o.wall_ok < o.n ? `- (${o.wall_ok}/${o.n})` : fmt(o.wall_h, 2), o.tool_calls, o.requests,
-      fmtCostCov(o.cost_per_correct, 4, o),
-      typeof o.output_cost_pct === "number" && Number.isFinite(o.output_cost_pct) ? `${fmt(o.output_cost_pct, 0)}%` : "-"
+      o.hit_m_display ?? fmtTokM(o.hit_m), o.miss_m_display ?? fmtTokM(o.miss_m),
+      o.write_5m_m_display ?? fmtTokM(o.write_5m_m), o.write_1h_m_display ?? fmtTokM(o.write_1h_m),
+      o.out_m_display ?? fmtTokM(o.out_m),
+      o.cost_display ?? fmtCostCov(o.cost, 2, o),
+      o.wall_display ?? (o.wall_ok < o.n ? `- (${o.wall_ok}/${o.n})` : fmt(o.wall_h, 2)),
+      o.tool_calls, o.requests,
+      o.cost_per_correct_display ?? fmtCostCov(o.cost_per_correct, 4, o),
+      o.output_cost_pct_display ?? (typeof o.output_cost_pct === "number" && Number.isFinite(o.output_cost_pct) ? `${fmt(o.output_cost_pct, 0)}%` : "-")
     ])
   ));
 
@@ -938,11 +942,13 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
       arm: o.arm,
       acc: o.acc_pct, accDisplay: o.acc_display ?? `${fmt(o.acc_pct, 1)}%`,
       cost: typeof o.cost === "number" && Number.isFinite(o.cost) ? o.cost : null,
+      costDisplay: o.cost_display ?? null,
       cost_partial: !!o.cost_partial,
       usage_ok: o.usage_ok ?? (o.n - (o.usage_missing || 0)),
       timed_runs: dg.timed_runs ?? null,
       local_h: dg.has_api_timing && dg.timed_runs === o.n ? dg.local_h : null,
       wall_h: o.wall_ok < o.n ? null : o.wall_h,
+      wallDisplay: o.wall_display ?? null,
       wall_ok: o.wall_ok ?? null,
       n: o.n,
       turns_p50: dg.turns_p50,
@@ -1052,8 +1058,9 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
 
     const showDetail = p => {
       const onF = frontier.some(f => f.arm === p.arm) ? "（Pareto 非支配前沿）" : "";
-      const costStr = p.cost == null ? "-" : `${CUR}${fmt(p.cost, 2)}${p.cost_partial ? ` (已知 ${p.usage_ok}/${p.n})` : ""}`;
-      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${p.accDisplay}（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${fmt(p.wall_h, 2)}h｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
+      const costStr = p.cost == null ? "-" : `${CUR}${p.costDisplay ?? (fmt(p.cost, 2) + (p.cost_partial ? ` (已知 ${p.usage_ok}/${p.n})` : ""))}`;
+      const wallStr = p.wall_h == null ? "-" : `${p.wallDisplay ?? fmt(p.wall_h, 2)}h`;
+      detailBox.textContent = `臂 ${p.arm}${onF}：正确率 ${p.accDisplay}（n=${p.n}）｜费用 ${costStr}｜本地耗时 ${fmt(p.local_h, 2)}h｜总耗时 ${wallStr}｜中位轮次 ${fmt(p.turns_p50, 0)}｜裁切 ${p.pruned} 次（返工 ${p.reread}）${skipNote}`;
     };
 
     const placedLabels = [];
@@ -1109,16 +1116,21 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
     // 优先使用 scorecard 能力轴；否则退回 dimensions
     let labels = [];
     let series = {};
+    let seriesLabels = {};
     if (SC && SC.axes && Object.keys(SC.axes).length) {
       const firstArm = Object.keys(SC.axes)[0];
       labels = Object.keys(SC.axes[firstArm] || {});
       for (const a of armNames) {
-        if (SC.axes[a]) series[a] = labels.map(l => SC.axes[a][l] ?? 0);
+        if (SC.axes[a]) {
+          series[a] = labels.map(l => SC.axes[a][l] ?? 0);
+          seriesLabels[a] = labels.map(l => (SC.axes_display?.[a]?.[l] != null ? `${SC.axes_display[a][l]}%` : null));
+        }
       }
     } else if (META.scorecard_n_items !== 0 && (DATA.dimensions || []).length) {
       labels = DATA.dimensions.map(d => d.dimension);
       for (const a of armNames) {
         series[a] = DATA.dimensions.map(d => (d.arms[a] ? d.arms[a].acc_pct : null));
+        seriesLabels[a] = DATA.dimensions.map(d => (d.arms[a] ? (d.arms[a].acc_1f_display ?? null) : null));
       }
     }
 
@@ -1147,7 +1159,8 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
           const y = yTop + 5 + ai * (bh + 2);
           const w = (val / 100) * pw;
           svg.appendChild(svgEl("rect", { x: ml, y, width: Math.max(1, w), height: bh, rx: 3, fill: armColors[a] }));
-          svg.appendChild(svgEl("text", { x: ml + w + 5, y: y + bh - 2, fill: "var(--muted)", "font-size": 10.5 }, `${val.toFixed(1)}%`));
+          const lbl = seriesLabels[a]?.[ri] ?? `${val.toFixed(1)}%`;
+          svg.appendChild(svgEl("text", { x: ml + w + 5, y: y + bh - 2, fill: "var(--muted)", "font-size": 10.5 }, lbl));
         });
       });
       svgHost.appendChild(svg);
@@ -1208,9 +1221,9 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
           ...armNames.map(a => {
             const x = d.arms[a];
             if (!x) return "-";
-            const cs = typeof x.cost === "number" && Number.isFinite(x.cost)
+            const cs = x.cost_display ?? (typeof x.cost === "number" && Number.isFinite(x.cost)
               ? (x.cost_partial ? `${fmt(x.cost, 2)} (${x.usage_ok}/${x.n})` : fmt(x.cost, 2))
-              : "-";
+              : "-");
             return `${x.acc_display ?? (fmt(x.acc_pct, 1) + "%")} / ${cs}`;
           })
         ])

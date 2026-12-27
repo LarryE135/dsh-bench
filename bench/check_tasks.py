@@ -248,6 +248,8 @@ def main():
                     problems.append("%s：grader=%s 需要字段 %s" % (tid, g, f))
         if not os.path.isdir(os.path.join(tdir, "workspace")):
             notes.append(tid + "：没有 workspace/（纯问答题可以没有，其它题型请确认）")
+        elif g == "polyglot_javascript" and os.path.lexists(os.path.join(tdir, "workspace", "node_modules")):
+            problems.append("%s：JS 题 workspace 不得预置 node_modules（env 模式需挂载只读测试工具包）" % tid)
 
     bucket = answer_bucket(tasks_dir)
     if bucket is None:
@@ -301,6 +303,7 @@ def main():
     if up_spec is not None:
         ext = [x["task_id"] for x in up_spec.get("tasks", [])]
         if local_fetched:
+            import answers as _answers
             for tid in local_fetched:
                 tj = os.path.join(tasks_dir, tid, "task.json")
                 want_h = up_by_id[tid].get("task_json_sha256")
@@ -310,8 +313,25 @@ def main():
                     got_h = hashlib.sha256(open(tj, "rb").read()).hexdigest()
                     if got_h != want_h:
                         problems.append("%s：本地抓回的 task.json 哈希与 upstream.json 不符" % tid)
+                want_ans = up_by_id[tid].get("answer_json_sha256")
+                if want_ans:
+                    ans_plain = os.path.join(tasks_dir, tid, "hidden", "answer.json")
+                    found_ans = False
+                    if os.path.isfile(ans_plain):
+                        found_ans = True
+                        got_ans = hashlib.sha256(open(ans_plain, "rb").read()).hexdigest()
+                        if got_ans != want_ans:
+                            problems.append("%s：本地抓回的 hidden/answer.json 哈希与 upstream.json 不符" % tid)
+                    pack_hidden = _answers.hidden_from_pack(tasks_dir, tid)
+                    if pack_hidden and "answer.json" in pack_hidden:
+                        found_ans = True
+                        got_pack = hashlib.sha256(pack_hidden["answer.json"]).hexdigest()
+                        if got_pack != want_ans:
+                            problems.append("%s：答案桶内的 %s/answer.json 哈希与 upstream.json 不符" % (tid, tid))
+                    if not found_ans:
+                        problems.append("%s：本地抓回目录和答案桶均缺 hidden/answer.json" % tid)
             # 本地抓回来跑是允许的（.gitignore 里已按题号前缀排除），但不能被提交
-            notes.append("有 %d 道受限题已被本地抓回（%s…）：哈希已核对，.gitignore 已排除，别提交"
+            notes.append("有 %d 道受限题已被本地抓回（%s…）：题面与答案哈希已核对，.gitignore 已排除，别提交"
                          % (len(local_fetched), local_fetched[0]))
         miss = sorted({x.get("provider") for x in up_spec.get("tasks", [])} - set(up_spec.get("providers") or {}))
         if miss:

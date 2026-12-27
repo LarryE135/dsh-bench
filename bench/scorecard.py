@@ -157,12 +157,15 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
     for t in sorted(common, key=sort_key):
         axis = EXTERNAL if external else axis_of(_key_tid(t)) or EXTERNAL
         by_axis[axis].append(t)
-    out = {"axes": {}, "dims": {}, "overall": {}, "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()},
+    out = {"axes": {}, "axes_display": {}, "dims": {}, "dims_display": {}, "overall": {}, "overall_display": {},
+           "delta": {}, "n_items": {a: len(v) for a, v in by_axis.items()},
            "external": {}, "delta_info": {}}
     boots = {arm: defaultdict(list) for arm in scores}
     for a, items in by_axis.items():
         for arm in scores:
-            out["axes"].setdefault(arm, {})[a] = wmean(items, scores[arm], weights)
+            val = wmean(items, scores[arm], weights)
+            out["axes"].setdefault(arm, {})[a] = val
+            out["axes_display"].setdefault(arm, {})[a] = f"{val:.1f}"
         for _ in range(n_boot):  # 同一组重抽题号同时用于所有臂 → 配对
             samp = [items[rng.randrange(len(items))] for _ in items]
             for arm in scores:
@@ -183,6 +186,7 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
             if vals:
                 dims[dname] = sum(vals) / len(vals)
         out["dims"][arm] = dims
+        out["dims_display"][arm] = {dname: f"{val:.1f}" for dname, val in dims.items()}
         if EXTERNAL in by_axis:
             out["external"][arm] = out["axes"][arm][EXTERNAL]
         # 内置维度与外部套件同时存在时，综合分只看内置 4 维度，外部套件单列；只有外部套件时综合分就是它本身
@@ -190,6 +194,7 @@ def compute(scores, weights, base, n_boot=2000, conf=0.95, adjust="none", margin
             out["overall"][arm] = sum(dims.values()) / len(dims)
         else:
             out["overall"][arm] = out["external"].get(arm, float("nan"))
+        out["overall_display"][arm] = f"{out['overall'][arm]:.1f}" if math.isfinite(out["overall"][arm]) else "-"
         out["overall_basis"] = "builtin_dims" if dims else ("external" if arm in out["external"] else "none")
         if base in scores and arm != base:
             diffs = {a: [x - y for x, y in zip(boots[arm][a], boots[base][a])] for a in by_axis}
@@ -311,14 +316,18 @@ def table_md(res, base, cost=None):
     ordered = [a for a, _, _ in AXES if a in res["axes"][arms[0]]] + [a for a in res["axes"][arms[0]] if a not in {x[0] for x in AXES}]
     for a in ordered:
         L.append(f"| {a} | {res['n_items'][a]} | " + " | ".join(
-            f"{res['axes'][arm][a]:.1f}" + (f" [{ci[0]:.0f}, {ci[1]:.0f}]" if (ci := res["ci"][arm][a]) else "")
+            ((res.get("axes_display") or {}).get(arm, {}).get(a) or f"{res['axes'][arm][a]:.1f}")
+            + (f" [{ci[0]:.0f}, {ci[1]:.0f}]" if (ci := res["ci"][arm][a]) else "")
             for arm in arms) + " |")
     for d in DIMS:
         if all(d not in res["dims"][arm] for arm in arms):  # 该维度这一批没有题：整行不写，避免满屏 nan
             continue
-        L.append(f"| **维度：{d}** | | " + " | ".join(f"{res['dims'][arm].get(d, float('nan')):.1f}" for arm in arms) + " |")
+        L.append(f"| **维度：{d}** | | " + " | ".join(
+            (res.get("dims_display") or {}).get(arm, {}).get(d) or f"{res['dims'][arm].get(d, float('nan')):.1f}"
+            for arm in arms) + " |")
     basis = "外部套件" if res.get("overall_basis") == "external" else f"{len(res['dims'][arms[0]])} 维度等权"
-    L.append(f"| **综合分（{basis}，描述性）** | | " + " | ".join(f"**{res['overall'][arm]:.1f}**" for arm in arms) + " |")
+    L.append(f"| **综合分（{basis}，描述性）** | | " + " | ".join(
+        f"**{(res.get('overall_display') or {}).get(arm) or format(res['overall'][arm], '.1f')}**" for arm in arms) + " |")
     if res.get("external") and res.get("overall_basis") != "external":
         L.append("| 外部套件（单列，不计入综合分） | | " + " | ".join(
             f"{res['external'][arm]:.1f}" if arm in res["external"] else "-" for arm in arms) + " |")
@@ -485,13 +494,21 @@ def main():
             common, sha_mm, _, _ = analyze.pair_versioned(A, B)
             if sha_mm:
                 notes.append(f"⚠ 臂 `{arm}` 与 `{a.base}` 有 {len(sha_mm)} 道同题号但 task_sha 不一致，已从评分卡配对中排除")
-            common_set = shared.intersection(common)
-            aligned, gaps = analyze.complete_repeats(common_set, A, B, config, arm, a.base, requested,
-                                                     a.baseline, excluded)
+            pair_common = set(common)
+            common_set = shared.intersection(pair_common)
+            pair_aligned, pair_gaps = analyze.complete_repeats(pair_common, A, B, config, arm, a.base, requested,
+                                                               a.baseline, excluded)
+            aligned, _ = analyze.complete_repeats(common_set, A, B, config, arm, a.base, requested,
+                                                  a.baseline, excluded)
             hosts_a = {r.get("host") or "unknown" for r in A.values()}
             hosts_b = {r.get("host") or "unknown" for r in B.values()}
-            issues = analyze.design_issues(A, B, common_set, requested, hosts_a, hosts_b,
-                                           config, arm, a.base, a.baseline, excluded) + gaps
+            issues = analyze.design_issues(A, B, pair_common, requested, hosts_a, hosts_b,
+                                           config, arm, a.base, a.baseline, excluded) + pair_gaps
+            if len(common_set) < len(pair_common):
+                issues.append(
+                    f"受其他臂覆盖不全影响，评分卡全臂共同题仅覆盖本配对 {len(common_set)}/{len(pair_common)} 题，"
+                    "评分卡不作配对推断（请以主报告逐臂完整配对为准）"
+                )
             if a.margin != config.get("margin", 5) or a.conf < .95:
                 issues.append("非劣界已更改或置信水平低于默认值")
             if a.baseline and "excluded" not in snap_meta:
@@ -499,7 +516,7 @@ def main():
             if issues:
                 design_blocks[arm] = issues
                 notes.append(f"{arm} 对 {a.base} 仅展示观测值，不作配对推断。" + "；".join(issues))
-            if len(aligned) != len(common_set):
+            if len(aligned) != len(common_set) or len(pair_aligned) != len(pair_common):
                 misaligned_arms.add(arm)
                 notes.append(f"{arm} 与 {a.base} 有 {len(common_set) - len(aligned)}/{len(common_set)} 道共同题的遍次未对齐或未按计划完成；"
                              "评分卡仍列出观测分差，但该臂的区间、p 值与性价比不作配对推断。")
@@ -545,6 +562,8 @@ def main():
                      f"（{' / '.join(c['scores'])}）；无法确定应采信哪条。评分卡仅稳定展示观测值，"
                      "不对涉及该冲突臂的区间、p 值或性价比作正式推断。")
         if c["arm"] == a.base:
+            if a.base in scores:
+                conflict_arms.add(a.base)
             conflict_arms.update(x for x in scores if x != a.base)
         elif c["arm"] in scores:
             conflict_arms.add(c["arm"])
@@ -557,8 +576,9 @@ def main():
                          "该格已由主报告从耗时比与 API/本地耗时诊断中剔除。")
     suppressed_inference = misaligned_arms | conflict_arms | set(design_blocks)
     if not a.demo:
+        others = set(scores) - {a.base}
         for name in scores:
-            if name in suppressed_inference or (name == a.base and not set(scores) - {a.base} - suppressed_inference):
+            if name in suppressed_inference or (name == a.base and others and not (others - suppressed_inference)):
                 res["ci"][name] = {axis: None for axis in res["ci"][name]}
     for arm in sorted(suppressed_inference):
         reason = ("misaligned" if arm in misaligned_arms else
