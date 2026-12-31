@@ -41,7 +41,10 @@ def test_roster_and_rotation(tmp_path):
     assert [bool(prompting.revision(t)) for t in meta] == [False, True, True, False]
     for t in meta:
         if "revision_prompt" in t:
-            assert t["revision_prompt"] not in prompting.render(t)
+            first, second = prompting.render(t), prompting.revision(t)
+            assert t["revision_prompt"] not in first
+            assert "两轮" in second and "剩余的时间" in second
+            assert "首稿和修订共用上述时限" in first
     generated = gen_v7_data.generate(tmp_path, 7101)
     assert generated == IDS[1:3]
     for tid in generated:
@@ -93,6 +96,7 @@ def test_closing_from_receipts():
         k for k in lines if lines[k] != truth["draft"]["lines"].get(k, 0))
     assert posting["W/O01"] == [1, -1, 0]
     assert lines["N/R001"] == -200 and lines["N/R002"] == -251 and lines["S/R004"] == 0
+    assert "N/R034" not in truth["draft"]["lines"] and "N/R034" in lines
 
 
 def test_clearance_evidence():
@@ -174,7 +178,11 @@ def test_ring_counterfactual_and_exact_counts():
             calls = [stmt.value.args for stmt in fn.body]
             cases[fn.name] = [(ast.literal_eval(solve.args[0]), ast.literal_eval(expected))
                               for solve, expected in calls]
-    assert len(cases) == 12
+    assert len(cases) == 13
+    [(sample, result)] = cases["test_job_identity"]
+    assert [e[4] for e in sample["events"] if e[3] == "ADD"] == ["J03", "J3"]
+    assert result["draft"]["chosen"] == [] and result["revision"]["chosen"] == ["X"]
+    assert result["revision"]["first"] == {"S": ["T2", "J3", "J03"]}
     before, after = cases["test_rewire"]
     assert [before] == cases["test_ring"]
     assert before[0]["events"] == after[0]["events"]

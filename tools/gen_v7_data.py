@@ -31,7 +31,9 @@ def generate(root, seed):
                     source="自建应用挑战", source_id=f"{group}#{seed}",
                     license="自建（CC0）", grader="self_json_strict", prompt=prompt)
         if updates:
-            task["revision_prompt"], = updates
+            revision, = updates
+            task["prompt"] = "首稿和修订共用上述时限。本轮交首稿，请给修订预留时间。\n" + prompt
+            task["revision_prompt"] = "上述时限是两轮的总时限。本轮修订只能使用交完首稿后剩余的时间。\n" + revision
         dest = root / tid
         dest.mkdir()
         (dest / "task.json").write_bytes(dump(task).encode())
