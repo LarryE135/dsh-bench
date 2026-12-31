@@ -19,7 +19,12 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITES = ("agent-mini", "agent-focus")
+SUITES = ("agent-mini", "agent-focus", "agent-v7")
+# Only these sources travel between machines. Each path has at most one subdirectory.
+PROJECT_FILES = {
+    "code-repo-switchboard-24": ("gateway/__init__.py", "gateway/service.py", "gateway/views.py"),
+    "long-evidence-ring-7300": ("reconcile.py",),
+}
 SCHEMA = "dsh-submission-1"
 MAX_FILE, MAX_TOTAL = 16 << 20, 128 << 20
 
@@ -28,11 +33,24 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def filename(task):
+def filenames(task):
     if task.get("revision_prompt"):
-        return "delivery.json"
-    return {"lcb_stdio": "solution.py", "ssb_cells": "output.xlsx",
-            "self_json_strict": "result.json"}[task["grader"]]
+        return ("delivery.json",)
+    if task["grader"] == "repo_python":
+        return PROJECT_FILES[task["task_id"]]
+    return ({"lcb_stdio": "solution.py", "ssb_cells": "output.xlsx",
+             "self_json_strict": "result.json"}[task["grader"]],)
+
+
+def delivery_digest(task, rid, payloads):
+    """Keep single-file hashes unchanged. Bind a project to both member names and contents."""
+    paths = filenames(task)
+    hashes = {name: sha(payloads[f"{rid}/{name}"]) for name in paths if f"{rid}/{name}" in payloads}
+    if not hashes:
+        return None
+    if len(paths) == 1:
+        return hashes[paths[0]]
+    return sha(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode())
 
 
 def require(ok, reason):
@@ -160,25 +178,31 @@ def export(info, runs, suite, arm, experiment, repeats, output):
                 work = runs / "_logs" / rid / "work"
                 for parent in (runs, runs / "_logs", work.parent, work):
                     require(parent.is_dir() and not isolation.is_link_like(parent), f"归档缺失或不安全 {rid}")
-                name = filename(task)
-                data = handoff.read_file(work, name, MAX_FILE)
-                # The runner always seals a two-turn answer, even when the model submitted nothing.
-                require(data is not None or name != "delivery.json", f"{tid} 缺少跑题器封存的交付记录")
-                # An intact work directory without a final file is a real failed answer.
-                if data is not None:
-                    payloads[f"{rid}/{name}"] = data
+                for name in filenames(task):
+                    path = work / name
+                    if path.parent != work:
+                        try:
+                            require(not _ordinary(path.parent), f"{tid} 交付目录无效")
+                        except FileNotFoundError:
+                            continue  # Missing project files stay missing, including starter files.
+                    data = handoff.read_file(path.parent, path.name, MAX_FILE)
+                    # The runner always seals a two-turn answer, even when the model submitted nothing.
+                    require(data is not None or name != "delivery.json", f"{tid} 缺少跑题器封存的交付记录")
+                    if data is not None:
+                        payloads[f"{rid}/{name}"] = data
                 require(sum(map(len, payloads.values())) <= MAX_TOTAL, "答卷过大")
                 doc["entries"].append(dict(task_id=tid, task_sha=public_sha, rid=rid, rep=rep,
                                            status=row["status"], wall_s=row["wall_s"],
                                            unverified=row.get("unverified", False),
                                            resampled=row.get("resampled", 0),
-                                           sha256=None if data is None else sha(data)))
+                                           sha256=delivery_digest(task, rid, payloads)))
     validate(doc, info, tasks, payloads)
     with zipfile.ZipFile(output, "x") as z:
         payloads["submission.json"] = json.dumps(doc, ensure_ascii=False, sort_keys=True).encode()
         for name, data in sorted(payloads.items()):
             z.writestr(zipfile.ZipInfo(name), data)
-    print(f"已导出 {len(doc['entries'])} 份答卷，{len(doc['entries']) + 1 - len(payloads)} 份未交文件。{output}")
+    missing = sum(entry["sha256"] is None for entry in doc["entries"])
+    print(f"已导出 {len(doc['entries'])} 份答卷，{missing} 份未交文件。{output}")
 
 
 def validate(doc, info, tasks, payloads):
@@ -208,10 +232,8 @@ def validate(doc, info, tasks, payloads):
         require(type(row["wall_s"]) in (int, float) and math.isfinite(row["wall_s"]) and row["wall_s"] >= 0,
                 "用时无效")
         require(row["sha256"] is not None or not task.get("revision_prompt"), f"{tid} 缺少两轮交付记录")
-        if row["sha256"] is not None:
-            name = f"{rid}/{filename(task)}"
-            require(name in payloads and sha(payloads[name]) == row["sha256"], f"{tid} 交付物缺失或摘要不符")
-            names.add(name)
+        require(delivery_digest(task, rid, payloads) == row["sha256"], f"{tid} 交付物缺失或摘要不符")
+        names.update(f"{rid}/{name}" for name in filenames(task) if f"{rid}/{name}" in payloads)
     require(not expected and names == set(payloads), "存在遗漏或额外交付物")
 
 
@@ -260,9 +282,12 @@ def score(bundle, host, image_name):
         with tempfile.TemporaryDirectory(prefix="dsh-submit-") as tmp:
             work = Path(tmp) / "_logs" / row["rid"] / "work"
             work.mkdir(parents=True)
-            name = filename(task)
-            if row["sha256"] is not None:
-                (work / name).write_bytes(data[f"{row['rid']}/{name}"])
+            for name in filenames(task):
+                member = f"{row['rid']}/{name}"
+                if member in data:
+                    path = work / name
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(data[member])
             result = grade_runs.grade_one(att, str(ROOT / "tasks"), tmp, use_docker=not host, image=image)
         require(outcomes.usable(result) and result.get("grading_id"),
                 f"{tid} 评分未完成，请检查评分环境后重试。{result.get('detail', {}).get('grader_error', '')}")

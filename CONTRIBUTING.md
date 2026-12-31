@@ -58,16 +58,16 @@ python bench/mock/rehearse.py --tasks 44 --three-arm   # 默认跨门槛端到�
 
 ## 验证精简发行包
 
-先提交待发布改动。以下命令从同一 Git 提交构建完整包和两个精简包，以 1.4.0 为例。
+先提交待发布改动。以下命令从同一 Git 提交构建完整包和两个精简包，以 1.5.0 为例。
 
 ```sh
-python tools/pack_package.py --out dist/dsh-bench-v1.4.0.zip --sha256
-python tools/check_package.py --zip dist/dsh-bench-v1.4.0.zip
-python tools/pack_split.py --zip dist/dsh-bench-v1.4.0.zip
+python tools/pack_package.py --out dist/dsh-bench-v1.5.0.zip --sha256
+python tools/check_package.py --zip dist/dsh-bench-v1.5.0.zip
+python tools/pack_split.py --zip dist/dsh-bench-v1.5.0.zip
 python tools/check_split.py dist
 ```
 
-`pack_split.py` 按白名单派生测试包与评分包，并更新三份 ZIP 的校验清单。`check_split.py` 使用本地模拟服务，检查 4 题扩展到 8 题、续跑、导出、验卷和空答卷评分。CI 与发版工作流还会独立打包两次比对字节，构建 `docker/Grader.Dockerfile` 并以 `--docker` 在断网容器内走完演练。
+`pack_split.py` 按白名单派生测试包与评分包，并更新三份 ZIP 的校验清单。`check_split.py` 使用本地模拟服务，检查 4 题扩展到 8 题、独立选跑 v7 四题、续跑、导出、验卷和空答卷评分。CI 与发版工作流还会独立打包两次比对字节，构建 `docker/Grader.Dockerfile` 并以 `--docker` 在断网容器内走完演练。
 
 CI 的 Python 3.12 任务还会用真实 DSH CLI 校验默认 Standard 预设，并检查计划预览和重复运行是否产生额外请求。本机已安装 DSH 0.2.2-rc.5 和 Docker 时，可按以下命令复验。模型请求只发往本地模拟服务。
 

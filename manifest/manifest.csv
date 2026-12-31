@@ -72,10 +72,12 @@ code-repo-rollout-0,suite,agent_v3,编程,自建工程维护,repo/rollout#0,roll
 code-repo-scheduler-0,suite,plugin_v1,编程,自建多文件微型工程修 Bug,repo/scheduler#0,scheduler,repo_python,自建（CC0）,1800
 code-repo-splice-0,suite,agent_v3,编程,自建工程维护,repo/splice#0,splice,repo_python,自建（CC0）,1800
 code-repo-stream-0,suite,agent_v2,编程,自建工程维护,repo/stream#0,stream,repo_python,自建（CC0）,1800
+code-repo-switchboard-24,suite,agent_v7,编程,自建应用挑战,code-repo-switchboard-24,flight,repo_python,自建（CC0）,1800
 code-repo-timeline-0,suite,agent_v3,编程,自建工程维护,repo/timeline#0,timeline,repo_python,自建（CC0）,1800
 code-repo-yard-0,suite,agent_v3,编程,自建工程维护,repo/yard#0,yard,repo_python,自建（CC0）,1800
 know-case-catalog-2601,suite,agent_v3,知识,自建多阶段交付,know-case-catalog#2601,catalog,self_json_strict,自建（CC0）,1800
 know-case-charter-2601,suite,agent_v3,知识,自建多阶段交付,know-case-charter#2601,charter,self_json_strict,自建（CC0）,1800
+know-case-clearance-7101,suite,agent_v7,知识,自建应用挑战,know-case-clearance#7101,clearance,self_json_strict,自建（CC0）,1800
 know-case-conclave-6101,suite,agent_v6,知识,自建应用挑战,know-case-conclave#6101,conclave,self_json_strict,自建（CC0）,1800
 know-case-folio-6101,suite,agent_v6,知识,自建应用挑战,know-case-folio#6101,folio,self_json_strict,自建（CC0）,1800
 know-case-grammar-2601,suite,agent_v3,知识,自建多阶段交付,know-case-grammar#2601,grammar,self_json_strict,自建（CC0）,1800
@@ -127,6 +129,7 @@ long-evidence-prompts-6101,suite,agent_v6,长任务注意力,自建应用挑战,
 long-evidence-recovery-4101,suite,agent_v4,长任务注意力,自建多轮挑战,long-evidence-recovery#4101,recovery,self_json_strict,自建（CC0）,1800
 long-evidence-repair-2601,suite,agent_v3,长任务注意力,自建多阶段交付,long-evidence-repair#2601,repair,self_json_strict,自建（CC0）,1800
 long-evidence-restore-1214,suite,agent_v2,长任务注意力,自建跨文件分析,long-evidence-restore#1214,restore,self_json_strict,自建（CC0）,1800
+long-evidence-ring-7300,suite,agent_v7,长任务注意力,自建应用挑战,long-evidence-ring-7300,redelivery,repo_python,自建（CC0）,1800
 long-evidence-transit-2601,suite,agent_v3,长任务注意力,自建多阶段交付,long-evidence-transit#2601,transit,self_json_strict,自建（CC0）,1800
 long-evidence-transit-4101,suite,agent_v4,长任务注意力,自建多轮挑战,long-evidence-transit#4101,transit,self_json_strict,自建（CC0）,1800
 long-evidence-weave-5101,suite,agent_v5,长任务注意力,自建应用挑战,long-evidence-weave#5101,weave,self_json_strict,自建（CC0）,1800
@@ -214,6 +217,7 @@ pipe-batch-budgetrev-4101,suite,agent_v4,日常办公,自建多轮挑战,pipe-ba
 pipe-batch-bundles-2601,suite,agent_v3,日常办公,自建多阶段交付,pipe-batch-bundles#2601,bundles,self_json_strict,自建（CC0）,1800
 pipe-batch-cfgdiff-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/cfgdiff#0,cfgdiff,self_o_region,自建（CC0）,1200
 pipe-batch-clearing-2601,suite,agent_v3,日常办公,自建多阶段交付,pipe-batch-clearing#2601,clearing,self_json_strict,自建（CC0）,1800
+pipe-batch-close-7101,suite,agent_v7,日常办公,自建应用挑战,pipe-batch-close#7101,close,self_json_strict,自建（CC0）,1800
 pipe-batch-codeindex-0,suite,plugin_v1,日常办公,自建批量文件管线任务,pipe/codeindex#0,codeindex,self_json_strict,自建（CC0）,1200
 pipe-batch-election-1214,suite,agent_v2,日常办公,自建跨文件分析,pipe-batch-election#1214,election,self_json_strict,自建（CC0）,1800
 pipe-batch-freight-1214,suite,agent_v2,日常办公,自建跨文件分析,pipe-batch-freight#1214,freight,self_json_strict,自建（CC0）,1800

@@ -8,8 +8,8 @@
 
 ## 2 题目构成（103 道主测 + 57 道候补）
 
-> **题量口径（全仓统一）**：随包 **224** 道 = 候选池 **160**（103 主测 + 57 候补）+ **10** 道插件压测（plugin-stress）+ **12** 道 agent_v2 + **18** 道 agent_v3 + **8** 道 agent_v4 + **8** 道 agent_v5 + **8** 道 agent_v6。
-> 另有 **8** 道 C-Eval 只披露题号、可本地抓回，加上后完整题单为 **232** 道。下表是 103 道主测的构成（know-mmlupro-1706 的上游标准答案在现行美国法下已过时，审计 G-10 起移到候补，题目指纹不变）。
+> **题量口径（全仓统一）**：随包 **228** 道 = 候选池 **160**（103 主测 + 57 候补）+ **10** 道插件压测（plugin-stress）+ **12** 道 agent_v2 + **18** 道 agent_v3 + **8** 道 agent_v4 + **8** 道 agent_v5 + **8** 道 agent_v6 + **4** 道 agent_v7。
+> 另有 **8** 道 C-Eval 只披露题号、可本地抓回，加上后完整题单为 **236** 道。下表是 103 道主测的构成（know-mmlupro-1706 的上游标准答案在现行美国法下已过时，审计 G-10 起移到候补，题目指纹不变）。
 
 | 维度 | 题数 | 来源 | 判分方式 |
 |---|---|---|---|
@@ -66,7 +66,7 @@
 
 | 来源 | 题数 | 许可 |
 |---|---|---|
-| 自建题 | 31（仅主测；全量 118 = 54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6，见 THIRD-PARTY-DATA.md） | CC0（本仓库自行发布） |
+| 自建题 | 31（仅主测；全量 122 = 54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7，见 THIRD-PARTY-DATA.md） | CC0（本仓库自行发布） |
 | LiveCodeBench v6 | 23 | CC（题面源自 LeetCode/AtCoder，仅限非商业研究） |
 | Aider Polyglot | 15 | MIT（Exercism 各 track） |
 | SpreadsheetBench Verified | 15 | CC BY-SA 4.0 |

@@ -521,7 +521,7 @@ def test_s16_docstring_axis_count_matches():
 
 def test_s18_task_count_wording_consistent(tmp_path):
     c = check_package.task_counts(str(ROOT))
-    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (224, 160, 64, 232)
+    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (228, 160, 68, 236)
     assert check_package.check_counts(str(ROOT)) == []
     for rel in ("README.md", "THIRD-PARTY-DATA.md", "docs/design.md", "docs/technical.md"):
         assert "168 道" not in (ROOT / rel).read_text(encoding="utf-8"), rel

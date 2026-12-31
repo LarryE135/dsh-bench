@@ -1,0 +1,17 @@
+{
+ "task_id": "code-repo-switchboard-24",
+ "cluster": "code-repo-flight",
+ "dimension": "编程",
+ "batch": "agent_v7",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "flight",
+ "source": "自建应用挑战",
+ "source_id": "code-repo-switchboard-24",
+ "license": "自建（CC0）",
+ "grader": "repo_python",
+ "test_files": [
+  "tests/test_switchboard.py"
+ ],
+ "prompt": "账单网关灰度改造要上线了。依据客户端现行接口、服务交接和路由变更单，修复 gateway 包里的并发回填、取数合并和入口直达行为，保留 gateway.replay 的接口。上线还要有一份能用首次差异行定位故障的可执行回归样本，请按维修组说明实现 gateway.probes()。两项都必须交付。现有样例可用 python -m unittest discover -s tests 运行。只通过 gateway/__init__.py、gateway/service.py 和 gateway/views.py 交付实现，所有运行依赖都放在这三个源文件里。"
+}

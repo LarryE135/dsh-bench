@@ -20,7 +20,7 @@ python bench/bench.py setup
 python bench/bench.py pre --suite agent-mini --plan
 ```
 
-一遍 4 题通常要启动 5 次 DSH，每次可能包含多次模型请求。确认待作答数后运行下列命令。去掉 `--plan` 会实际调用模型并可能收费。`--max-new` 只限制新增答卷数。中断后使用相同命令续跑。
+Mini 一遍 4 题通常要启动 5 次 DSH，每次可能包含多次模型请求。确认待作答数后运行下列命令。去掉 `--plan` 会实际调用模型并可能收费。`--max-new` 只限制新增答卷数。中断后使用相同命令续跑。
 
 ```sh
 python bench/bench.py pre --suite agent-mini --max-new 4
@@ -33,6 +33,14 @@ python bench/exchange.py export --suite agent-mini --out ../mini.zip
 python bench/bench.py pre --suite agent-focus --plan
 python bench/bench.py pre --suite agent-focus --max-new 4
 python bench/exchange.py export --suite agent-focus --out ../focus.zip
+```
+
+独立挑战 `agent-v7` 可直接选跑，和前两套均无重题。一遍 4 份答卷，关账与授权两题各有一次修订，通常共启动 6 次 DSH。缓存题收取 `gateway/__init__.py`、`gateway/service.py` 和 `gateway/views.py`，对账题只收取 `reconcile.py`。其他辅助文件不会传到评分机。
+
+```sh
+python bench/bench.py pre --suite agent-v7 --plan
+python bench/bench.py pre --suite agent-v7 --max-new 4
+python bench/exchange.py export --suite agent-v7 --out ../v7.zip
 ```
 
 换模型、修改插件或变更题目会改变复用条件。配置多遍时请按实际待作答数调整限额。如果本地已有多次实验，导出时用 `--experiment` 指定计划中显示的实验标识。自定义配置时，作答命令把 `--config 路径` 放在 `pre` 前，导出命令放在 `export` 后。

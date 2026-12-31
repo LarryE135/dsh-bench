@@ -694,7 +694,7 @@ def test_bucket_and_manifest_consistency():
     names = z.namelist()
     covered = {n.split("/", 1)[0] for n in names}
     tids = [p.name for p in TASKS.iterdir() if p.is_dir() and not p.name.startswith("_")]
-    assert len(tids) == 224 and covered == set(tids), (len(tids), len(covered))
+    assert len(tids) == 228 and covered == set(tids), (len(tids), len(covered))
     for tid in tids:
         assert not (TASKS / tid / "hidden").exists(), f"{tid} 明文 hidden/ 应已收回答案桶"
     # check_tasks 的 xlsx 脱敏门禁在真实题库上应为 0 问题

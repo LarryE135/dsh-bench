@@ -60,7 +60,7 @@ def exercise(folder, docker=False, real_dsh=False):
                 raise RuntimeError("真实 DSH 的 Standard 预设未经验证")
             print(f"DSH {setup['dsh_version']} 已通过 Standard 预设与本机启动检查")
         runs = test / "runs_pre"
-        for suite, n in (("agent-mini", 4), ("agent-focus", 8)):
+        for suite, n in (("agent-mini", 4), ("agent-focus", 8), ("agent-v7", 12)):
             cmd = ["bench/bench.py", "pre", "--suite", suite]
             before = server.post_count
             plan = run(test, *cmd, "--plan")
@@ -79,13 +79,16 @@ def exercise(folder, docker=False, real_dsh=False):
             answer = side / f"{suite}.zip"
             run(test, "bench/exchange.py", "export", "--suite", suite, "--out", answer)
             print(run(grader, "bench/exchange.py", "score", answer, "--check").strip())
-        # The local provider supplies no answers or file writes.
-        mode = [] if docker else ["--host"]
-        run(grader, "bench/exchange.py", "score", answer, "--out", side / "scores.json", *mode)
-        result = json.loads((side / "scores.json").read_bytes())
-        if result["total"] != 8 or result["passed"] or len(result["dimensions"]) != 4:
-            raise RuntimeError("空答卷得分或分母错误")
-        print("两包离线演练通过。4 题扩展到 8 题只补 4 份，重复运行无新增，空答卷 0/8。")
+            # The local provider supplies no answers or file writes. Focus already covers Mini.
+            if suite != "agent-mini":
+                scores = side / f"{suite}-scores.json"
+                mode = [] if docker else ["--host"]
+                run(grader, "bench/exchange.py", "score", answer, "--out", scores, *mode)
+                result = json.loads(scores.read_bytes())
+                expected = 8 if suite == "agent-focus" else 4
+                if result["total"] != expected or result["passed"] or len(result["dimensions"]) != 4:
+                    raise RuntimeError(f"{suite} 空答卷得分或分母错误")
+        print("两包离线演练通过。4 题扩展到 8 题只补 4 份，v7 单独选跑 4 题，重复运行无新增，空答卷 0/8 和 0/4。")
 
 
 if __name__ == "__main__":

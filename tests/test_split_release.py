@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "bench"), str(ROOT / "tools")]
-import answers, exchange, external_suite, grade_runs, pack_split, suites  # noqa: E402
+import answers, exchange, external_suite, grade_runs, pack_split, prompting, suites  # noqa: E402
 
 
 def cli(root, *args, ok=True, script="exchange.py"):
@@ -39,28 +39,34 @@ def kits(tmp_path_factory):
     return tuple(side / path.stem for path in pair)
 
 
-def test_split_allowlist_and_equivalence(kits):
+def test_split_allowlist_and_equivalence(kits, monkeypatch):
     test, grader = kits
-    mini, focus = [suites.load_suite(name)["task_ids"] for name in exchange.SUITES]
+    mini, focus, v7 = [suites.load_suite(name)["task_ids"] for name in exchange.SUITES]
     assert focus[:4] == mini and len(focus) == len(set(focus)) == 8
+    assert len(v7) == 4 and len(set(focus + v7)) == 12
     for root in kits:
         cli(root, "verify")
         assert not any((root / d).exists() for d in ("tests", "tools", "runs", "mem-bench", "config.json"))
-        assert {p.name for p in (root / "tasks").iterdir() if p.is_dir()} == set(focus)
+        assert {p.name for p in (root / "tasks").iterdir() if p.is_dir()} == set(focus + v7)
     for name in ("_answers.bin", "grade.py", "answers.py", "grade_runs.py", "hidden", "reference",
                  "golden.xlsx", "expected.json", "tests.json", "selftest.py"):
         assert not list(test.rglob(name)), name
     assert not (grader / "bench/usage_proxy.py").exists()
     with zipfile.ZipFile(io.BytesIO(answers._xor((grader / "tasks/_answers.bin").read_bytes()))) as z:
-        assert {n.split("/")[0] for n in z.namelist()} == set(focus)
-    for ids in (mini, focus):
+        assert {n.split("/")[0] for n in z.namelist()} == set(focus + v7)
+    for ids, revisions in ((mini, 1), (focus, 4), (v7, 2)):
         tasks = [external_suite.load_task_dir(test / "tasks" / tid) for tid in ids]
         assert sorted(Counter(t["dimension"] for t in tasks).values()) == [len(ids) // 4] * 4
-        assert sum("revision_prompt" in t for t in tasks) == (1 if ids == mini else 4)
+        assert sum("revision_prompt" in t for t in tasks) == revisions
         assert len({t["cluster"] for t in tasks}) == len(ids)
-    assert "agent-focus" in cli(test, "suites", script="bench.py")
+        original = [prompting.render(t) for t in tasks]
+        with monkeypatch.context() as mp:
+            mp.setattr(prompting, "PROMPTS", str(test / "prompts"))
+            assert [prompting.render(t) for t in tasks] == original
+    names = cli(test, "suites", script="bench.py")
+    assert all(suite in names for suite in exchange.SUITES)
     help_text = cli(test, "pre", "--help", script="bench.py")
-    assert "agent-mini" in help_text and "agent-focus" in help_text
+    assert all(suite in help_text for suite in exchange.SUITES)
     assert "--batch" not in help_text and "--suite-dir" not in help_text
     cli(test, "pre", "--suite", "agent-v6", script="bench.py", ok=False)
     cli(test, "grade", script="bench.py", ok=False)
@@ -68,20 +74,29 @@ def test_split_allowlist_and_equivalence(kits):
     cli(grader, "export", ok=False)
 
 
-def prepare(kits, folder):
+def prepare(kits, folder, suite="agent-mini"):
     test, _ = kits
     runs = folder / "runs_pre"
     ledger, payload = [], {}
     cfg = folder / "cfg.json"
     cfg.write_text('{"base_arm":"std","pre_repeats":1,"api_key":"NEVER_SEND"}', encoding="utf-8")
-    for i, (tid, (task, fp)) in enumerate(exchange.catalog("agent-mini").items()):
+    for i, (tid, (task, fp)) in enumerate(exchange.catalog(suite).items()):
         rid = f"{i:012x}"
         work = runs / "_logs" / rid / "work"
         work.mkdir(parents=True)
         (work / "private.log").write_bytes(b"NEVER_SEND")
         (work.parent / "session.json").write_bytes(b"NEVER_SEND")
-        name = exchange.filename(task)
-        if tid.startswith("know-"):
+        if task["grader"] == "repo_python":
+            hidden = answers.hidden_from_pack(ROOT / "tasks", tid)
+            for name in exchange.filenames(task):
+                path = work / name
+                path.parent.mkdir(exist_ok=True)
+                (path.parent / "notes.py").write_bytes(b"NEVER_SEND")
+                source = (ROOT / "tasks" / tid / "workspace" / name).read_bytes()
+                payload[f"{rid}/{name}"] = hidden.get(f"reference/{name}", source)
+                path.write_bytes(payload[f"{rid}/{name}"])
+        elif task.get("revision_prompt"):
+            name = "delivery.json"
             # A valid runner-sealed answer. A timeout still counts as a failure.
             obj = json.loads(answers.hidden_from_pack(ROOT / "tasks", tid)["expected.json"])["json"]
             payload[f"{rid}/{name}"] = json.dumps(obj).encode()
@@ -94,7 +109,7 @@ def prepare(kits, folder):
 
     def export(rows, ok=True):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-        return cli(test, "export", "--config", cfg, "--runs", runs, "--out", output, ok=ok)
+        return cli(test, "export", "--suite", suite, "--config", cfg, "--runs", runs, "--out", output, ok=ok)
 
     return ledger, export, output, payload
 
@@ -122,6 +137,40 @@ def test_cross_machine_grading(kits, tmp_path):
         assert row["task_sha"] == external_suite.task_fingerprint(external_suite.load_task_dir(tdir))
         assert row["public_task_sha"] != row["task_sha"]
     assert "已存在" in cli(grader, "score", output, "--host", "--out", scores, ok=False)
+
+
+def test_v7_project_submission(kits, tmp_path):
+    _, grader = kits
+    rows, export, output, payload = prepare(kits, tmp_path, "agent-v7")
+    assert "0 份未交文件" in export(rows)
+    assert b"NEVER_SEND" not in output.read_bytes()
+    with zipfile.ZipFile(output) as z:
+        assert set(z.namelist()) == set(payload) | {"submission.json"}
+        assert len(payload) == 6
+        doc = z.read("submission.json")
+    scores = tmp_path / "v7.json"
+    cli(grader, "score", output, "--host", "--out", scores)
+    result = json.loads(scores.read_bytes())
+    assert (result["passed"], result["total"]) == (4, 4)
+    for row in result["entries"]:
+        tdir = ROOT / "tasks" / row["task_id"]
+        assert row["grading_id"] == grade_runs._expected_grading_id(str(tdir))
+
+    short = tmp_path / "incomplete.zip"
+    with zipfile.ZipFile(short, "w") as z:
+        z.writestr("submission.json", doc)
+        for name, data in payload.items():
+            if not name.endswith("/gateway/views.py"):
+                z.writestr(name, data)
+    assert "摘要不符" in cli(grader, "score", short, "--check", ok=False)
+
+    # A missing directory at hand-in is a failed answer, not a broken transfer.
+    output.unlink()
+    shutil.rmtree(tmp_path / "runs_pre" / "_logs" / rows[0]["rid"] / "work" / "gateway")
+    assert "1 份未交文件" in export(rows)
+    cli(grader, "score", output, "--host", "--out", tmp_path / "missing.json")
+    missing = json.loads((tmp_path / "missing.json").read_bytes())
+    assert (missing["passed"], missing["total"]) == (3, 4)
 
 
 def test_no_selective_export_or_mixing(kits, tmp_path):

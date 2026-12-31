@@ -2547,14 +2547,14 @@ def main():
             sp.add_argument("--only", nargs="+", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
         if run_bench.TEST_ONLY and name == "pre":
             sp.add_argument("--suite", choices=exchange.SUITES, default="agent-mini",
-                            help="默认 agent-mini，改为 agent-focus 可补齐到 8 题")
+                            help="默认 agent-mini，agent-focus 可补齐到 8 题，agent-v7 独立选跑 4 题")
         elif name in ("pre", "stage1", "stage2", "interim", "report", "snapshot", "pilot-report"):
             sp.add_argument("--suite", required=name == "pilot-report", help="套件名或题单路径（如 agent-v3-pilot / agent-v3 / agent-challenge / v1-core）")
         if name == "pilot-report":
             sp.add_argument("--experiment", help="选择 runs_pre 里的基准臂实验")
             sp.add_argument("--json", action="store_true", help="输出 JSON，始终只读预跑结果，不改题单")
         if not run_bench.TEST_ONLY and name in ("pre", "stage1", "stage2"):
-            sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6）")
+            sp.add_argument("--batch", default=None, help="只跑某一批题（如 base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7）")
         if name == "grade":
             sp.add_argument("--runs", default=None, help="只评某个目录：runs_smoke / runs_pre / runs；默认三个都评")
             sp.add_argument("--regrade", action="store_true", help="已评过的也重新评（仅限当前套件范围，旧结果自动备份）")
@@ -2575,7 +2575,7 @@ def main():
         if name in ("interim", "report", "snapshot"):
             sp.add_argument("--experiment", help="只读取指定实验，旧记录可用 legacy")
             sp.add_argument("--platform", default=None, help="只统计某个平台：windows / wsl / linux")
-            sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6")
+            sp.add_argument("--batch", default=None, help="只统计某一批题：base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7")
         if name == "snapshot":
             sp.add_argument("--runs", default="runs", help="源结果目录（默认 runs）")
             sp.add_argument("--arm", default=None, help="要冻结的基准臂（默认 config.base_arm 或 std）")

@@ -1494,7 +1494,7 @@ def main():
     ap.add_argument("--interim", action="store_true", help="仅作期中诊断，不给正式非劣效结论")
     ap.add_argument("--conf", type=float, default=0.95, help="置信水平；期中检查用 0.99")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（windows / wsl / linux）")
-    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6）")
+    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7）")
     ap.add_argument("--suite", default=None, help="只统计某个套件的题（如 v1-core / quick / plugin-stress / permissive / full）")
     ap.add_argument("--suite-dir", help="只统计指定题库中与当前题目指纹匹配的成绩")
     ap.add_argument("--experiment", help="选择运行记录中的实验标识，旧记录可用 legacy")

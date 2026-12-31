@@ -1,6 +1,6 @@
 # 流程与校准
 
-新一批应用挑战见 [agent-v6 运行与复核](agent-v6.md)。此前的挑战套件见 [agent-v5](agent-v5.md)、[agent-v4](agent-v4.md)、[agent-v3](agent-challenge.md) 和 [agent-pilot 与 agent-hard](agent-hard.md)。这条路线在 `runs_pre` 用基准臂诊断，`pilot-report` 不改题目角色。正式阶段另用 `runs`，沿用预先固定的题单和停止点。
+新一批应用挑战见 [agent-v7 运行与复核](agent-v7.md)。此前的挑战套件见 [agent-v6](agent-v6.md)、 [agent-v5](agent-v5.md)、[agent-v4](agent-v4.md)、[agent-v3](agent-challenge.md) 和 [agent-pilot 与 agent-hard](agent-hard.md)。这条路线在 `runs_pre` 用基准臂诊断，`pilot-report` 不改题目角色。正式阶段另用 `runs`，沿用预先固定的题单和停止点。
 
 ## 首次真实测试：按步骤决定是否继续
 
