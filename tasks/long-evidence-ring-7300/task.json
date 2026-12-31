@@ -10,6 +10,9 @@
  "source_id": "long-evidence-ring-7300",
  "license": "自建（CC0）",
  "grader": "repo_python",
+ "submission_files": [
+  "reconcile.py"
+ ],
  "test_files": [
   "tests/test_ring.py"
  ],

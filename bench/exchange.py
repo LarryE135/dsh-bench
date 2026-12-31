@@ -20,11 +20,6 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = ("agent-mini", "agent-focus", "agent-v7")
-# Only these sources travel between machines. Each path has at most one subdirectory.
-PROJECT_FILES = {
-    "code-repo-switchboard-24": ("gateway/__init__.py", "gateway/service.py", "gateway/views.py"),
-    "long-evidence-ring-7300": ("reconcile.py",),
-}
 SCHEMA = "dsh-submission-1"
 MAX_FILE, MAX_TOTAL = 16 << 20, 128 << 20
 
@@ -37,7 +32,8 @@ def filenames(task):
     if task.get("revision_prompt"):
         return ("delivery.json",)
     if task["grader"] == "repo_python":
-        return PROJECT_FILES[task["task_id"]]
+        import handoff
+        return handoff.project_files(task)
     return ({"lcb_stdio": "solution.py", "ssb_cells": "output.xlsx",
              "self_json_strict": "result.json"}[task["grader"]],)
 
@@ -48,6 +44,7 @@ def delivery_digest(task, rid, payloads):
     hashes = {name: sha(payloads[f"{rid}/{name}"]) for name in paths if f"{rid}/{name}" in payloads}
     if not hashes:
         return None
+    require(len(hashes) == len(paths), f"{task['task_id']} 交付物缺失或摘要不符")
     if len(paths) == 1:
         return hashes[paths[0]]
     return sha(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode())
@@ -178,14 +175,12 @@ def export(info, runs, suite, arm, experiment, repeats, output):
                 work = runs / "_logs" / rid / "work"
                 for parent in (runs, runs / "_logs", work.parent, work):
                     require(parent.is_dir() and not isolation.is_link_like(parent), f"归档缺失或不安全 {rid}")
-                for name in filenames(task):
-                    path = work / name
-                    if path.parent != work:
-                        try:
-                            require(not _ordinary(path.parent), f"{tid} 交付目录无效")
-                        except FileNotFoundError:
-                            continue  # Missing project files stay missing, including starter files.
-                    data = handoff.read_file(path.parent, path.name, MAX_FILE)
+                if task["grader"] == "repo_python":
+                    for name, data in handoff.read_project(work, task).items():
+                        payloads[f"{rid}/{name}"] = data
+                else:
+                    name, = filenames(task)
+                    data = handoff.read_file(work, name, MAX_FILE)
                     # The runner always seals a two-turn answer, even when the model submitted nothing.
                     require(data is not None or name != "delivery.json", f"{tid} 缺少跑题器封存的交付记录")
                     if data is not None:

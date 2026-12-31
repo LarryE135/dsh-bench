@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "bench"), str(ROOT / "tools")]
-import answers, exchange, external_suite, grade_runs, pack_split, prompting, suites  # noqa: E402
+import answers, exchange, external_suite, grade_runs, handoff, pack_split, prompting, suites  # noqa: E402
 
 
 def cli(root, *args, ok=True, script="exchange.py"):
@@ -37,6 +37,39 @@ def kits(tmp_path_factory):
         with zipfile.ZipFile(path) as z:
             z.extractall(side)
     return tuple(side / path.stem for path in pair)
+
+
+@pytest.mark.parametrize("version", ["1.4.0", "1.4.1"])
+def test_legacy_split_layout(tmp_path, version):
+    # Simulate an older full package without requiring Git in an extracted ZIP.
+    def read(path):
+        if path == "SOURCE_COMMIT":
+            return b"a" * 40
+        if path == "VERSION":
+            return version.encode()
+        assert path not in ("suites/agent-v7.json", "prompts/code_repo.md")
+        return (ROOT / path).read_bytes()
+
+    test, grader = pack_split.build(read, tmp_path)
+    for kit in (test, grader):
+        with zipfile.ZipFile(kit) as z:
+            files = json.loads(z.read(kit.stem + "/distribution.json"))["files"]
+            assert ("bench/winjob.py" in files) == (version == "1.4.1")
+            assert sum(p.endswith("/task.json") for p in files) == 8
+            if kit == test:
+                assert "agent-v7" not in json.loads(z.read(kit.stem + "/config.example.json"))["_说明"]
+
+
+def test_current_split_requires_v7(tmp_path):
+    def read(path):
+        if path == "SOURCE_COMMIT":
+            return b"a" * 40
+        if path == "suites/agent-v7.json":
+            raise KeyError(path)
+        return (ROOT / path).read_bytes()
+
+    with pytest.raises(KeyError, match="agent-v7"):
+        pack_split.build(read, tmp_path)
 
 
 def test_split_allowlist_and_equivalence(kits, monkeypatch):
@@ -164,6 +197,19 @@ def test_v7_project_submission(kits, tmp_path):
                 z.writestr(name, data)
     assert "摘要不符" in cli(grader, "score", short, "--check", ok=False)
 
+    # A partial project is never a valid transfer, even with a matching partial digest.
+    manifest = json.loads(doc)
+    rid = rows[0]["rid"]
+    part = {p: b for p, b in payload.items() if not p.endswith("/gateway/views.py")}
+    hashes = {p.split("/", 1)[1]: exchange.sha(b) for p, b in part.items() if p.startswith(rid + "/")}
+    for digest in (None, exchange.sha(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode())):
+        manifest["entries"][0]["sha256"] = digest
+        with zipfile.ZipFile(short, "w") as z:
+            z.writestr("submission.json", json.dumps(manifest))
+            for name, data in part.items():
+                z.writestr(name, data)
+        assert "摘要不符" in cli(grader, "score", short, "--check", ok=False)
+
     # A missing directory at hand-in is a failed answer, not a broken transfer.
     output.unlink()
     shutil.rmtree(tmp_path / "runs_pre" / "_logs" / rows[0]["rid"] / "work" / "gateway")
@@ -171,6 +217,51 @@ def test_v7_project_submission(kits, tmp_path):
     cli(grader, "score", output, "--host", "--out", tmp_path / "missing.json")
     missing = json.loads((tmp_path / "missing.json").read_bytes())
     assert (missing["passed"], missing["total"]) == (3, 4)
+
+
+def test_v7_missing_one_source(kits, tmp_path):
+    rows, export, output, _ = prepare(kits, tmp_path, "agent-v7")
+    row = rows[0]
+    work = tmp_path / "runs_pre/_logs" / row["rid"] / "work"
+    # This module is unused by the self-contained reference. Its presence is still required.
+    (work / "gateway/views.py").unlink()
+    assert "1 份未交文件" in export(rows)
+    with zipfile.ZipFile(output) as z:
+        assert not any(name.startswith(row["rid"] + "/") for name in z.namelist())
+        assert json.loads(z.read("submission.json"))["entries"][0]["sha256"] is None
+    scores = tmp_path / "scores.json"
+    cli(kits[1], "score", output, "--host", "--out", scores)
+    doc = json.loads(scores.read_bytes())
+    assert (doc["passed"], doc["total"]) == (3, 4)
+    full = grade_runs.grade_one(dict(row, task_sha=None), str(ROOT / "tasks"), str(tmp_path / "runs_pre"))
+    assert full["pass"] is doc["entries"][0]["pass"] is False
+    assert full["frac"] == doc["entries"][0]["frac"] == 0
+    assert full["grading_id"] == doc["entries"][0]["grading_id"]
+
+
+def test_v7_undeclared_dependencies(kits, tmp_path):
+    rows, export, output, _ = prepare(kits, tmp_path, "agent-v7")
+    runs = tmp_path / "runs_pre"
+    for i, name in ((0, "gateway/service.py"), (3, "reconcile.py")):
+        src = runs / "_logs" / rows[i]["rid"] / "work" / name
+        src.rename(src.with_name("extra_implementation.py"))
+        src.write_text("from " + ("." if i == 0 else "") + "extra_implementation import *\n", encoding="utf-8")
+    assert "0 份未交文件" in export(rows)
+    scores = tmp_path / "scores.json"
+    cli(kits[1], "score", output, "--host", "--out", scores)
+    doc = json.loads(scores.read_bytes())
+    assert (doc["passed"], doc["total"]) == (2, 4)
+    for i in (0, 3):
+        full = grade_runs.grade_one(dict(rows[i], task_sha=None), str(ROOT / "tasks"), str(runs))
+        assert full["pass"] is doc["entries"][i]["pass"] is False
+        assert full["frac"] == doc["entries"][i]["frac"] == 0
+        assert full["grading_id"] == doc["entries"][i]["grading_id"]
+
+
+@pytest.mark.parametrize("files", [[], ["../bad.py"], ["p/q/x.py"], ["x.py", "X.py"], ["/tmp/a.py"], "x.py"])
+def test_invalid_project_paths(files):
+    with pytest.raises(ValueError, match="工程交付文件清单"):
+        handoff.project_files({"submission_files": files})
 
 
 def test_no_selective_export_or_mixing(kits, tmp_path):

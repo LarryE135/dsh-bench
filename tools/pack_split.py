@@ -56,19 +56,26 @@ def build(read, out):
     commit = common["SOURCE_COMMIT"].decode().strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*", version) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("无效版本或来源提交")
-    for module in SHARED:
+    # Reproduce the published 1.4 kits from their full ZIPs. Never interpret a
+    # missing challenge roster in a current archive as a request for the old kit.
+    legacy = version in ("1.4.0", "1.4.1")
+    shared = SHARED if version != "1.4.0" else tuple(m for m in SHARED if m != "winjob")
+    for module in shared:
         common[f"bench/{module}.py"] = read(f"bench/{module}.py")
-    for template in ("common", "algo_stdio", "office", "workbook", "code_repo"):
+    templates = ("common", "algo_stdio", "office", "workbook")
+    for template in templates if legacy else (*templates, "code_repo"):
         common[f"prompts/{template}.md"] = read(f"prompts/{template}.md")
     rosters = {}
-    for name in exchange.SUITES:
+    for name in ("agent-mini", "agent-focus") if legacy else exchange.SUITES:
         path = f"suites/{name}.json"
         common[path] = read(path)
         rosters[name] = json.loads(common[path])["task_ids"]
-    focus, challenge = rosters["agent-focus"], rosters["agent-v7"]
+    focus = rosters["agent-focus"]
+    challenge = [] if legacy else rosters["agent-v7"]
     ids = focus + challenge
-    if len(focus) != 8 or focus[:4] != rosters["agent-mini"] or len(challenge) != 4 or len(set(ids)) != 12:
-        raise ValueError("精简题单必须为嵌套的 4/8 题和独立的 4 道挑战题")
+    if (len(focus) != 8 or focus[:4] != rosters["agent-mini"] or len(set(ids)) != len(ids)
+            or (not legacy and len(challenge) != 4)):
+        raise ValueError(f"精简题单与发行版本 {version} 的规模或嵌套关系不符")
     index = json.loads(read("manifest/workspace_files.json"))
     tasks = {}
     for tid in ids:
@@ -102,7 +109,8 @@ def build(read, out):
         test[path] = read(path)
     cfg = json.loads(read("config.example.json"))
     cfg.update(grading="manual", pre_repeats=1, slot_shards=1, max_parallel=1,
-               _说明="精简测试包。默认 std 单遍。pre 默认 agent-mini，用 --suite agent-focus 补齐，或用 --suite agent-v7 单独挑战。",
+               _说明=("精简测试包。默认 std 单遍。pre 默认 agent-mini，使用 --suite agent-focus 可补齐。" if legacy else
+                    "精简测试包。默认 std 单遍。pre 默认 agent-mini，用 --suite agent-focus 补齐，或用 --suite agent-v7 单独挑战。"),
                _grading说明="仅支持 manual，作答完成后用 bench/exchange.py export 交卷。")
     cfg["arms"]["ptc"]["enabled"] = False
     test["config.example.json"] = encode(cfg)

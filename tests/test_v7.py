@@ -6,6 +6,9 @@ from fractions import Fraction
 import json
 from pathlib import Path
 import sys
+from types import ModuleType
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = ROOT / "tasks"
@@ -136,6 +139,30 @@ def test_gateway_diagnostic():
         other = ref["simulate"](initial, cap, events, fault)
         positions.add(next(i for i, pair in enumerate(zip(expected, other)) if pair[0] != pair[1]))
     assert len(positions) == 10
+
+
+def test_gateway_rejects_wrong_types_capacity_and_replay(monkeypatch):
+    # Run the trusted fixtures only. The submitted sample also has to work on
+    # the same gateway twice, independently of the diagnostic simulator.
+    files = answers.hidden_from_pack(TASKS, IDS[0])
+    gateway = ModuleType("gateway")
+    exec(files["reference/gateway/service.py"], vars(gateway))
+    monkeypatch.setitem(sys.modules, "gateway", gateway)
+    tests = {}
+    exec(files["tests/test_switchboard.py"], tests)
+    replay = gateway.replay
+    sample = gateway.probes()
+    gateway.probes = lambda: sample
+    tests["test_isolate_each_fault"]()
+    with pytest.raises(AssertionError):
+        tests["check_rows"]([[1.0, 0]], [[1, 0]])
+    gateway.replay = lambda initial, cap, events: replay(initial, min(cap, 5), events)
+    with pytest.raises(AssertionError):
+        tests["test_rebind_full_depth"]()
+    first = iter((json.loads(sample)[-1], []))
+    gateway.replay = lambda *_: next(first)
+    with pytest.raises(AssertionError):
+        tests["test_isolate_each_fault"]()
 
 
 def test_ring_counterfactual_and_exact_counts():

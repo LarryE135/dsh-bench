@@ -191,6 +191,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 - 解压到新目录，保留旧版账本、交付物和对应的评分包。旧版题目与原有 15 套题单保持不变。
 - 完整包请重新执行 `python bench/bench.py setup`。选跑新题前用 `python bench/bench.py pre --suite agent-v7 --plan` 确认遍数和待作答数。
+- 完整包的判分器增加了工程交付文件检查，`grading_id` 随之更新。要把旧答卷与新版成绩一起分析，请在备份后用新版执行 `python bench/bench.py grade --runs runs --regrade`。预跑账本用 `--runs runs_pre`。离线重评不调用模型。
 - 分机评测请使用来自同一提交的 `test` 和 `grader` 包。按[分机说明](docs/split-release.md)先校验再配置。旧答卷仍用原版评分包复评。
 
 ### 从 1.4.0 升级到 1.4.1
