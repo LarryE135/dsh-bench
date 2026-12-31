@@ -162,7 +162,8 @@ def truncate(body, limit, link):
         cut = kept[:max(0, len(kept) - over - 1)]
 
 
-def build_notes(version, changelog_text, readme_text=None, repo=DEFAULT_REPO, limit=GITHUB_BODY_LIMIT):
+def build_notes(version, changelog_text, readme_text=None, repo=DEFAULT_REPO, limit=GITHUB_BODY_LIMIT,
+                *, suites=None):
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*", version):
         raise NotesError(f"版本号格式不对：{version!r}（应为 X.Y.Z，不带 v）")
     tag = "v" + version
@@ -185,10 +186,14 @@ def build_notes(version, changelog_text, readme_text=None, repo=DEFAULT_REPO, li
     parts = [f"## DSH-Bench {tag}（解压即用完整测试包）", ""]
     if title:
         parts += [title if title[-1] in "。.！!？?" else title + "。", ""]
-    if "`agent-focus`" in body and "grader" in body:
+    # The release workflow has the matching source tree. Only fall back to
+    # changelog hints when producing notes for another tag or a text fixture.
+    if suites is None:
+        suites = {name for name in ("agent-focus", "agent-v7") if f"`{name}`" in body}
+    if "agent-focus" in suites:
         parts[0] = f"## DSH-Bench {tag}"
         guide = f"https://github.com/{repo}/blob/{tag}/docs/split-release.md"
-        optional = "另可单独选跑 `agent-v7` 四题。" if "`agent-v7`" in body else ""
+        optional = "另可单独选跑 `agent-v7` 四题。" if "agent-v7" in suites else ""
         parts += [
             f"- 测试机下载 **`dsh-bench-{tag}-test.zip`**，先跑 4 题，可续跑到 8 题。{optional}",
             f"- 评分机下载 **`dsh-bench-{tag}-grader.zip`**，只接收导出的答卷，默认使用 Docker。",
@@ -232,7 +237,12 @@ def main(argv=None):
             readme = _read(os.path.join(a.pkg, "README.md"))
         except OSError:
             readme = None
-        notes = build_notes(a.version, changelog, readme, repo=a.repo, limit=a.limit)
+        suites = None
+        version_file = os.path.join(a.pkg, "VERSION")
+        if os.path.isfile(version_file) and _read(version_file).strip() == a.version:
+            suites = {name for name in ("agent-focus", "agent-v7")
+                      if os.path.isfile(os.path.join(a.pkg, "suites", name + ".json"))}
+        notes = build_notes(a.version, changelog, readme, repo=a.repo, limit=a.limit, suites=suites)
     except NotesError as ex:
         sys.stderr.buffer.write(f"release_notes: 生成失败：{ex}\n".encode("utf-8"))
         sys.stderr.flush()
