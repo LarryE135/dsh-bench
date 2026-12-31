@@ -55,6 +55,18 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def roster_ids(rosters, *, legacy=False):
+    """Check the selected task set at both build time and kit startup."""
+    mini, focus = rosters["agent-mini"], rosters["agent-focus"]
+    challenge = [] if legacy else rosters["agent-v7"]
+    require(all(isinstance(ids, list) for ids in (mini, focus, challenge)), "精简题单格式无效")
+    ids = focus + challenge
+    require(all(isinstance(tid, str) and re.fullmatch("[a-z0-9-]+", tid) for tid in ids), "无效题号")
+    require(len(focus) == 8 and focus[:4] == mini and len(set(ids)) == len(ids)
+            and (legacy or len(challenge) == 4), "精简题单规模或嵌套关系不符")
+    return ids
+
+
 def _ordinary(path):
     st = path.lstat()
     require(not (getattr(st, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(st.st_mode)), f"发现链接 {path}")
@@ -104,6 +116,14 @@ def verify(role=None, *, runtime=False):
             require(sha(path.read_bytes()) == files[name], f"发行文件校验失败 {name}")
             seen.add(name)
     require(seen == set(files), f"发行文件缺失或路径无效 {sorted(set(files) - seen)[:3]}")
+    # A stale packer can omit a whole suite from both the ZIP and its file list.
+    required = {f"suites/{suite}.json" for suite in SUITES} | {"prompts/code_repo.md"}
+    require(required <= seen, f"分机包缺少必要文件 {sorted(required - seen)}，请用对应版本的打包工具重新构建")
+    rosters = {suite: json.loads((ROOT / "suites" / f"{suite}.json").read_bytes())["task_ids"]
+               for suite in SUITES}
+    expected = {f"tasks/{tid}/task.json" for tid in roster_ids(rosters)}
+    require(expected == {p for p in seen if p.startswith("tasks/") and p.endswith("/task.json")},
+            "分机包题目与题单不符")
     return info
 
 

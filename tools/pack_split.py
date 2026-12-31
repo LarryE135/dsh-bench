@@ -59,6 +59,8 @@ def build(read, out):
     # Reproduce the published 1.4 kits from their full ZIPs. Never interpret a
     # missing challenge roster in a current archive as a request for the old kit.
     legacy = version in ("1.4.0", "1.4.1")
+    if not legacy and version != (HERE.parent / "VERSION").read_text(encoding="utf-8").strip():
+        raise ValueError(f"不支持拆分 {version}，请使用对应版本的打包工具")
     shared = SHARED if version != "1.4.0" else tuple(m for m in SHARED if m != "winjob")
     for module in shared:
         common[f"bench/{module}.py"] = read(f"bench/{module}.py")
@@ -70,17 +72,10 @@ def build(read, out):
         path = f"suites/{name}.json"
         common[path] = read(path)
         rosters[name] = json.loads(common[path])["task_ids"]
-    focus = rosters["agent-focus"]
-    challenge = [] if legacy else rosters["agent-v7"]
-    ids = focus + challenge
-    if (len(focus) != 8 or focus[:4] != rosters["agent-mini"] or len(set(ids)) != len(ids)
-            or (not legacy and len(challenge) != 4)):
-        raise ValueError(f"精简题单与发行版本 {version} 的规模或嵌套关系不符")
+    ids = exchange.roster_ids(rosters, legacy=legacy)
     index = json.loads(read("manifest/workspace_files.json"))
     tasks = {}
     for tid in ids:
-        if not re.fullmatch("[a-z0-9-]+", tid):
-            raise ValueError("无效题号")
         path = f"tasks/{tid}/task.json"
         common[path] = read(path)
         task = tasks[tid] = json.loads(common[path])

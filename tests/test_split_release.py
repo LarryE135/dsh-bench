@@ -72,6 +72,39 @@ def test_current_split_requires_v7(tmp_path):
         pack_split.build(read, tmp_path)
 
 
+def test_unknown_split_layout(tmp_path):
+    def read(path):
+        if path == "SOURCE_COMMIT":
+            return b"a" * 40
+        if path == "VERSION":
+            return b"99.0.0"
+        return (ROOT / path).read_bytes()
+
+    with pytest.raises(ValueError, match="对应版本"):
+        pack_split.build(read, tmp_path)
+    assert not list(tmp_path.glob("*.zip"))
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("missing, reason", [
+    ("suites/agent-v7.json", "agent-v7"),
+    ("prompts/code_repo.md", "code_repo"),
+    ("tasks/code-repo-switchboard-24/task.json", "题目与题单不符"),
+])
+def test_incomplete_split_manifest(kits, tmp_path, index, missing, reason):
+    # An older packer can write consistent hashes for an incomplete kit.
+    root = tmp_path / "kit"
+    shutil.copytree(kits[index], root)
+    manifest = root / "distribution.json"
+    info = json.loads(manifest.read_bytes())
+    del info["files"][missing]
+    (root / missing).unlink()
+    manifest.write_bytes(pack_split.encode(info))
+    assert reason in cli(root, "verify", ok=False)
+    if index == 0 and missing == "suites/agent-v7.json":
+        assert reason in cli(root, "suites", script="bench.py", ok=False)
+
+
 def test_split_allowlist_and_equivalence(kits, monkeypatch):
     test, grader = kits
     mini, focus, v7 = [suites.load_suite(name)["task_ids"] for name in exchange.SUITES]
