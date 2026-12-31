@@ -35,7 +35,9 @@ python bench/bench.py pre --suite agent-focus --max-new 4
 python bench/exchange.py export --suite agent-focus --out ../focus.zip
 ```
 
-独立挑战 `agent-v7` 可直接选跑，和前两套均无重题。一遍 4 份答卷，关账与授权两题各有一次修订，通常共启动 6 次 DSH。缓存题收取 `gateway/__init__.py`、`gateway/service.py` 和 `gateway/views.py`，对账题只收取 `reconcile.py`。任一指定文件缺失，整题按未交保留，不导出残缺源码。其他辅助文件不会传到评分机。
+独立挑战 `agent-v7` 可直接选跑，和前两套均无重题。一遍 4 份答卷，关账与授权两题各有一次修订，通常共启动 6 次 DSH。缓存题收取 `gateway/__init__.py`、`gateway/service.py` 和 `gateway/views.py`，对账题只收取 `reconcile.py`。其他辅助文件不会传到评分机。
+
+如果指定源码缺失、文件和目录类型弄反，或单个源码文件超过 16 MiB，导出时会将整道工程题记为未交，保留其余答卷。无需为此重跑模型。若提示归档异常、链接或泄漏嫌疑，导出会停止，请先检查原始归档。
 
 ```sh
 python bench/bench.py pre --suite agent-v7 --plan

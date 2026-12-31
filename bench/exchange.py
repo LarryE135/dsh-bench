@@ -124,6 +124,17 @@ def verify(role=None, *, runtime=False):
     expected = {f"tasks/{tid}/task.json" for tid in roster_ids(rosters)}
     require(expected == {p for p in seen if p.startswith("tasks/") and p.endswith("/task.json")},
             "分机包题目与题单不符")
+    # In v7 every starter module outside tests/ is part of the hand-in. Check
+    # against the actual files without importing any package code during verify.
+    for tid in rosters["agent-v7"]:
+        task = json.loads((ROOT / "tasks" / tid / "task.json").read_bytes(), object_pairs_hook=unique)
+        if task["grader"] == "repo_python":
+            prefix = f"tasks/{tid}/workspace/"
+            modules = sorted(p[len(prefix):] for p in seen if p.startswith(prefix)
+                             and p.endswith(".py") and not p.startswith(prefix + "tests/"))
+            names = task.get("submission_files")
+            require(modules and isinstance(names, list) and all(isinstance(n, str) for n in names)
+                    and sorted(names) == modules, f"{tid} 工程交付清单与源码不符")
     return info
 
 
@@ -196,7 +207,13 @@ def export(info, runs, suite, arm, experiment, repeats, output):
                 for parent in (runs, runs / "_logs", work.parent, work):
                     require(parent.is_dir() and not isolation.is_link_like(parent), f"归档缺失或不安全 {rid}")
                 if task["grader"] == "repo_python":
-                    for name, data in handoff.read_project(work, task).items():
+                    try:
+                        sources = handoff.read_project(work, task)
+                    except handoff.InvalidDelivery as exc:
+                        # Omit the entire project. Unsafe archives and I/O failures still stop export.
+                        print(f"{tid} r{rep} 按未交处理，{exc}", file=sys.stderr)
+                        sources = {}
+                    for name, data in sources.items():
                         payloads[f"{rid}/{name}"] = data
                 else:
                     name, = filenames(task)

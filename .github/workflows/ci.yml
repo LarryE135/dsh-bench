@@ -23,6 +23,9 @@ jobs:
         python: ['3.9', '3.12']
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 只在实打包任务取完整历史，供旧版分机包回归使用。
+          fetch-depth: ${{ matrix.python == '3.12' && '0' || '1' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '${{ matrix.python }}'
