@@ -125,12 +125,12 @@ with open(args.result_file, "x", encoding="utf-8") as f:
 
 ### 3.1 task.json 字段
 
-随包 224 道题（160 候选池 + 10 插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
+随包 228 道题（160 候选池 + 10 插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
 注意字段名是 `task_id` / `grader`，不是 `id` / `grade` —— 外部脚本按后者写会直接 KeyError。
 
 | 字段 | 出现范围 | 说明 |
 |---|---|---|
-| `task_id` | 全部 224 | 目录名，也是 `manifest.csv` 的行键 |
+| `task_id` | 全部 228 | 目录名，也是 `manifest.csv` 的行键 |
 | `dimension` | 全部 | 编程 / 长任务注意力 / 日常办公 / 知识 |
 | `source` / `source_id` | 全部 | 题源与题源内 ID（自建题为 `self`） |
 | `license` | 全部 | 见 `THIRD-PARTY-DATA.md`；非商用与仅研究题在 README 第 10 节单独标注 |
@@ -142,9 +142,9 @@ with open(args.result_file, "x", encoding="utf-8") as f:
 | `answer_sheet` / `answer_position` | `ssb_cells` | 工作表与判分区域；**13 题 `answer_sheet` 为 null、3 题区域串丢了开头引号**（靠 strip 兜住，见审计 P2-9） |
 | `repo_chars` | 18 道 needle | 仓库字符数；`long-chain-*` 缺这个字段（审计 P2-6） |
 | `context_chars` | 17 道 lb2 | 长文字符数 |
-| `batch` | base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 | 生成批次；csv 里有、部分 task.json 没有 |
+| `batch` | base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7 | 生成批次；csv 里有、部分 task.json 没有 |
 
-`manifest/manifest.csv`（224 行 + 表头）和 `manifest.jsonl` 由 `python bench/bench.py manifest` 从 `tasks/` 同步。加入新题可用 `python bench/bench.py manifest --add-workspaces` 同时为新增目录登记逐文件摘要，已有摘要不变。
+`manifest/manifest.csv`（228 行 + 表头）和 `manifest.jsonl` 由 `python bench/bench.py manifest` 从 `tasks/` 同步。加入新题可用 `python bench/bench.py manifest --add-workspaces` 同时为新增目录登记逐文件摘要，已有摘要不变。
 `manifest/workspace_files.json` 记录每题 `workspace/` 的文件清单；空目录里放了一个 `.gitkeep`，
 否则 zip 与 git 都不保留空目录 —— 早期打包曾因此丢掉 24 道知识题的工作目录。
 

@@ -1,0 +1,10 @@
+{
+ "name": "agent-v7",
+ "description": "4 题独立挑战，含缓存故障定位、跨期补记、多方授权和跨站对账。每维度 1 题，共 2 道两轮交付。",
+ "task_ids": [
+  "code-repo-switchboard-24",
+  "pipe-batch-close-7101",
+  "know-case-clearance-7101",
+  "long-evidence-ring-7300"
+ ]
+}

@@ -2473,7 +2473,23 @@ def g_polyglot_python(task, tdir, rdir):
     src = os.path.join(base, "src")
     plan = _canary_plan()
     try:
-        moved = _clean_copy(rdir, tdir, _is_py_config, src)
+        if task.get("grader") == "repo_python" and "submission_files" in task:
+            import handoff
+            try:
+                sources = handoff.read_project(rdir, task)
+            except ValueError as exc:
+                return result(False, reason=str(exc))
+            if not sources:
+                return result(False, reason="缺少指定的工程交付文件")
+            os.mkdir(src)
+            for name, data in sources.items():
+                path = os.path.join(src, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "xb") as out:
+                    out.write(data)
+            moved = []
+        else:
+            moved = _clean_copy(rdir, tdir, _is_py_config, src)
         orig = os.path.join(tdir, "workspace")
         for t in task["test_files"]:  # 测试目录链上的 __init__.py 只认原件（防止改变导入方式）
             d = os.path.dirname(t)
@@ -4396,6 +4412,10 @@ def _grading_id(task, hidden, grader_version=None):
     rubric = sorted((rel, hashlib.sha256(b).hexdigest()) for rel, b in hidden.items())
     implementation = [provenance.file_digest(__file__),
                       provenance.file_digest(os.path.join(os.path.dirname(__file__), "winjob.py"))]
+    if task.get("grader") == "repo_python" and "submission_files" in task:
+        import handoff
+        handoff.project_files(task)  # A broken rubric is a grading error, not a missing answer.
+        implementation.append(provenance.file_digest(handoff.__file__))
     return provenance.digest([implementation, _criteria(task, grader_version), rubric])
 
 

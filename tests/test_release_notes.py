@@ -182,6 +182,22 @@ def test_cli_writes_utf8_file(tmp_path):
     assert out.read_bytes().decode("utf-8") == rn.build_notes("2.1.0", CHANGELOG, README, repo="o/r")
 
 
+def test_split_downloads_follow_packaged_suites_not_changelog_wording(tmp_path):
+    write_pkg(tmp_path, CHANGELOG, README)
+    (tmp_path / "VERSION").write_text("2.1.0\n", encoding="utf-8")
+    (tmp_path / "suites").mkdir()
+    for suite in ("agent-focus", "agent-v7"):
+        (tmp_path / "suites" / (suite + ".json")).write_text("{}", encoding="utf-8")
+        run = run_cli(tmp_path, "--version", "2.1.0")
+        assert run.returncode == 0
+        notes = run.stdout.decode("utf-8")
+        for suffix in ("-test.zip", "-grader.zip", ".zip"):
+            assert f"dsh-bench-v2.1.0{suffix}" in notes
+        assert ("agent-v7" in notes) == (suite == "agent-v7")
+    # An older tag must not inherit download instructions from the current tree.
+    assert b"-grader.zip" not in run_cli(tmp_path, "--version", "2.0.0").stdout
+
+
 def test_current_repo_version_generates_notes(tmp_path):
     """仓库自己的 CHANGELOG：顶部是 Unreleased 时（开发期）脚本拒绝；去掉 Unreleased 段后能为 VERSION 生成正文。"""
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()

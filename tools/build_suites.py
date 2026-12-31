@@ -11,6 +11,7 @@
   - agent-pilot.json   ：8 道分层预跑题，全部来自 agent-hard
   - agent-v3-pilot / agent-v3 / agent-challenge 为 8、18、32 题的嵌套题单
   - agent-v4.json      ：8 题（每维度 2 题，含 3 道两轮衔接交付题与多模块并发工程题）
+  - agent-v7.json      ：4 题（缓存故障定位、跨期补记、多方授权和跨站对账）
   - agent-v6.json      ：8 题（限时算法、整批重算与四道两轮交付）
   - agent-v5.json      ：8 题（限时算法、口述史与函件、信息推理、记录合并和工作簿）
 
@@ -117,6 +118,11 @@ def main(argv=None):
                    for dim in ("编程", "日常办公", "知识", "长任务注意力"))):
         ap.error("agent_v6 应为四个维度各两题，请同步题目与 manifest")
 
+    v7 = [r for r in rows if r["role"] == "suite" and r["batch"] == "agent_v7"]
+    dimensions = ("编程", "日常办公", "知识", "长任务注意力")
+    if len(v7) != 4 or len({r["task_id"] for r in v7}) != 4 or {r["dimension"] for r in v7} != set(dimensions):
+        ap.error("agent_v7 须覆盖四个维度，每维度一题")
+
     mini = ["code-algo-echo-0", "office-self-repertory-6101",
             "know-case-rulings-5101", "long-evidence-inquiry-5101"]
     focus = mini + ["code-algo-mosaic-0", "pipe-batch-vouchers-6101",
@@ -137,6 +143,11 @@ def main(argv=None):
             "name": "agent-focus",
             "description": "8 题固定复测，含 agent-mini 四题，每维度 2 题，共 4 道两轮交付。",
             "task_ids": focus,
+        },
+        "agent-v7": {
+            "name": "agent-v7",
+            "description": "4 题独立挑战，含缓存故障定位、跨期补记、多方授权和跨站对账。每维度 1 题，共 2 道两轮交付。",
+            "task_ids": [r["task_id"] for r in sorted(v7, key=lambda r: dimensions.index(r["dimension"]))],
         },
         "agent-v6": {
             "name": "agent-v6",

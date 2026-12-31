@@ -38,7 +38,7 @@ def subset_answers(blob, tasks):
             data = src.read(info)
             if info.filename in dst.namelist():
                 raise ValueError(f"重复评分文件 {info.filename}")
-            if parts[1:] == ["expected.json"] and json.loads(data)["file"] != exchange.filename(tasks[tid]):
+            if parts[1:] == ["expected.json"] and (json.loads(data)["file"],) != exchange.filenames(tasks[tid]):
                 raise ValueError(f"交付物约定不一致 {tid}")
             dst.writestr(zipfile.ZipInfo(info.filename, FIXED), data, compress_type=zipfile.ZIP_DEFLATED)
             found.add(tid)
@@ -56,26 +56,34 @@ def build(read, out):
     commit = common["SOURCE_COMMIT"].decode().strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*", version) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("无效版本或来源提交")
-    for module in SHARED:
+    # Reproduce the published 1.4 kits from their full ZIPs. Never interpret a
+    # missing challenge roster in a current archive as a request for the old kit.
+    legacy = version in ("1.4.0", "1.4.1")
+    if not legacy and version != (HERE.parent / "VERSION").read_text(encoding="utf-8").strip():
+        raise ValueError(f"不支持拆分 {version}，请使用对应版本的打包工具")
+    shared = SHARED if version != "1.4.0" else tuple(m for m in SHARED if m != "winjob")
+    for module in shared:
         common[f"bench/{module}.py"] = read(f"bench/{module}.py")
-    for template in ("common", "algo_stdio", "office", "workbook"):
+    templates = ("common", "algo_stdio", "office", "workbook")
+    for template in templates if legacy else (*templates, "code_repo"):
         common[f"prompts/{template}.md"] = read(f"prompts/{template}.md")
-    mini, focus = [f"suites/{name}.json" for name in exchange.SUITES]
-    common[mini], common[focus] = read(mini), read(focus)
-    ids = json.loads(common[focus])["task_ids"]
-    if len(set(ids)) != 8 or len(ids) != 8 or ids[:4] != json.loads(common[mini])["task_ids"]:
-        raise ValueError("精简题单必须为嵌套的 4/8 题")
+    rosters = {}
+    for name in ("agent-mini", "agent-focus") if legacy else exchange.SUITES:
+        path = f"suites/{name}.json"
+        common[path] = read(path)
+        rosters[name] = json.loads(common[path])["task_ids"]
+    ids = exchange.roster_ids(rosters, legacy=legacy)
     index = json.loads(read("manifest/workspace_files.json"))
     tasks = {}
     for tid in ids:
-        if not re.fullmatch("[a-z0-9-]+", tid):
-            raise ValueError("无效题号")
         path = f"tasks/{tid}/task.json"
         common[path] = read(path)
         task = tasks[tid] = json.loads(common[path])
         if task["task_id"] != tid or "CC0" not in task["license"] or not index[tid]:
             raise ValueError(f"无效题目 {tid}")
-        exchange.filename(task)
+        for name in exchange.filenames(task):
+            if task["grader"] == "repo_python" and name not in index[tid]:
+                raise ValueError(f"缺少工程交付文件 {tid}/{name}")
         for rel, digest in index[tid].items():
             path = f"tasks/{tid}/workspace/{rel}"
             pack_package._safe_path(path)
@@ -96,7 +104,8 @@ def build(read, out):
         test[path] = read(path)
     cfg = json.loads(read("config.example.json"))
     cfg.update(grading="manual", pre_repeats=1, slot_shards=1, max_parallel=1,
-               _说明="精简测试包。默认 std 单遍。pre 默认 agent-mini，使用 --suite agent-focus 可补齐。",
+               _说明=("精简测试包。默认 std 单遍。pre 默认 agent-mini，使用 --suite agent-focus 可补齐。" if legacy else
+                    "精简测试包。默认 std 单遍。pre 默认 agent-mini，用 --suite agent-focus 补齐，或用 --suite agent-v7 单独挑战。"),
                _grading说明="仅支持 manual，作答完成后用 bench/exchange.py export 交卷。")
     cfg["arms"]["ptc"]["enabled"] = False
     test["config.example.json"] = encode(cfg)

@@ -1,0 +1,20 @@
+{
+ "task_id": "long-evidence-ring-7300",
+ "cluster": "long-evidence-redelivery",
+ "dimension": "长任务注意力",
+ "batch": "agent_v7",
+ "timeout_s": 1800,
+ "role": "suite",
+ "stratum": "redelivery",
+ "source": "自建应用挑战",
+ "source_id": "long-evidence-ring-7300",
+ "license": "自建（CC0）",
+ "grader": "repo_python",
+ "submission_files": [
+  "reconcile.py"
+ ],
+ "test_files": [
+  "tests/test_ring.py"
+ ],
+ "prompt": "分拨中心需要把跨站对账做成可重复调用的 Python 函数。请按《跨站对账接口》《值班手册》和《机房联账办法》实现 reconcile.solve(data)，为每批资料算出首版和修订版两轮的最优修复、全部并列方案的统计及首次换派位置。入口文件为 reconcile.py。实现和所需辅助函数全部写在 reconcile.py，交付时只收取这个文件。"
+}

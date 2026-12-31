@@ -1,13 +1,56 @@
-"""Capture two independent CLI turns as one answer. Neither turn sees the scoring directory."""
+"""Collect declared project sources and seal two-turn answers outside the scoring directory."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import time
 
 import isolation
+
+MAX_FILE = 16 << 20
+
+
+class InvalidDelivery(ValueError):
+    """An answer has the wrong file type or size in an otherwise valid archive."""
+
+
+def project_files(task):
+    """Only Python modules at the root or in one package can be handed in."""
+    names = task.get("submission_files")
+    if not (isinstance(names, list) and names and all(
+            isinstance(n, str) and re.fullmatch(r"(?:[A-Za-z_]\w*/)?[A-Za-z_]\w*\.py", n, re.ASCII)
+            for n in names) and len({n.lower() for n in names}) == len(names)):
+        raise ValueError("工程交付文件清单无效")
+    return tuple(names)
+
+
+def read_project(work, task):
+    """Both graders receive the whole declared project or an empty submission."""
+    work = Path(work)
+    if isolation.is_link_like(work):
+        raise ValueError("交付目录无效")
+    names = project_files(task)
+    sources = {}
+    for name in names:
+        path = work / name
+        if path.parent != work:
+            try:
+                st = path.parent.lstat()
+            except FileNotFoundError:
+                continue
+            if isolation.is_link_like(path.parent, st):
+                raise ValueError("交付目录无效")
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                raise InvalidDelivery(f"{path.parent.name} 应为目录")
+            if not stat.S_ISDIR(st.st_mode):
+                raise ValueError("交付目录无效")
+        data = read_file(path.parent, path.name, MAX_FILE)
+        if data is not None:
+            sources[name] = data
+    return sources if len(sources) == len(names) else {}
 
 
 def read_file(work, name, limit):
@@ -19,8 +62,14 @@ def read_file(work, name, limit):
         st = path.lstat()
     except FileNotFoundError:
         return None
-    if isolation.is_link_like(path, st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+    if isolation.is_link_like(path, st):
+        raise ValueError("交付物不能是链接")
+    if stat.S_ISDIR(st.st_mode):
+        raise InvalidDelivery(f"{name} 应为文件")
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
         raise ValueError("交付物必须是单独的普通文件")
+    if st.st_size > limit:
+        raise InvalidDelivery(f"{name} 交付物过大")
     with open(path, "rb", opener=lambda p, f: os.open(p, f | getattr(os, "O_NOFOLLOW", 0)
                                                       | getattr(os, "O_NONBLOCK", 0))) as f:
         current = os.fstat(f.fileno())
@@ -28,7 +77,7 @@ def read_file(work, name, limit):
             raise ValueError("交付物已替换")
         data = f.read(limit + 1)
     if len(data) > limit:
-        raise ValueError("交付物过大")
+        raise InvalidDelivery(f"{name} 交付物过大")
     return data
 
 

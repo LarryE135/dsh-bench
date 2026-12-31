@@ -402,7 +402,7 @@ def main():
     ap.add_argument("--pre-experiment", help="难度加权所用的独立预跑实验标识")
     ap.add_argument("--font", default=None); ap.add_argument("--demo", action="store_true")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（与 analyze.py 口径一致）")
-    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6，与 analyze.py 口径一致）")
+    ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7，与 analyze.py 口径一致）")
     ap.add_argument("--suite", default=None, help="只统计某个套件的题（与 analyze.py 口径一致）")
     ap.add_argument("--suite-dir", help="只统计与当前题库指纹匹配的成绩")
     ap.add_argument("--experiment", help="选择实验标识，旧记录可用 legacy")

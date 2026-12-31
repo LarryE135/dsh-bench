@@ -153,14 +153,14 @@ def task_counts(pkg):
         withheld = 0
     own = sum("CC0" in (r.get("license") or "") for r in rows)
     own_suite = {b: sum(r.get("role") == "suite" and r.get("batch") == b and "CC0" in r["license"]
-                        for r in rows) for b in ("plugin_v1", "agent_v2", "agent_v3", "agent_v4", "agent_v5", "agent_v6")}
+                        for r in rows) for b in ("plugin_v1", "agent_v2", "agent_v3", "agent_v4", "agent_v5", "agent_v6", "agent_v7")}
     own_main = sum(r.get("role") == "main" and "CC0" in (r.get("license") or "") for r in rows)
     return {"shipped": shipped, "pool": pool, "suite": shipped - pool, "withheld": withheld, "full": shipped + withheld,
             "self": own, "third_party": shipped + withheld - own,
             "self_main": own_main, "self_v1": own - sum(own_suite.values()),
             "self_plugin": own_suite["plugin_v1"], "self_agent": own_suite["agent_v2"],
             "self_v3": own_suite["agent_v3"], "self_v4": own_suite["agent_v4"],
-            "self_v5": own_suite["agent_v5"], "self_v6": own_suite["agent_v6"]}
+            "self_v5": own_suite["agent_v5"], "self_v6": own_suite["agent_v6"], "self_v7": own_suite["agent_v7"]}
 
 
 def _self_count_errors(rel, text, c):
@@ -178,10 +178,11 @@ def _self_count_errors(rel, text, c):
         (r"(?<![\d.])(\d+)\s*道 agent_v4", c["self_v4"], "agent_v4 题数"),
         (r"(?<![\d.])(\d+)\s*道 agent_v5", c["self_v5"], "agent_v5 题数"),
         (r"(?<![\d.])(\d+)\s*道 agent_v6", c["self_v6"], "agent_v6 题数"),
+        (r"(?<![\d.])(\d+)\s*道 agent_v7", c["self_v7"], "agent_v7 题数"),
     ]
     for rx, want, label in checks:
         for n in sorted({int(x) for x in re.findall(rx, text)} - {want}):
-            bad.append(f"{rel} 写的{label}是 {n}，实际是 {want}（自建 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']} + agent_v2 {c['self_agent']} + agent_v3 {c['self_v3']} + agent_v4 {c['self_v4']} + agent_v5 {c['self_v5']} + agent_v6 {c['self_v6']}，"
+            bad.append(f"{rel} 写的{label}是 {n}，实际是 {want}（自建 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']} + agent_v2 {c['self_agent']} + agent_v3 {c['self_v3']} + agent_v4 {c['self_v4']} + agent_v5 {c['self_v5']} + agent_v6 {c['self_v6']} + agent_v7 {c['self_v7']}，"
                        f"主测自建 {c['self_main']}）")
     return bad
 
@@ -224,16 +225,17 @@ def check_counts(pkg):
             bad.append("docs/design.md 的许可表缺少「| 自建题 |」一行")
         else:
             nums = {int(x) for x in re.findall(r"(?<![A-Za-z0-9.])(\d+)(?![A-Za-z0-9.])", row)}
-            allowed_self = {c["self_main"], c["self"], c["self_v1"], c["self_plugin"], c["self_agent"], c["self_v3"], c["self_v4"], c["self_v5"], c["self_v6"]}
+            allowed_self = {c["self_main"], c["self"], c["self_v1"], c["self_plugin"], c["self_agent"], c["self_v3"], c["self_v4"], c["self_v5"], c["self_v6"], c["self_v7"]}
             if nums - allowed_self:
                 bad.append(f"docs/design.md 的自建题一行写了 {sorted(nums - allowed_self)}，与口径不符"
-                           f"（主测自建 {c['self_main']} / 全量 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']} + agent_v2 {c['self_agent']} + agent_v3 {c['self_v3']} + agent_v4 {c['self_v4']} + agent_v5 {c['self_v5']} + agent_v6 {c['self_v6']}）")
+                           f"（主测自建 {c['self_main']} / 全量 {c['self']} = v1 {c['self_v1']} + 插件压测 {c['self_plugin']} + agent_v2 {c['self_agent']} + agent_v3 {c['self_v3']} + agent_v4 {c['self_v4']} + agent_v5 {c['self_v5']} + agent_v6 {c['self_v6']} + agent_v7 {c['self_v7']}）")
             for need, label in ((c["self_main"], "主测自建题数"), (c["self"], "自建全量"),
                                 (c["self_v1"], "自建 v1 题数"), (c["self_plugin"], "插件压测题数"),
                                 (c["self_agent"], "agent_v2 题数"), (c["self_v3"], "agent_v3 题数"),
                                 (c["self_v4"], "agent_v4 题数"), (c["self_v5"], "agent_v5 题数"),
-                                (c["self_v6"], "agent_v6 题数")):
-                if need not in nums:
+                                (c["self_v6"], "agent_v6 题数"), (c["self_v7"], "agent_v7 题数")):
+                # An older --ref predates some batches and need not list zero-count rows.
+                if need and need not in nums:
                     bad.append(f"docs/design.md 的自建题一行没有写到{label} {need}")
     return bad
 

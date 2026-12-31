@@ -1,6 +1,6 @@
 # DSH-Bench 精简评分包
 
-请在独立评分机的空目录解压。该包包含 8 题的判分材料。不要交给被测进程。除测试机导出的答卷 ZIP 外，无需其余运行文件或 API 密钥。
+请在独立评分机的空目录解压。该包包含 Mini 和 Focus 共用的 8 题及 v7 独立 4 题的判分材料。不要交给被测进程。除测试机导出的答卷 ZIP 外，无需其余运行文件或 API 密钥。
 
 主机需要 Python 3.9+。默认使用 Docker。先联网安装依赖和构建镜像，也可以在其他主机构建并用 `docker save`、`docker load` 搬运。评分时无需模型服务。若已有装好 Python 和 openpyxl 的可信镜像，可使用 `--image 镜像名`，报告会记录其镜像 ID。
 
@@ -13,6 +13,8 @@ docker build -t localhost/dsh-grader:1 docker
 python bench/exchange.py score ../mini.zip --check
 python bench/exchange.py score ../mini.zip --out ../scores.json
 ```
+
+评分工具按交卷清单识别题单。评 v7 时将两条命令的 `../mini.zip` 换成 `../v7.zip`，并指定新的输出文件。工程题只运行指定源码。交卷时未交齐的题记为未通过，仍计入分母。传输中丢失源码或收到残缺工程时，验卷失败，需重新核对交卷包。
 
 `--check` 只核验版本、提交、题单、公开题目指纹、遍次和交付物摘要，不执行代码。正式评分复用原判分器，默认在禁用网络的一次性容器中运行提交的程序。没有 Docker 时不会自动改在宿主机执行。仅对已经审阅、可信的本地答卷可以显式使用 `--host`，这会直接在宿主机执行提交代码。
 
