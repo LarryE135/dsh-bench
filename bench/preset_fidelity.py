@@ -204,8 +204,16 @@ def flat(items):
 
 
 def ptc_on(dump_text):
+    rows = split_rows(dump_text)
+    if "tool-registry-ptc" in rows or "tool-registry-native" in rows:
+        ptc = parse_entry(rows.get("tool-registry-ptc", []))
+        native = parse_entry(rows.get("tool-registry-native", []))
+        return (native.get("name") == "@deepseek-ai/dsh-tool-registry-native"
+                and native.get("disabled") is True
+                and ptc.get("name") == "@deepseek-ai/dsh-tool-registry-ptc"
+                and ptc.get("disabled", False) is False)
+
     def block(rid):
-        rows = split_rows(dump_text)
         return "\n".join(rows.get(rid) or [])
     tp = block("tool-presentation")
     if tp and re.search(r"^\s+mode:\s*ptc\s*$", tp, re.M):
@@ -353,11 +361,11 @@ def preset_wants_ptc(prows):
             return str(mode).lower() == "ptc"
         if str(tp.get("name") or "").strip() == "dsh-flash-presets/hybrid":
             return True
-    ptc, nat = prows.get("tool-executor-ptc"), prows.get("tool-executor-native")
-    if ptc is not None or nat is not None:
-        ptc_on_ = ptc is not None and eff_disabled(ptc.get("disabled")) is False
-        nat_off = nat is not None and eff_disabled(nat.get("disabled")) is True
-        return ptc_on_ and (nat_off or nat is None)
+    for prefix in ("tool-registry", "tool-executor"):
+        ptc, nat = prows.get(prefix + "-ptc"), prows.get(prefix + "-native")
+        if ptc is not None or nat is not None:
+            return (ptc is not None and eff_disabled(ptc.get("disabled")) is False
+                    and (nat is None or eff_disabled(nat.get("disabled")) is True))
     return False
 
 
@@ -614,6 +622,65 @@ def probe_version(cfg):
         return None
 
 
+FLASH_LEAN = "flash-lean-ptc-v3-5"
+RC2 = "0.4.0-rc.2"
+REMOVED_WORKFLOWS = ("workflow-ptc", "tool-workflow")
+
+
+def flash_bundle(preset_file):
+    """读取同一插件目录的注册声明。只采纳已知组件，未知启用行仍由 compare 拒绝。"""
+    import leakcheck
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(preset_file))), "cordis.patch.yml")
+    if leakcheck.is_link_like(path) or not os.path.isfile(path):
+        raise ValueError("需要 Flash 包内的 cordis.patch.yml")
+    with open(path, encoding="utf-8") as f:
+        patches = yaml.load(f, Loader=L)
+    modules = {
+        "preset-" + FLASH_LEAN: "@deepseek-ai/dsh-agent-preset",
+        "preset-" + FLASH_LEAN + "-balance": "@deepseek-ai/dsh-agent-preset",
+        "flash-presets": "dsh-flash-presets",
+        "fl-bash": "dsh-flash-presets/fl-bash",
+    }
+    rows = {row["id"]: row for patch in patches for row in patch.get("insert", [])
+            if row.get("id") in modules}
+    for rid, name in modules.items():
+        if rows.get(rid, {}).get("name") != name:
+            raise ValueError(f"Flash 包组件缺失或模块不符：{rid}")
+    skill = next((p for p in patches if p.get("id") == "tool-skill"), None)
+    if not skill or not isinstance(skill.get("config"), dict):
+        raise ValueError("Flash 包缺少 tool-skill 配置")
+    rows["tool-skill"] = skill
+    return rows
+
+
+def prefer_fl_bash(bundle):
+    settings = bundle["flash-presets"].get("config") or {}
+    bash = bundle["fl-bash"]
+    return (os.name == "nt" and settings.get("preferFlBash", {}).get("enabled") is True
+            and not eff_disabled(bash.get("disabled")) and (bash.get("config") or {}).get("enabled") is True)
+
+
+def flash_headless_rows(prows, bundle, factory, actual):
+    """把 Flash 的包级设置合到预设期望中，保留注册行的逐项检查。"""
+    expected = {**prows, **bundle}
+    expected["tool-skill"] = {**prows.get("tool-skill", {}), **bundle["tool-skill"]}
+    for rid, row in bundle.items():
+        mounted = parse_entry(actual.get(rid, []))
+        if row.get("name") and mounted.get("name") != row["name"]:
+            raise ValueError(f"Flash 组件未按包声明挂载：{rid}")
+    for rid in REMOVED_WORKFLOWS:
+        if rid not in factory and rid not in actual and expected.get(rid, {}).get("disabled") is True:
+            del expected[rid]
+    control = "tool-subagent-control"
+    if control in prows and "config" not in prows[control] and control in factory:
+        expected[control] = dict(prows[control], config=factory[control].get("config"))
+    if prefer_fl_bash(bundle):
+        expected["tool-pwsh"] = dict(prows.get("tool-pwsh", {}), disabled=True)
+    if preset_wants_ptc(prows):
+        expected["tool-registry-ptc"] = {"id": "tool-registry-ptc"}
+    return expected
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True)
@@ -647,9 +714,14 @@ def main():
     try:
         # 离线传入预设文件时可能没有 DSH，仍然严格拒绝未经核实的额外启用行。
         factory = None if a.preset_file else factory_headless_rows(cfg)
+        if factory and version_of(ver) == RC2 and a.preset == FLASH_LEAN:
+            source = find_preset_file(a.preset, cfg, a.arm)
+            if not source:
+                raise ValueError("当前臂没有安装 Flash 预设")
+            prows = flash_headless_rows(prows, flash_bundle(source), factory, parsed_rows)
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
                           policy["factory_persona_prefix"], dsh_version=ver, factory=factory)
-    except ValueError as ex:
+    except (OSError, ValueError, yaml.YAMLError) as ex:
         print(f"预设解析失败：{ex}")
         return 2
     lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}",

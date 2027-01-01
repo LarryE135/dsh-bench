@@ -1740,7 +1740,7 @@ def main():
         report_data["meta"]["warnings"].append(_pw)
         L.append(f"> ⚠ {_pw}\n")
     L.append("## 运行健康度\n")
-    L.append("| 臂 | 正常结束 | 超时 | 非零退出 | 判分器报错 | 疑似偷看答案 | 代理没记到 token | 自检拦下未跑 |")
+    L.append("| 臂 | 正常结束 | 超时 | 非零退出 | 判分器报错 | 疑似偷看答案 | 代理没记到 token | 其他排除（含低信任） |")
     L.append("|---|---|---|---|---|---|---|---|")
     for arm in sorted(set(res) | set(excluded)):
         rs = list(res.get(arm, {}).values())

@@ -43,6 +43,7 @@ def test_analyze_excludes_high_trust_false_and_warns(tmp_path):
     text = md.read_text(encoding="utf-8")
     assert any("high_trust=false" in w for w in report["meta"]["warnings"]), report["meta"]
     assert "high_trust=false" in text
+    assert "其他排除（含低信任）" in text
     std_health = next(h for h in report["health"] if h["arm"] == "std")
     assert std_health["blocked"] == 1, std_health
     # Excluded high-trust record must not be counted as a scored pass.

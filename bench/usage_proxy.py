@@ -12,6 +12,7 @@ runner 每跑一道题前会 POST /__tag 设置“当前题号”，日志里每
 每份作答另有一次性 URL 前缀，切换标签后旧前缀失效，前缀不转发给上游。
 """
 import argparse, base64, hmac, http.client, json, os, secrets, ssl, sys, threading, time
+import hashlib
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -20,6 +21,16 @@ import integrity
 
 MAX_USAGE_BODY = 8_000_000
 USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")
+
+
+def attempt_headers(headers, route=None):
+    """仅展开显式请求的 Go 会话头。探针独立，作答内复用，路由前缀留在本机。"""
+    result = dict(headers or {})
+    for key, value in result.items():
+        if key.lower() == "x-opencode-session" and value == "{attempt}":
+            session = hashlib.sha256(route.encode()).hexdigest()[:32] if route else secrets.token_hex(16)
+            result[key] = "dsh-" + session
+    return result
 
 
 def _token_count(value):
@@ -360,7 +371,7 @@ class H(BaseHTTPRequestHandler):
         if auth and not any(k.lower() == "authorization" for k in hdrs):
             token = base64.b64encode(f"{auth.get('username', '')}:{auth.get('password', '')}".encode("utf-8")).decode("ascii")
             hdrs["Authorization"] = "Basic " + token
-        extra_hdrs = getattr(self.server, "extra_headers", None) or {}
+        extra_hdrs = attempt_headers(getattr(self.server, "extra_headers", None), route if binding else None)
         existing_low = {k.lower() for k in hdrs}
         for hk, hv in extra_hdrs.items():
             if hk.lower() not in existing_low:

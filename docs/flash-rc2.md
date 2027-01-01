@@ -1,0 +1,41 @@
+# Windows x64 上的原生 PTC 与 Flash 双臂对照
+
+使用完整仓库或完整包，在独立 headless profile 中运行。对照臂为出厂 PTC + pwsh，候选臂为 Flash Lean v3.5 + fl_bash。比较对象是整套预设，单独归因 Shell 性能需要另设对照。模板按实测组合锁定 DSH 0.4.0-rc.2、dsh-flash-presets 0.4.6-alpha1、OpenCode Go 的 deepseek-v4.1-flash，固定 reasoningEffort 为 `off`。这是 DSH 的请求档位，服务端仍可能返回 reasoning token。
+
+## 准备
+
+先按根目录 README 安装 Python 依赖，在仓库根目录打开 PowerShell。使用 Node 24，实测为 24.24.0。在当前终端通过安全的环境变量设置 `OPENCODEGO_API_KEY`。请使用新的工作副本，避免和其他实验共用 runs 账本。以下命令把 CLI 和用于读取预设的包放在两个临时目录，设置独立的 DSH_HOME，并把本机路径写到临时目录中的配置副本。
+
+```powershell
+$lab = Join-Path $env:TEMP ([guid]::NewGuid().ToString("N").Substring(0,8))
+$env:DSH_HOME = Join-Path $lab "h"
+npm install --prefix "$lab/cli" --no-audit --no-fund '@deepseek-ai/dsh@0.4.0-rc.2'
+npm install --prefix "$lab/src" --no-audit --no-fund dsh-flash-presets@0.4.6-alpha1
+$cfg = Get-Content -Raw -Encoding UTF8 configs/flash-rc2.example.json | ConvertFrom-Json
+$cfg.dsh_command = @((Get-Command node.exe).Source, "$lab/cli/node_modules/@deepseek-ai/dsh/lib/bin.js")
+$cfg.dsh_home = $env:DSH_HOME
+$cfg.work_root = "$lab/w"
+$cfg.state_root = "$lab/s"
+[IO.File]::WriteAllText("$lab/config.json", ($cfg | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+python tools/preset_to_overlay.py --preset-file "$lab/src/node_modules/dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml" --preset flash-lean-ptc-v3-5 --dsh-version 0.4.0-rc.2 --out overlays/lean-v3-5-rc2.patch.yml --print-expect
+python bench/bench.py --config "$lab/config.json" doctor
+python bench/bench.py --config "$lab/config.json" setup
+python bench/bench.py --config "$lab/config.json" smoke --plan
+```
+
+核对 `setup` 的预设保真、13 条活动规则和启动探针。RC2 的 headless 使用 tool-registry，缺少 Web 的 composedPreset，生成器按包内 preferFlBash 显式停用 pwsh。启动探针在本机模型请求中检查唯一的外层工具 run_code 及 SDK 中的独占 Shell。该探针检查模型可见声明，实际调用可在会话的 `tool/ptc-dispatch` 事件核实。探针与作答代理都支持显式的 `x-opencode-session: {attempt}`，探针每次独立，作答按代理分配的本地路由生成稳定标识。
+
+## 选择计划，再作答
+
+先定题单、遍次和非劣界。默认每臂每题 3 遍，3 槽 × 2 分片，共最多 12 路并发；所有答卷封存后再判分。下面的 smoke 和正式作答会调用上游。每条命令成功后再执行下一条。
+
+```powershell
+python bench/bench.py --config "$lab/config.json" smoke --max-new 4
+python bench/bench.py --config "$lab/config.json" stage1 --suite full-trusted --plan
+python bench/bench.py --config "$lab/config.json" stage1 --suite full-trusted --max-new 648
+python bench/bench.py --config "$lab/config.json" report --suite full-trusted
+```
+
+- `full-trusted` 在首次作答前固定 108 题、91 簇，剔除当前判分器标记为低信任的 grep、paasio、promises、dot-dsl、pov。此计划适合检验非劣效。仍须满足报告中的全部设计和区间门槛。
+- 要复现覆盖所有题型的诊断，以上三条带套件的命令统一改为 `full`，作答上限改为 678。五题的 30 份记录会在分析时被排除，原库因计划不完整暂停正式非劣效判定。已有 full 的结果只能按原计划解释，full-trusted 需要另起一次预登记实验。
+- 记录 `n_items`、`wall_n_items` 和 `cost_n_items`。单次断流可能造成计量缺失，原库会从费用和 Token 比较中排除该题双臂全部遍次。价表仅用于统一估值，订阅实际扣量需另行核对。总用时为各答卷时长之和，受并发和供模延迟影响。

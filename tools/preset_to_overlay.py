@@ -51,6 +51,8 @@ def translate_preset(prows, dsh_version=None):
         allow_map = pf.DEFAULT_ALLOW
         factory_persona_prefix = pf.FACTORY_PERSONA_PREFIX
 
+    registry = pf.version_of(dsh_version) == pf.RC2
+    tool_prefix = "tool-registry" if registry else "tool-executor"
     out_rows = []
     skipped = []
     is_ptc = False
@@ -59,6 +61,9 @@ def translate_preset(prows, dsh_version=None):
     must_have = {}
 
     for rid, pr in prows.items():
+        if registry and rid in pf.REMOVED_WORKFLOWS and pr.get("disabled") is True:
+            skipped.append((rid, "RC2 出厂已移除，预设显式停用"))
+            continue
         if rid in web_only:
             skipped.append((rid, "web 专用插件，headless 无需挂载"))
             continue
@@ -95,14 +100,20 @@ def translate_preset(prows, dsh_version=None):
                 name = str(pr.get("name") or "").strip()
                 if mode == "ptc" or (not mode and name == "dsh-flash-presets/hybrid"):
                     is_ptc = True
-                    out_rows.append({"id": "tool-executor-native", "disabled": True})
-                    out_rows.append({"id": "tool-executor-ptc", "disabled": False})
+                    out_rows.append({"id": tool_prefix + "-native", "disabled": True})
+                    out_rows.append({"id": tool_prefix + "-ptc", "disabled": False})
             continue
-        if rid in ("tool-executor-native", "tool-executor-ptc"):
+        if rid in ("tool-registry-native", "tool-registry-ptc", "tool-executor-native", "tool-executor-ptc"):
+            if registry and rid.endswith("-ptc") and pf.preset_wants_ptc(prows):
+                if "tool-registry-native" not in prows and "tool-executor-native" not in prows:
+                    out_rows.append({"id": "tool-registry-native", "disabled": True})
+                pr = dict(pr, disabled=False)
+            if registry:
+                rid = rid.replace("tool-executor-", "tool-registry-")
             row = {"id": rid}
             if "disabled" in pr and isinstance(pr["disabled"], bool):
                 row["disabled"] = pr["disabled"]
-                if rid == "tool-executor-ptc" and pr["disabled"] is False:
+                if rid.endswith("-ptc") and pr["disabled"] is False:
                     is_ptc = True
             if isinstance(pr.get("config"), dict) and pr["config"]:
                 row["config"] = pr["config"]
@@ -141,6 +152,9 @@ def translate_preset(prows, dsh_version=None):
         elif rid == "tool-workflow" and dis is True:
             must_have[rid] = "disabled: true"
 
+    if registry and is_ptc:
+        must_have["tool-registry-native"] = "disabled: true"
+        must_have["tool-registry-ptc"] = "disabled: false"
     expect = {
         "rules": n_rules,
         "ptc": is_ptc,
@@ -179,8 +193,16 @@ def main():
     prows = pf.preset_rows(a.preset, "", a.preset_file)
     try:
         rows, expect, skipped = translate_preset(prows, dsh_version=a.dsh_version)
-    except pf.PolicyError as ex:
-        print(f"放行表：{ex}", file=sys.stderr)
+        if pf.version_of(a.dsh_version) == pf.RC2 and a.preset == pf.FLASH_LEAN:
+            bundle = pf.flash_bundle(a.preset_file)
+            if pf.prefer_fl_bash(bundle):
+                # headless 缺少 composedPreset，显式还原 Windows 的互斥 Shell。
+                rows.append({"id": "tool-pwsh", "disabled": True})
+                expect["mustHave"]["fl-bash"] = bundle["fl-bash"]["name"]
+                expect["mustHave"]["tool-pwsh"] = "disabled: true"
+                expect["ptcShell"] = "fl_bash"
+    except (pf.PolicyError, OSError, ValueError, yaml.YAMLError) as ex:
+        print(f"预设转换失败：{ex}", file=sys.stderr)
         return 2
     text = render_yaml(a.preset, os.path.basename(a.preset_file), rows, skipped)
 

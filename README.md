@@ -23,7 +23,7 @@
 - **关键测试数据归档**：[2026-12-21 完整归档索引](mem-lab/reports/2026-12-21/README.md) · [P0 20 款跨会话主表 CSV](mem-lab/reports/2026-12-21/p0-baseline/xs_rankings.csv) · [P1 撤回配对明细 CSV](mem-lab/reports/2026-12-21/p1-focus/withdrawal.csv) · [离线交叉复算主数据 verified.json](mem-lab/reports/2026-12-21/final-report/verified.json)
 - **口径与边界**：上图为 **P0 同协议跨会话直查 65 题（256 / 1024 Token 双档）** 全景基线；**P1 102 组定向复验**（撤回配对、Meow/Dot 接入与 60 轮长历史、MemU/ROFM/Suzu 去干预直查、灵枢同库探针）独立呈现、不跨轮拼接总排名。全部 80 个撤回目标的物理删除回执均为 `0/80`（仅 OpenViking 唯一实现 4/4 有对照未再返回）；详见 [评测结论汇总](mem-lab/RESULTS.zh-CN.md)。
 
-- **题库规模 + 外部套件挂载**：228 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7），另 8 道 C-Eval 可本地抓回，完整题单 236 道，分 16 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v7` 4 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：228 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7），另 8 道 C-Eval 可本地抓回，完整题单 236 道，分 17 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v7` 4 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题 / `full-trusted` 108 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
@@ -37,7 +37,9 @@
 | 臂 | 对齐的 preset | 相对基线多/少了什么 |
 |---|---|---|
 | `std` | 出厂 `standard` | 基线：原生执行器 + 官方 read/glob/grep/pwsh/write/edit |
-| `ptc` | 出厂 `ptc`（原生 PTC） | 只换工具面：模型只看到 `run_code`，原生文件工具与 shell 工具都不挂了；无规则、压缩/裁剪参数不动、停用 workflow 两行 |
+| `ptc` | 出厂 `ptc`（原生 PTC） | 模型通过外层 `run_code` 调用内层文件与 Shell 工具，使用出厂提示与压缩策略 |
+
+**Windows x64 · DSH 0.4.0-rc.2**　[原生 PTC 与 Flash Lean v3.5 实测流程](docs/flash-rc2.md)使用[双臂模板](configs/flash-rc2.example.json)，通过启动探针核对内层 `pwsh` / `fl_bash`。正式配对可在开跑前选 `full-trusted` 108 题（3 遍共 648 份），保留低信任单测题做全量诊断时选 `full` 113 题（678 份）。
 
 想加别的臂（例如你自己的 DSH 插件或精简预设），照 `config.example.json` 里 `arms` 的写法新增一条配置即可：
 

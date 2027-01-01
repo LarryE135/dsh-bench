@@ -364,36 +364,20 @@ def dump_config(cfg, arm, sdir):
 
 
 def row_block(text, rid):
-    """从 --dump-config 文本里截出某一行的块（到下一个 "- id: " 为止）。"""
-    lines = text.splitlines(); start = None
-    for i, ln in enumerate(lines):
-        if ln.strip() == f"- id: {rid}":
-            start = i; break
-    if start is None:
-        return None
-    out = [lines[start].strip()]
-    for ln in lines[start + 1:]:
-        if ln.strip().startswith("- id: "):
-            break
-        if ln.strip() and not ln.startswith(" "):
-            break
-        out.append(ln.rstrip())
-    return "\n".join(out)
+    """只查询顶层配置，插件注册的其他预设也可能含有同名行。"""
+    import preset_fidelity
+    rows = preset_fidelity.split_rows(text)
+    if rid in rows:
+        return "\n".join([f"- id: {rid}", *rows[rid]])
+    return None
 
 
 def ptc_on(text):
-    """合成配置里工具面到底是不是 PTC。
-    dsh 0.2.2-rc.1：headless base 有 tool-executor-native（默认开）和 tool-executor-ptc（默认 disabled）两行，
-    开 PTC = 关原生、开 PTC；Web 侧预设走的是 tool-presentation 行（headless 里没有这一行），两种都认。
-    tools.config.mode: ptc 在 0.2.2-rc.1 已失效（启动即 ValidationError），不能再当判据。"""
-    tp = row_block(text, "tool-presentation")
-    if tp and re.search(r"^\s+mode:\s*ptc\s*$", tp, re.M):
-        return True
-    nat, ptc = row_block(text, "tool-executor-native"), row_block(text, "tool-executor-ptc")
-    return bool(nat and ptc and "disabled: true" in nat and "disabled: false" in ptc)
+    import preset_fidelity
+    return preset_fidelity.ptc_on(text)
 
 
-MARKERS = ("FLASH OPERATING RULES", "CORE RULES")
+MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
 
 
 def canary(cfg, arm, text, profile_pkg=""):
@@ -404,8 +388,20 @@ def canary(cfg, arm, text, profile_pkg=""):
     expect.marker + expect.rules 定规则；expect.mustHave / expect.mustNot 逐行（row id → 必需/禁止出现的子串）。"""
     v = cfg["arms"][arm]; ex = v.get("expect", {}); checks = []
     marker = ex.get("marker"); want_rules = ex.get("rules", 0)
-    seen = {m: (m in text) for m in MARKERS}
-    n_rules = len(re.findall(r"^\s+[0-9]+\. ", text, flags=re.M))
+    import preset_fidelity
+    rows = preset_fidelity.split_rows(text)
+    if "system-prompt" in rows:
+        entry = preset_fidelity.parse_entry(rows["system-prompt"])
+        if "__parse_error__" in entry:
+            return [(False, "无法解析 system-prompt")]
+        config = entry.get("config") or {}
+        rules = config.get("personaSuffix", "") if isinstance(config, dict) else None
+        if not isinstance(rules, str):
+            return [(False, "system-prompt.personaSuffix 不是文本")]
+    else:
+        rules = "" if any(rid.startswith("preset-") for rid in rows) else text
+    seen = {m: (m in rules) for m in MARKERS}
+    n_rules = len(re.findall(r"^\s*[0-9]+\. ", rules, flags=re.M))
     if want_rules:
         ok = bool(marker) and seen.get(marker, False) and n_rules == want_rules
         checks.append((ok, f"规则「{marker}」应有 {want_rules} 条（实际 {n_rules} 条，"
@@ -441,6 +437,9 @@ def boot_probe(cfg, arm, sdir):
     prof = isolation.profile_of(cfg, arm)
     env = isolation.clean_env(cfg, isolation.dsh_home(cfg, docker), leakcheck.RX)
     env[isolation.provider_spec(cfg)["api_key_env"]] = "sk-local-probe-only"
+    shell = cfg["arms"][arm].get("expect", {}).get("ptcShell")
+    if docker and shell:
+        return False, "ptcShell 验证需要 env 模式下的本机启动探针"
     if docker:
         # 容器的回环与宿主隔离，不为探针开放容器网络。
         base = isolation.base_url(cfg, 1, False)
@@ -449,7 +448,7 @@ def boot_probe(cfg, arm, sdir):
         cmd = isolation.docker_cmd(cfg, "probe-" + isolation.new_id(), prof, sdir, sdir, patches, env, "ok", net="none")
         rc, out, err = sh(cmd, timeout=180, env=isolation.docker_cli_env(cfg, env))
     else:
-        with launch_probe.endpoint(cfg) as (base, prompt, marker, received):
+        with launch_probe.endpoint(cfg, shell=shell) as (base, prompt, marker, received):
             patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(sdir, "s"), os.path.join(sdir, "t"))
             cmd = (run_bench.resolve_dsh(cfg) + ["--profile", prof]
                    + sum((["--patch", p] for p in patches), []) + ["--json", prompt])
@@ -463,7 +462,10 @@ def boot_probe(cfg, arm, sdir):
         return False, f"启动失败（{', '.join(bad)}）：{first[:300]}"
     if not docker:
         if rc == 1 and received.is_set() and marker in blob:
-            return True, "已核实本机模型请求与离线响应，未转发上游"
+            verified = f"（run_code / {shell}）" if shell else ""
+            return True, f"已核实本机模型请求与离线响应{verified}，未转发上游"
+        if shell and not received.is_set():
+            return False, f"未确认 run_code 及其独占 Shell {shell}，请检查平台、插件和覆盖层"
         return False, f"未确认本机模型请求及响应（退出码 {rc}，匹配请求：{received.is_set()}），请检查适配器、模型和路径"
     if rc == 1 and (launch_probe.docker_transport_error(out) or re.search(
             r"refused|econnrefused|fetch failed|connect(?:ion)? (?:error|failed)|cannot connect|拒绝连接|无法连接|10061", blob, re.I)):
@@ -846,7 +848,7 @@ def probe_upstream(cfg, timeout=90):
     model = cfg.get("model") or spec["default_model"]
     url = up + spec["probe_path"]
     headers = {"content-type": "application/json"}
-    headers.update(spec.get("extra_headers") or {})
+    headers.update(usage_proxy.attempt_headers(spec.get("extra_headers")))
     if spec["protocol"] == "openai":
         body = json.dumps({"model": model, "max_tokens": 1, "stream": False,
                            "messages": [{"role": "user", "content": "ping"}]}).encode()

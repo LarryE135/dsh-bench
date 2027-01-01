@@ -13,6 +13,7 @@
   - quick（24 题）：覆盖原有 10 个能力轴，15–25 分钟快速回归（适合插件 PR 迭代）；
   - plugin-stress（10 题）：零污染自建多文件工程与高频管线压测；
   - permissive（90 题）：排除 LCB 仅限研究题，100% 商业友好；
+  - full-trusted（108 题）：从 full 预先排除 5 道低信任单测题；
   - full（113 题）：v1-core + plugin-stress 全量主测。
 """
 import collections

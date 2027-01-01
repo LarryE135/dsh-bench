@@ -219,7 +219,8 @@ _YAML_SAFE_RX = re.compile(r"^[A-Za-z0-9._/@ -]+$")
 def _yval(s):
     """YAML 标量安全输出：含冒号/井号等特殊字符（如 OpenRouter/Ollama 模型名 `qwen2.5:72b`）时自动单引号转义。"""
     s = str(s)
-    if not s or not _YAML_SAFE_RX.match(s) or s.startswith((" ", "-", "?")) or s.endswith(" "):
+    if (not s or s.lower() in {"off", "on", "yes", "no", "true", "false", "null"}
+            or not _YAML_SAFE_RX.match(s) or s.startswith((" ", "-", "?")) or s.endswith(" ")):
         return "'" + s.replace("'", "''") + "'"
     return s
 
@@ -282,7 +283,14 @@ def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
     if spec["dsh_adapter"] == "llm-pi-ai":  # v1.3：统一支持 wb / openai / anthropic 通用 provider
         api_base = base_url.rstrip("/") + spec["api_base_path"]
         ymodel = _yval(model)
-        efforts_line = ("            reasoningEfforts: [" + ", ".join(_yval(x) for x in efforts) + "]\n") if efforts else ""
+        efforts_line = ""
+        if efforts:
+            if cfg.get("dsh_version_pin") == "0.4.0-rc.2":
+                # RC2 的 llm-pi-ai 按档位映射 wire 值，off 对应 null。
+                declaration = json.dumps({level: None if level == "off" else level for level in efforts})
+            else:
+                declaration = "[" + ", ".join(_yval(x) for x in efforts) + "]"
+            efforts_line = f"            reasoningEfforts: {declaration}\n"
         with open(run, "w", encoding="utf-8") as f:
             f.write(
                 f"- id: llm-pi-ai\n  config:\n    providers:\n      {spec['provider_id']}:\n"
