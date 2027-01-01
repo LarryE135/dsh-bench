@@ -84,7 +84,7 @@ if __name__ == "__main__":
         if a.calibration:
             import os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import provenance
+            import provenance, suites
             with open(a.calibration, encoding="utf-8") as f:
                 calibration = json.load(f)
             if not isinstance(calibration, dict):
@@ -111,6 +111,8 @@ if __name__ == "__main__":
             if quality.get("pilot_digest") != want_digest:
                 ap.error("校准文件的预跑成绩摘要与质量记录不一致，请重新运行 calibrate.py 或改用 --pre")
             chosen = {x["task_id"] if isinstance(x, dict) else x for x in final}
+            if chosen & suites.DIAGNOSTIC_ONLY:
+                ap.error("校准文件含仅供诊断的题，请用当前题库重新校准")
             d = {tid: v for tid, v in raw_passes.items() if tid in chosen and v}
             if chosen - set(d):
                 ap.error("正式题单含未预跑题，不能按残缺题单估计功效")
@@ -133,7 +135,8 @@ if __name__ == "__main__":
             sys.exit(0)
         print(f"! {APPROX_NOTE}。")
     else:
-        base = prior(100, rng)
+        import suites
+        base = prior(suites.DEFAULT_CORE_SIZE, rng)
     print(f"题数 {len(base)}，平均答对率 {statistics.fmean(base):.2f}")
     print("margin(分)  r=1    r=2    r=3    r=5    （真实 Δ=0 时证明非劣效的把握）")
     for m in (2, 3, 5, 8):

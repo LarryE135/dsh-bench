@@ -1,0 +1,5 @@
+# DSH 0.4 的工具入口。与标准臂共用同一份子代理配置。
+- id: tool-registry-native
+  disabled: true
+- id: tool-registry-ptc
+  disabled: false

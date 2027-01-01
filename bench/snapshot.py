@@ -2,7 +2,7 @@
 """基线快照：把已跑完的基准臂（如 std / ptc）冻结成轻量 JSON，后续迭代插件臂时无需重跑基准。
 
 用法：
-    python bench/snapshot.py --runs runs --arm std --out baselines/std.json [--suite v1-core]
+    python bench/snapshot.py --runs runs --arm std --out baselines/std.json [--suite v2-core]
     python bench/analyze.py --runs runs_new --baseline baselines/std.json --base std
 
 安全与防漂移：快照记录了 dsh_version、model、llm_provider、host 平台、以及题目指纹（suite_sha256）。

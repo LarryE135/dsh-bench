@@ -5,7 +5,7 @@
  "source_id": "javascript/promises",
  "license": "MIT（Exercism 各语言 track）",
  "stratum": "javascript",
- "role": "main",
+ "role": "diagnostic",
  "grader": "polyglot_javascript",
  "test_files": [
   "promises.spec.js"

@@ -23,7 +23,7 @@
 - **关键测试数据归档**：[2026-12-21 完整归档索引](mem-lab/reports/2026-12-21/README.md) · [P0 20 款跨会话主表 CSV](mem-lab/reports/2026-12-21/p0-baseline/xs_rankings.csv) · [P1 撤回配对明细 CSV](mem-lab/reports/2026-12-21/p1-focus/withdrawal.csv) · [离线交叉复算主数据 verified.json](mem-lab/reports/2026-12-21/final-report/verified.json)
 - **口径与边界**：上图为 **P0 同协议跨会话直查 65 题（256 / 1024 Token 双档）** 全景基线；**P1 102 组定向复验**（撤回配对、Meow/Dot 接入与 60 轮长历史、MemU/ROFM/Suzu 去干预直查、灵枢同库探针）独立呈现、不跨轮拼接总排名。全部 80 个撤回目标的物理删除回执均为 `0/80`（仅 OpenViking 唯一实现 4/4 有对照未再返回）；详见 [评测结论汇总](mem-lab/RESULTS.zh-CN.md)。
 
-- **题库规模 + 外部套件挂载**：228 道随包题（候选池 160 = 103 v1 主测 + 57 候补；另 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7），另 8 道 C-Eval 可本地抓回，完整题单 236 道，分 16 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v7` 4 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v1-core` 103 题 / `plugin-stress` 10 题 / `permissive` 90 题商业友好 / `full` 113 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：228 道随包题（候选池 155 = 98 主测 + 57 候补，另 5 道仅供诊断的编程题 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7），另 8 道 C-Eval 可本地抓回，完整题单 236 道，分 17 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v7` 4 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v2-core` 98 题 / `v1-core` 103 题仅作历史复核 / `plugin-stress` 10 题 / `permissive` 85 题商业友好 / `full` 108 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
@@ -44,7 +44,7 @@
 ```json
 "my-plugin": {
   "profile": null,
-  "plugins": ["dsh-flash-presets@0.4.5-alpha2"],
+  "plugins": ["dsh-flash-presets@0.4.6-alpha2"],
   "patches": ["overlays/lean-v3-5.patch.yml"],
   "proxy_port": 8703,
   "preset": "flash-lean-ptc-v3-5",
@@ -66,14 +66,18 @@
 python tools/preset_to_overlay.py \
   --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml \
   --preset flash-lean-ptc-v3-5 \
-  --dsh-version 0.4.0-alpha.1 \
+  --dsh-version 0.4.0-rc.2 \
   --out overlays/lean-v3-5.patch.yml \
   --print-expect
 ```
 
-（DSH 0.4.x 运行请传 `--dsh-version` 为实际版本号，以加载对应版本的放行表并在 `>=0.4.0-alpha.0` 时保留 `retainTail`；DSH 0.2.x/0.3.x 可传入对应版本或省略。）
+请把 `--dsh-version` 设为实际宿主版本。DSH 0.4 的 PTC 入口使用 `tool-registry-*`。对 Flash 0.4.6-alpha2，Lean 和 Balance 的压缩阈值分别为 0.25 和 0.35。DSH 从 0.4.0-rc.2 起使用 `retainTail: false` 和 `quoteTokens: 5000`，此前的 0.4 预发行版只设置 `retainTail: true`，0.3 不设置这两项。
 
-**三臂模板需要先准备覆盖层。** `overlays/lean-v3-5.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。示例的插件包名、版本与断言不是已验证的推荐配置。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
+转换器和保真检查共用 `bench/flash_compaction.json`。它记录两个预设的默认值和完整表达式摘要，不执行 YAML 中的 JavaScript。升级预设时，在对应的 Flash 源码目录运行 `node scripts/export-compaction-defaults.mjs`，复核表达式与输出后更新该文件，再重新生成覆盖层并执行 `setup`。未知的摘录策略会阻止转换。
+
+**三臂模板需要先准备覆盖层。** `overlays/lean-v3-5.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
+
+`configs/plugin-ab.example.json` 比较同一宿主的三个 headless 配置。DSH 0.4.0-rc.2 和 0.4.1-alpha.2 默认启用的工具入口不同，两个对照臂会显式指定入口。仅这两臂启用 `expect.headlessControl`，保真检查逐项列出出厂 headless 比 Web 预设缺少的组件。已核对的差异涉及进度提示、文档、Cordis 和电脑操作工具，具体清单随宿主与预设而变。只有 Web 条目与核对样本完全一致、同版出厂 headless 也缺少该项时，才接受对应差异。未知版本须先复核。这个设置会改变实验标识，不用于 Flash 臂或默认两臂配置。
 
 场景配置模板见 `configs/official-deepseek.example.json`（官方 API）、`configs/plugin-ab.example.json`（三臂插件对照）、`configs/openai-compatible.example.json`（OpenAI 兼容跨模型评测）与 `configs/anthropic.example.json`（Anthropic Messages 跨模型评测），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。
 `bench.py setup` 会做「合成配置金丝雀」与「预设保真检查」——逐项核对这一臂真的是你想测的那个样子，而不是「覆盖层被静默忽略、两臂其实一模一样」。
@@ -137,12 +141,14 @@ python bench/bench.py smoke --max-new 4
 **正式和快速回归二选一。** 正式套件默认 `final_stage: "stage1"`（5 遍）。如预定 8 遍，必须在第一次正式作答前改为 `"stage2"`；完成第一段后用相同套件预览并完成第二段，不能根据期中得分临时追加。
 
 ```text
-python bench/bench.py stage1 --suite v1-core --plan
+python bench/bench.py stage1 --suite v2-core --plan
 ```
 
-- 默认正式计划是 103 题 × 2 臂 × 5 遍 = **1,030 份**。不带 `--plan` 或 `--max-new` 直接执行时，默认会跑完全部缺口。确认预算后，再用同一命令把 `--plan` 换成 `--max-new N`，N 填你批准的待作答份数。想先试一题，可保留完整套件，将 `--plan` 替换为 `--only know-mmlupro-10359 --max-new 10`（默认双臂 5 遍）。这一题会计入正式结果，不能按结果重抽。
-- 若只想快速诊断，在另一份干净副本运行 `python bench/bench.py stage1 --suite quick --plan`（默认 240 份）。不要在同一实验内先跑 `quick` 再切到 `v1-core`；换题单要用独立副本。`pre` / `calibrate` 是另选题单的可选流程，不是固定套件必经步骤。
-- 默认 `grading: after` 会自动评分。若选 `manual` 或需补评，执行 `python bench/bench.py grade --runs runs`。完成预定阶段后运行 `python bench/bench.py report --suite v1-core`（快速诊断改用 `quick`）。需要冻结基线时用 `python bench/bench.py snapshot --suite v1-core --arm std --out baselines/std.json`。
+- 默认正式计划是 98 题 × 2 臂 × 5 遍 = **980 份**。不带 `--plan` 或 `--max-new` 直接执行时，默认会跑完全部缺口。确认预算后，再用同一命令把 `--plan` 换成 `--max-new N`，N 填你批准的待作答份数。想先试一题，可保留完整套件，将 `--plan` 替换为 `--only know-mmlupro-10359 --max-new 10`（默认双臂 5 遍）。这一题会计入正式结果，不能按结果重抽。
+- 若只想快速诊断，在另一份干净副本运行 `python bench/bench.py stage1 --suite quick --plan`（默认 240 份）。不要在同一实验内先跑 `quick` 再切到 `v2-core`。换题单要用独立副本。固定套件无需校准。若自行选题，`pre --plan` 默认预跑 155 题 × 基准臂 × 2 遍 = **310 份**。校准后正式作答和报告都省略 `--suite`。
+- 默认 `grading: after` 会自动评分。若选 `manual` 或需补评，执行 `python bench/bench.py grade --runs runs`。完成预定阶段后运行 `python bench/bench.py report --suite v2-core`（快速诊断改用 `quick`）。需要冻结基线时用 `python bench/bench.py snapshot --suite v2-core --arm std --out baselines/std.json`。
+
+**复核旧数据。** `v1-core` 保留原 103 题。JavaScript 的 promises 和 Python 的 dot-dsl、grep、paasio、pov 缺少充分的判分隔离，仅供诊断。包含这些题的计划会在预跑或正式作答前停止，即使 `--only` 只选合格题也一样。复核原计划请用 `report --suite v1-core`，不能把旧账本换成新题单来取得正式结论。`full` 和 `permissive` 已移除这 5 题，`quick` 用同组的 grade-school 替换 dot-dsl。复核这些套件的旧记录时，给 `--suite` 传入原版 JSON 的路径。
 
 `--plan` 不探测上游、不作答、不评分；`--max-new` 超限会**整批拒绝**，不是只跑前 N 份。`--max-new 0` 只复用或补评。一次作答可能有工具往返、辅助请求与重试，健康探测也可能计费；**份数不是 API 请求或金额上限**。`--no-gate` 仍会真实作答。恢复步骤见[流程与校准](docs/calibration-workflow.md)。
 
@@ -173,13 +179,17 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 ### 开跑门禁、重跑与运行目录
 
+- **单题试跑后续跑**　保持原套件和并发配置，去掉 `--only` 后先用 `--plan` 核对剩余份数。`slot_shards` 记录配置值，`active_shards` 记录本次实际使用的分片数。旧账本若只记了活跃值 1，无法确认当时是否配置了 2。遇到这种冲突时，预览和执行都会在健康探测之前停止。请保留原记录，在独立副本登记新实验。
+- **正式比较**　同一臂内、跨臂或冻结基线间，已记录的并发上限、每臂槽数或配置分片不一致，报告和评分卡会停止正式推断并标明墙钟不可比。历史字段缺失会单独披露。
+- **请求质量**　阶段对账、报告和评分卡按原实验和阶段核算入选答卷的请求，包含重试前的失败请求。非 2xx 或中途断开的请求占比须严格低于 2%。其他阶段的成功请求无法抵消本阶段的错误。
+
 - **setup 通行证**：升级到 1.5.0 后请重新 `setup`。通过配置、保真、启动和题面检查时写 `runs/_setup/verified_<实验id>.json`，记下各臂合成配置的哈希、已安装插件与预设内容、放行表、题集/题面指纹及保真结果。`smoke` / `pre` / `stage1` / `stage2` 开跑前要求当前实验 id 有这份通行证；setup 之后改了覆盖层、已安装插件/预设内容、`bench/fidelity_allow.yml`、题集/题面指纹、DSH 版本或 `reasoning_effort`，实验 id 会变或通行证失效，要重新 `setup`。更改 `expect`、启用臂、平台或配置导出文件也会使校验失效。重新设置共享环境会更新验证批次，失败时旧通行证不能继续用。
 - **`--unverified`**：确实要在没有通行证时开跑（例如 Docker 下启用臂声明了 `preset`，无法完成保真检查，不发通行证），给 `smoke` / `pre` / `stage1` / `stage2` 加 `--unverified`；新作答带 `unverified: true`，只能做诊断。缺少原始计划、验证或重抽证据的历史记录可以重评和描述，不能靠事后补配置升级成正式结论。
 - **`retry` 默认只清 `provider_error`**：明确的供应商故障不算有效作答，核对原因后可直接续跑，不需要先删记录：
 
   ```bash
   ./run.sh retry --dry-run                 # 先看会清多少条（默认 --status provider_error）
-  ./run.sh stage1 --suite v1-core --plan   # 无需清理即可预览缺口；续跑沿用原套件、阶段与批准上限
+  ./run.sh stage1 --suite v2-core --plan   # 无需清理即可预览缺口；续跑沿用原套件、阶段与批准上限
   ```
 
   `timeout` / `exitN` 是**有效失败样本**，阶段对账把它们算作完成；清掉重抽会抬高正确率，所以 `--status` 里带了它们（或 `--status all`）时必须再加 `--i-know-this-biases`，否则拒绝执行（退出码 2，文件不动）。重抽后的新记录带 `resampled`（这一格被重抽的次数）。各臂有效失败样本比例相差超过 `failure_rate_warn_pp`（默认 10 个百分点）时，阶段对账会提示（只提示，不判失败）。
@@ -189,7 +199,7 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 
 ### 从 1.4.1 升级到 1.5.0
 
-- 解压到新目录，保留旧版账本、交付物和对应的评分包。旧版题目与原有 15 套题单保持不变。
+- 解压到新目录，保留旧版账本、交付物和对应的评分包。旧版题目与原有 15 套题单在 1.5.0 发布时保持不变。当前题单调整见上文「复核旧数据」。
 - 完整包请重新执行 `python bench/bench.py setup`。选跑新题前用 `python bench/bench.py pre --suite agent-v7 --plan` 确认遍数和待作答数。
 - 完整包的判分器增加了工程交付文件检查，`grading_id` 随之更新。要把旧答卷与新版成绩一起分析，请在备份后用新版执行 `python bench/bench.py grade --runs runs --regrade`。预跑账本用 `--runs runs_pre`。离线重评不调用模型。
 - 分机评测请使用来自同一提交的 `test` 和 `grader` 包。按[分机说明](docs/split-release.md)先校验再配置。旧答卷仍用原版评分包复评。
@@ -269,7 +279,7 @@ dsh-bench/
 ├─ VERSION                当前版本号（唯一来源，README/Release 都以它为准）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
 ├─ configs/               场景配置模板（官方 API / 插件对照 / OpenAI / Anthropic / WB 网关）
-├─ suites/                分级套件定义（agent-mini / agent-focus / agent-v7 / agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v1-core / plugin-stress / permissive / full）
+├─ suites/                分级套件定义（agent-mini / agent-focus / agent-v7 / agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v2-core / v1-core / plugin-stress / permissive / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
 ├─ mem-bench/             独立记忆基准（cli.py / lab.cmd）；指南见 mem-bench/docs/README.md
 ├─ mem-lab/               记忆插件实验桥、离线盲标工具及脱敏汇总
@@ -307,7 +317,7 @@ dsh-bench/
 - **主终点**：每题先平均各遍的通过率，再等权平均候选臂减基准臂的差值 Δ。总览按作答次数汇总，不用于替代按题配对结果。每个候选臂与基准单独配对，评分卡只用所有有成绩臂的共同题。
 - **多臂判定**：题级和独立簇级各做 10000 次配对 bootstrap。默认整组标称水平 95%，有 m 个候选臂时，每一比较使用 `1−0.05/m` 的区间（Bonferroni）。两个候选臂即各 97.5%，缺测的计划臂不从校正数中扣除。两个下限均严格大于 −`margin`（默认 5 个百分点）且设计通过核对，才判非劣效。这并不证明两臂等效或候选臂更强。
 - **结论边界**：默认至少 30 道配对题和 10 个独立簇（`analyze.py --min-items N --min-clusters M`）。`quick`、`interim` 只作诊断。题目版本、评分标准、平台、遍次、计划题单或服务端模型不符，证据不全、同格多份有效答卷、基准全错、任一对照臂没有正常退出、存在未评/未验证/重抽记录或放松门槛时，不作正式非劣效宣称。请在开跑前固定停止点；`interim` 不能用来挑选最有利的停止时机。
-- **描述性指标**：按题符号检验、token/费用/耗时比、分维度表和评分卡。评分卡各轴 p 值用整簇双侧符号翻转检验，默认不校正；`scorecard.py --adjust holm` 或 `--adjust bonferroni` 对候选臂 × 轴的比较族校正 p 值，分差区间按 Bonferroni 放宽。**综合分只对本次有题的内置维度等权平均**（不按题数加权；完整 `v1-core` 覆盖四个内置维度时每维 25%，`plugin-stress` 只有编程/日常办公两维时各 50%）；单独挂载的外部套件单列，不并入综合分。费用比和 token 比只取双方遍次对齐且每遍都记账完整的题；以 `cost_n_items` 核对分母。
+- **描述性指标**：按题符号检验、token/费用/耗时比、分维度表和评分卡。评分卡各轴 p 值用整簇双侧符号翻转检验，默认不校正；`scorecard.py --adjust holm` 或 `--adjust bonferroni` 对候选臂 × 轴的比较族校正 p 值，分差区间按 Bonferroni 放宽。**综合分只对本次有题的内置维度等权平均**（不按题数加权；完整 `v2-core` 覆盖四个内置维度时每维 25%，`plugin-stress` 只有编程/日常办公两维时各 50%）；单独挂载的外部套件单列，不并入综合分。费用比和 token 比只取双方遍次对齐且每遍都记账完整的题；以 `cost_n_items` 核对分母。
 - **报告头**：写明全局并发 `max_parallel`、每臂槽数 `slots_per_arm`、`slot_shards` 与 reasoning 档位（运行记录未写时注明来源或「provider 默认档/未记录」）；不同并发量级下的墙钟与本地工具耗时不可比。
 - **费用**：代理逐次记录用量。报告按统一价表计价，分别列出普通输入、缓存读取、5 分钟写入、1 小时写入和输出。费用 Pareto 图仅纳入记账齐全的臂，并显示被跳过臂的覆盖率。
 
@@ -358,7 +368,7 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 - **docker 隔离粒度**：每个槽一张独立的 internal 网络；默认 `docker_home_mount: profile-ro`，只把这一臂的 profile 只读挂进容器，别的臂和凭据文件不进容器。当前路由的密钥与 `cfg.env` 只以 `-e 名字` 经 docker CLI 进程环境传递（值不进 `docker run` argv）；`provider_config.extra_headers` 与带 userinfo 的 upstream 认证写入宿主私有 0600 临时文件并只读挂载进记账代理容器，`docker run` 命令行与容器 `Config.Args` 不含这些明文。仍不要分享容器环境、未经检查的运行日志或 `docker inspect` 输出。
 - **env 模式**：`clean_env` 按前缀剥离 `DSHB_*` / `DSHBENCH_*`；JS 题的 `node_modules` 链到一份只读副本，运行后核对指纹，被改动的运行记为 `nodekit_tampered`；`grading: inline` 会在公共临时目录解出明文答案，所以 env 模式下只允许 `max_parallel: 1`。
 - **预设保真放行表 `bench/fidelity_allow.yml`**：setup 的保真检查按实际 `dsh --version` 选一节（`versions` 通配），**一节都对不上就失败**（返回 2，不发通行证）——换 DSH 版本必须有人看过差异、在这个文件里加一节并逐条写理由（`reason`）和复核版本上限（`until`，DSH 版本命名空间）。每条 `allow` / `absent_allow` 的 `reason` 与 `until` 都是必填且 `until` 必须是合法 `X.Y.Z` 版本号：`tools/check_package.py` 的打包体检做静态校验，运行时 `load_policy` 在实际 DSH 版本达到或超过 `until` 时 fail-closed（抛错、不发通行证）。`allow` 放行“行在、取值不同”（可逐键 `keys`），`absent_allow` 单独放行“预设要求、合成配置里没有”的行。
-- **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 160 题（主测 103+候补 57）/ 题目目录共 228 题（另有 agent_v2 套件 12 题，agent_v3 套件 18 题，agent_v4 套件 8 题，agent_v5 套件 8 题，agent_v6 套件 8 题，agent_v7 套件 4 题，plugin_v1 套件 10 题）」。
+- **doctor 路径检查**：包根目录名命中测试关键词只给提示、不拦运行（覆盖层启动前会复制成中性副本）；`work_root`、`state_root`、`dsh_home`、dsh 启动程序与命令参数命中关键词，或放在测试包目录下面，doctor 报 ✘，开跑前直接拒绝。包内 venv 会被剥出 agent 的 PATH，doctor 会单独指出。题量显示为「候选池 155 题（主测 98+候补 57）/ 题目目录共 228 题（另有 agent_v2 套件 12 题，agent_v3 套件 18 题，agent_v4 套件 8 题，agent_v5 套件 8 题，agent_v6 套件 8 题，agent_v7 套件 4 题，base 仅供诊断 5 题，plugin_v1 套件 10 题）」。
 
 ## 8. 常见问题
 
@@ -379,8 +389,8 @@ export DSHB_KEY='换成你自己的键'                 # 换混淆键（换完�
 
 | 项 | 参考值（单机、32 核、本机记账代理） |
 |---|---|
-| 题量 | 随包 228 道 = 候选池 160（103 主测：编程 38 / 办公 25 / 知识 7 / 长任务注意力 33；+ 57 候补）+ 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 236 道 |
-| 一遍全跑 | 2 臂 × 103 题，历史条件为每臂 2 槽，约 1–2.5 小时；当前分片、限流和模型会改变实耗 |
+| 题量 | 随包 228 道 = 候选池 155（98 主测，含编程 33 / 办公 25 / 知识 7 / 长任务注意力 33，另 57 候补）+ 5 道诊断题 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7；另 8 道 C-Eval 只披露不发布、可抓回（§10），完整题单 236 道 |
+| 一遍全跑 | 2 臂 × 98 题 = 196 份。旧题单每臂 2 槽时约 1–2.5 小时，当前分片、限流和模型会改变实耗 |
 | 5 遍 | 历史参考约 7–12 小时，不是时限或费用承诺，建议按本机冒烟与首批耗时重新估算 |
 | 经典题单的单题 token | 1 万–40 万，长任务题可达 60 万。新挑战题的历史用量见[精简题单预算说明](docs/split-release.md) |
 
@@ -404,7 +414,7 @@ python bench/check_tasks.py                   # 抓回后会提示「已本地�
 ```
 
 抓回来的题按题号前缀写进了 `.gitignore`，不会被误提交；抓取与使用都发生在你自己的机器上、没有再分发，
-署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以本包随附 228 道（候选池 160 + 插件压测 10 + agent_v2 12 + agent_v3 18 + agent_v4 8 + agent_v5 8 + agent_v6 8 + agent_v7 4），
+署名 / 非商用 / 相同方式共享的义务就落在你自己的使用范围里。所以本包随附 228 道（候选池 155 + 仅供诊断 5 + 插件压测 10 + agent_v2 12 + agent_v3 18 + agent_v4 8 + agent_v5 8 + agent_v6 8 + agent_v7 4），
 加上这 8 道之后的完整题单是 236 道。GPQA Diamond 同理（门控数据集，`./run.sh gpqa` 现场生成）。
 
 **注意**：LiveCodeBench 的 33 道题面版权归 LeetCode / AtCoder，**仅限评测研究**——这 33 道仍在包里，引用分数时请按研究用途对待。商业用途请先自行核对。

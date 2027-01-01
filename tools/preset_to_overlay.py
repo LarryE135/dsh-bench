@@ -10,11 +10,11 @@
   python tools/preset_to_overlay.py \
       --preset-file ../dsh-flash-presets/presets/flash-lean-ptc-v3-5.patch.yml \
       --preset flash-lean-ptc-v3-5 \
-      --dsh-version 0.4.0-alpha.1 \
+      --dsh-version 0.4.0-rc.2 \
       --out overlays/lean-v3-5.patch.yml \
       --print-expect
 
-  （针对 DSH 0.4.x 运行请传 --dsh-version，按版本加载 bench/fidelity_allow.yml 放行表并在 >=0.4.0-alpha.0 时保留 retainTail。）
+  对 DSH 0.4.x 请传 --dsh-version，按预设策略与目标版本选择 retainTail 和 quoteTokens。
 """
 import argparse
 import json
@@ -36,9 +36,6 @@ import yaml  # noqa: E402
 import preset_fidelity as pf  # noqa: E402
 
 
-KNOWN_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
-
-
 def translate_preset(prows, dsh_version=None):
     """返回 (overlay_rows, expect_dict, skipped_notes)。"""
     if dsh_version:
@@ -53,7 +50,7 @@ def translate_preset(prows, dsh_version=None):
 
     out_rows = []
     skipped = []
-    is_ptc = False
+    is_ptc = pf.preset_wants_ptc(prows)
     n_rules = 0
     marker = None
     must_have = {}
@@ -79,7 +76,7 @@ def translate_preset(prows, dsh_version=None):
             if suffix is not None:
                 sp_cfg["personaSuffix"] = suffix
                 n_rules = len(re.findall(r"^\s*[0-9]+\. ", suffix, flags=re.M))
-                for mk in KNOWN_MARKERS:
+                for mk in pf.RULE_MARKERS:
                     if mk in suffix:
                         marker = mk
                         break
@@ -89,21 +86,15 @@ def translate_preset(prows, dsh_version=None):
                 out_rows.append({"id": "system-prompt", "config": sp_cfg})
             continue
         if rid == "tool-presentation":
-            if pf.eff_disabled(pr.get("disabled")) is not True:
-                cfg = pr.get("config") if isinstance(pr.get("config"), dict) else {}
-                mode = str(cfg.get("mode") or "").lower()
-                name = str(pr.get("name") or "").strip()
-                if mode == "ptc" or (not mode and name == "dsh-flash-presets/hybrid"):
-                    is_ptc = True
-                    out_rows.append({"id": "tool-executor-native", "disabled": True})
-                    out_rows.append({"id": "tool-executor-ptc", "disabled": False})
+            if is_ptc:
+                native, ptc = pf.tool_pair(dsh_version)
+                out_rows.append({"id": native, "disabled": True})
+                out_rows.append({"id": ptc, "disabled": False})
             continue
-        if rid in ("tool-executor-native", "tool-executor-ptc"):
+        if rid in pf.TOOL_ROWS:
             row = {"id": rid}
             if "disabled" in pr and isinstance(pr["disabled"], bool):
                 row["disabled"] = pr["disabled"]
-                if rid == "tool-executor-ptc" and pr["disabled"] is False:
-                    is_ptc = True
             if isinstance(pr.get("config"), dict) and pr["config"]:
                 row["config"] = pr["config"]
             out_rows.append(row)
@@ -172,7 +163,7 @@ def main():
     ap.add_argument("--preset-file", required=True, help="预设补丁 YAML 文件路径（如 presets/flash-lean-ptc-v3-5.patch.yml）")
     ap.add_argument("--preset", required=True, help="预设 id（如 flash-lean-ptc-v3-5）")
     ap.add_argument("--out", default=None, help="输出的 headless overlay YAML 路径（不传则打印到 stdout）")
-    ap.add_argument("--dsh-version", default=None, help="目标 DSH 版本（例如 0.4.0-alpha.1；>=0.4.0-alpha.0 时保留 retainTail）")
+    ap.add_argument("--dsh-version", default=None, help="目标 DSH 版本（例如 0.4.0-rc.2，决定压缩配置支持的字段）")
     ap.add_argument("--print-expect", action="store_true", help="同时打印可直接粘贴进 config.json 的 expect 片段")
     a = ap.parse_args()
 
@@ -181,6 +172,9 @@ def main():
         rows, expect, skipped = translate_preset(prows, dsh_version=a.dsh_version)
     except pf.PolicyError as ex:
         print(f"放行表：{ex}", file=sys.stderr)
+        return 2
+    except ValueError as ex:
+        print(f"预设解析失败：{ex}", file=sys.stderr)
         return 2
     text = render_yaml(a.preset, os.path.basename(a.preset_file), rows, skipped)
 

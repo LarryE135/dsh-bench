@@ -39,7 +39,7 @@ def _planned_per_item(cfg, plan):
 
 def _exclusion(row):
     detail = row.get("detail") or {}
-    if detail.get("high_trust") is False:
+    if suites.diagnostic_only(row) or detail.get("high_trust") is False:
         return "低信任判分"
     if row.get("leak_suspect"):
         return "疑似越界"
@@ -60,6 +60,9 @@ def summarize(cfg, tasks, rows, excluded):
     per_item = _planned_per_item(cfg, plan)
     arm = plan["base"]
     warnings = []
+    diagnostic = {tid for tid, task in tasks.items() if suites.diagnostic_only(task)}
+    if diagnostic:
+        warnings.append("原题单含仅供诊断的题，无法用于正式计划：" + "、".join(sorted(diagnostic)))
     grouped = defaultdict(dict)
     problems = defaultdict(set)
     expected = set(range(reps))
@@ -95,7 +98,9 @@ def summarize(cfg, tasks, rows, excluded):
     for tid, task in tasks.items():
         by_rep = grouped[tid]
         missing = sorted(expected - by_rep.keys())
-        if missing:
+        if tid in diagnostic:
+            problems[tid].add("不计入正式题单，无需补跑")
+        elif missing:
             problems[tid].add("缺少有效遍次 " + ",".join(map(str, missing)))
         if by_rep:
             gid = grade_runs._expected_grading_id(
@@ -108,7 +113,9 @@ def summarize(cfg, tasks, rows, excluded):
         accepted.extend(samples)
         hits = sum(r["pass"] for r in samples)
         failures = Counter(r.get("status", "unknown") for r in samples if r.get("status") != "ok")
-        if not valid:
+        if tid in diagnostic:
+            group = "仅供诊断"
+        elif not valid:
             group = "待核查"
         elif failures:
             group = "有运行失败"
@@ -147,7 +154,7 @@ def summarize(cfg, tasks, rows, excluded):
         counts = Counter(i["group"] for i in part)
         cohorts[name] = {"n_tasks": len(part), "groups": dict(counts)}
     billed = [item["cost_per_run"] for item in items if item["cost_per_run"] is not None]
-    if len(billed) != len(tasks):
+    if len(billed) != len(tasks) and not diagnostic:
         warnings.append("存在未完成或缺账题，不外推总费用")
     return {
         "base": arm,
@@ -160,7 +167,7 @@ def summarize(cfg, tasks, rows, excluded):
         "valid_cells": len(accepted),
         "pass_rate": mean(r["pass"] for r in accepted) if consistent else None,
         "cohorts": cohorts,
-        "formal_cells": per_item * len(tasks),
+        "formal_cells": None if diagnostic else per_item * len(tasks),
         "billed_tasks": len(billed),
         "projected_cost": sum(billed) * per_item if not warnings else None,
         "currency": cfg.get("currency") or "CNY",
@@ -212,7 +219,7 @@ def render(data):
     )
     print(
         f"{data['n_tasks']} 题 / {data['n_clusters']} 簇，完整题的有效答卷 {data['valid_cells']}/{data['pre_cells']} 份。"
-        f"正式计划 {data['formal_cells']} 份。"
+        + (f"正式计划 {data['formal_cells']} 份。" if data["formal_cells"] is not None else "")
     )
     print("  ".join(f"{k} {n} 题" for k, n in data["groups"].items()))
     if len(data["cohorts"]) > 1:

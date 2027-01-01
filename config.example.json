@@ -1,5 +1,5 @@
 {
-  "_说明": "bench.py 第一次运行时会把本文件复制成 config.json。默认走 DeepSeek 官方 Anthropic 接口（解压即用），两臂（std / ptc），每臂 5 遍、2 个并行槽。其它场景模板见 configs/。",
+  "_说明": "bench.py 首次运行会把本文件复制成 config.json。默认走 DeepSeek 官方 Anthropic 接口。v2-core 正式计划为 98 题 × 两臂（std / ptc）× 5 遍 = 980 份。可选校准预跑为 155 题 × 基准臂 × 2 遍 = 310 份。另 5 道诊断题不参与校准或正式比较。其它场景模板见 configs/。",
   "base_arm": "std",
   "model": "deepseek-flash",
   "llm_provider": "deepseek",
@@ -109,8 +109,8 @@
       "rep_from": 0,
       "rep_to": 5,
       "slots_per_arm": 2,
-      "_说明": "两臂各 5 遍（2 × 103 题 × 5 = 1030 次）。想更快可把 slots_per_arm 提到 3。",
-      "_rep_to说明": "5 遍不是拍脑袋：bench/sample_size.py --sims 400 实测 margin=5 时 r=3 的把握只有 0.38，r=5 才到 0.57；r=3 会让「未能证明非劣效」几乎不含信息（真实 Δ=0 也有 62% 概率报这句）。赶时间可以用 --only 只补某几题。"
+      "_说明": "正式预算按实际题数、启用臂和遍数计算。若已校准，省略 --suite，用 stage1 --plan 核对当前主测题单。",
+      "_rep_to说明": "首次正式作答前固定遍数。可用 bench/sample_size.py --sims 400 估算设计功效，--only 只限定本次作答范围。"
     },
     "stage2": {
       "arms": [

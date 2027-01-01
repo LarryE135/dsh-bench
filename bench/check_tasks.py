@@ -185,7 +185,7 @@ def main():
     up_spec = json.load(open(up, encoding="utf-8")) if os.path.exists(up) else None
     up_by_id = {x["task_id"]: x for x in (up_spec.get("tasks", []) if up_spec else [])}
     local_fetched = sorted(set(up_by_id) & set(all_dir_ids))
-    # 本地按 upstream.json 抓回的受限题（.gitignore 已排除）不该破坏已发布 160 题的三方一致校验，单独验哈希
+    # 本地按 upstream.json 抓回的受限题（.gitignore 已排除）不应影响随包题目的三方一致校验，单独验哈希
     dir_ids = [tid for tid in all_dir_ids if tid not in up_by_id or tid in set(csv_ids)]
 
     if collections.Counter(csv_ids) != collections.Counter(jsonl_ids):

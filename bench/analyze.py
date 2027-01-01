@@ -21,7 +21,7 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import events as _events, external_suite, integrity, outcomes, provenance, sample_size, suites  # noqa: E402
+import events as _events, external_suite, integrity, outcomes, provenance, request_quality, sample_size, suites  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 MIN_CLUSTERS = 2
@@ -566,9 +566,23 @@ def comparison_arms(config, scores, excluded, base):
     return (set(scores) | set(excluded) | planned) - {base}
 
 
-def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, baseline, excluded):
+def comparison_conditions(records, common=None, *, stage_records=None, plan=None):
+    """并发只核对当前对照。请求门槛按阶段对账，计入同一计划同时参测的其余臂。"""
+    selected = {name: [r for k, r in rows.items() if common is None or k[:2] in common]
+                for name, rows in records.items()}
+    wall_issues = concurrency_issues(selected)
+    for name, rows in (stage_records or {}).items():
+        if name not in selected and name in plan["schedule"]:
+            selected[name] = [r for k, r in rows.items() if k[:2] in common and r.get("plan") == plan]
+    return wall_issues, request_quality.stage_issues(selected, compared_arms=records.keys())
+
+
+def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, baseline, excluded, *, checks=None):
     """描述性分差保留；不把不完整的设计当作可下结论的公平对照。"""
-    issues = []
+    if checks is None:
+        checks = comparison_conditions({arm: A, base: B}, common)
+    wall_issues, request_issues = checks
+    issues = wall_issues + request_issues
     tids = {tid for tid, _ in common}
     if common and not any(r.get("pass") is True for k, r in B.items() if k[:2] in common):
         issues.append("共同题上基准臂无正确作答，无法验证对照的区分能力")
@@ -749,6 +763,11 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             r = dict(r, usage_conflict=True)
         if vkey in timing_conflict_keys:
             r = dict(r, timing_conflict=True)
+        # 快照只导出顶层运行条件。将旧账本嵌套记录中的并发实值也保留下来。
+        for key in CONCURRENCY_KEYS:
+            value = _condition_value(r, key)
+            if value is not None:
+                r[key] = value
         sha = vkey[2]
         VERSIONED.setdefault(r["arm"], {})[(r["task_id"], sha, r["rep"])] = r
         pkey = (r["arm"], r["task_id"], r["rep"])
@@ -788,22 +807,22 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             # 只读上游原样回的顶层字段；代理推导的 derived.prompt_cache_miss_tokens（审计 R-21）只是给外部脚本的参考值，
             # 不当上游值计价——这里的 usage_token_counts 已经能从 prompt_tokens − 命中 算出同一个数
             counts = usage_token_counts(u)
-            st_code = u.get("status")
-            is_ok_http = st_code is None or (type(st_code) is int and 200 <= st_code < 300)
-            if is_ok_http and not u.get("incomplete"):
+            status = request_quality.response_status(u)
+            success = request_quality.successful(status)
+            incomplete = status == "incomplete"
+            if success:
                 # 只统计可确认的单条响应。多个 choice 不是同一轮的多个工具。
-                if (st_code is not None and type(calls) is int and calls > 0
+                if (type(calls) is int and calls > 0
                         and not u.get("multiple_choices") and not u.get("usage_decode_error")):
                     m["tool_turns"] += 1
                     m["multi_tool_turns"] += int(calls > 1)
                     m["max_tool_batch"] = max(m["max_tool_batch"], calls)
-                # 旧用量日志即使没有 HTTP 状态也可按已知 token 计价，但不能证明服务端版本。
-                if st_code is not None and isinstance(u.get("resp_model"), str) and u["resp_model"].strip():
+                if isinstance(u.get("resp_model"), str) and u["resp_model"].strip():
                     served[u["tag"]].add(u["resp_model"])
                 else:
                     m["model_missing_requests"] += 1
-            incomplete = bool(u.get("incomplete"))  # 审计 R-01：上游中途断开，上游多半已计费、但 token 没收全
-            if incomplete or not is_ok_http:
+            else:
+                # 未知 HTTP 状态也不能证明请求成功，但旧日志的已知 token 仍可计价。
                 m["upstream_errors"] += 1
             if incomplete:
                 m["incomplete_requests"] += 1
@@ -814,7 +833,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                 m["reasoning"] += u.get("reasoning_tokens", 0) or 0
                 prompt = sum(counts.get(k, 0) for k in INPUT_TOKEN_FIELDS)
                 req_seq[u["tag"]].append((float(u.get("ts") or 0.0), prompt))
-            if incomplete or (counts is None and is_ok_http):
+            if incomplete or (counts is None and (success or u.get("status") is None)):
                 # 中途断开的请求即使带了部分 usage 也算缺账：费用只是下限，整条运行从费用比与成本图剔除
                 m["usage_missing_requests"] += 1
     windows_by_tag = {}
@@ -1370,8 +1389,9 @@ def _jnum(v):
 MIN_NI_ITEMS = 30
 MIN_NI_CLUSTERS = 10
 
-# 下游 #12：运行条件。运行链路会把这些字段写进每条成绩（顶层或 experiment 里，字段名以这里为准读取）。
-RUN_CONDITION_KEYS = ("max_parallel", "slots_per_arm", "slot_shards", "reasoning_effort")
+# active_shards 随补题数变化，不能当作配置分片 slot_shards。
+CONCURRENCY_KEYS = ("max_parallel", "slots_per_arm", "slot_shards")
+RUN_CONDITION_KEYS = CONCURRENCY_KEYS + ("reasoning_effort",)
 REASONING_MISSING = "provider 默认档/未记录"
 
 
@@ -1391,39 +1411,45 @@ def _condition_value(row, key):
     return None
 
 
+def concurrency_issues(records):
+    """同臂内或跨臂任一配置出现多个已知值，整组墙钟失去可比性。"""
+    issues = []
+    for key in CONCURRENCY_KEYS:
+        by_arm = {arm: {str(v) for r in rows if (v := _condition_value(r, key)) is not None}
+                  for arm, rows in records.items()}
+        if len(set().union(*by_arm.values())) > 1:
+            values = "、".join(f"{a}={'/'.join(sorted(v))}" for a, v in sorted(by_arm.items()) if v)
+            issues.append(f"记录的 {key} 不同（{values}），墙钟与本地工具耗时不可比")
+    return issues
+
+
 def run_conditions(res, config=None):
-    """汇总各臂运行条件（并发、reasoning 档位）。返回 (按臂的值, 告警列表)。
-    运行记录没写时：并发取当前 config 并注明来源；reasoning 显示「provider 默认档/未记录」。"""
-    config = config or {}
-    stages = config.get("stages") or {}
-    cfg_slots = sorted({st.get("slots_per_arm") for st in stages.values()
-                        if isinstance(st, dict) and st.get("slots_per_arm") is not None})
-    cfg_vals = {"max_parallel": config.get("max_parallel"), "slot_shards": config.get("slot_shards"),
-                "slots_per_arm": cfg_slots[0] if len(cfg_slots) == 1 else ("/".join(map(str, cfg_slots)) or None)}
+    """报告和评分卡只展示实测记录。保留 config 参数兼容旧调用，不能用新配置填补历史证据。"""
     out, warnings = {}, []
     for arm, rows in sorted(res.items()):
         cond = {}
+        unknown = []
         for key in RUN_CONDITION_KEYS:
-            vals = {str(v) for v in (_condition_value(r, key) for r in rows.values()) if v is not None}
-            missing = sum(_condition_value(r, key) is None for r in rows.values())
-            if len(vals) > 1:
-                warnings.append(f"臂 {arm} 的 {key} 在不同运行记录里不一致（{'、'.join(sorted(vals))}），"
-                                "墙钟与工具耗时跨并发量级不可比")
+            seen = [str(v) for r in rows.values() if (v := _condition_value(r, key)) is not None]
+            vals = set(seen)
+            missing = len(rows) - len(seen)
+            if key in CONCURRENCY_KEYS and missing:
+                unknown.append(f"{key} {missing}/{len(rows)} 条")
+            if key == "reasoning_effort" and len(vals) > 1:
+                warnings.append(f"臂 {arm} 的 reasoning_effort 在不同运行记录里不一致")
             if vals:
                 cond[key] = {"value": "/".join(sorted(vals)),
                              "source": "运行记录" + (f"（{missing} 条未写）" if missing else "")}
             elif key == "reasoning_effort":
                 cond[key] = {"value": REASONING_MISSING, "source": "未记录"}
-            elif cfg_vals.get(key) is not None:
-                cond[key] = {"value": str(cfg_vals[key]), "source": "当前 config（运行记录未写入）"}
             else:
                 cond[key] = {"value": "未记录", "source": "未记录"}
+        if unknown:
+            warnings.append(f"臂 {arm} 的并发条件未记录（{'、'.join(unknown)}），无法核实缺失部分，未按当前配置推定。")
         out[arm] = cond
-    arms = list(out)
-    for key in RUN_CONDITION_KEYS:
-        if len({out[a][key]["value"] for a in arms}) > 1:
-            warnings.append(f"各臂的 {key} 不同（" + "；".join(f"{a}={out[a][key]['value']}" for a in arms)
-                            + "），对比墙钟/本地工具耗时时要考虑这一点")
+    warnings.extend(concurrency_issues({arm: rows.values() for arm, rows in res.items()}))
+    if len({c["reasoning_effort"]["value"] for c in out.values()}) > 1:
+        warnings.append("各臂的 reasoning_effort 不同，对比墙钟与本地工具耗时时要考虑这一点")
     return out, warnings
 
 
@@ -1495,7 +1521,7 @@ def main():
     ap.add_argument("--conf", type=float, default=0.95, help="置信水平；期中检查用 0.99")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（windows / wsl / linux）")
     ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7）")
-    ap.add_argument("--suite", default=None, help="只统计某个套件的题（如 v1-core / quick / plugin-stress / permissive / full）")
+    ap.add_argument("--suite", default=None, help="只统计某个套件的题（如 v2-core / quick / plugin-stress / permissive / full）")
     ap.add_argument("--suite-dir", help="只统计指定题库中与当前题目指纹匹配的成绩")
     ap.add_argument("--experiment", help="选择运行记录中的实验标识，旧记录可用 legacy")
     ap.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂（见 bench/snapshot.py）")
@@ -1772,8 +1798,11 @@ def main():
             L.append(f"\n> ⚠ {message}\n")
         if hrow.get("upstream_errors"):
             L.append(f"\n> 上游（{hrow['arm']}）：{hrow['upstream_requests']} 次请求，非 2xx 或中途断开 {hrow['upstream_errors']} 次"
-                     f"（{hrow['upstream_errors'] / max(hrow['upstream_requests'], 1) * 100:.1f}%；其中中途断开 {hrow['upstream_incomplete']} 次，"
+                     f"（{hrow['upstream_errors'] / max(hrow['upstream_requests'], 1):.2%}；其中中途断开 {hrow['upstream_incomplete']} 次，"
                      "断开的请求按缺账处理）")
+    if any(h["upstream_errors"] for h in report_data["health"]):
+        L.append("\n> 分臂汇总用于诊断。正式判定按实验和原计划阶段分别合计参测各臂入选答卷的全部请求，"
+                 f"包括重试前的失败请求。每阶段的非 2xx 或中途断开占比须低于 {request_quality.ERROR_LIMIT_PERCENT}%。\n")
     high_trust_excluded = [r for arm in excluded for r in excluded[arm]
                            if (r.get("detail") or {}).get("high_trust") is False]
     if high_trust_excluded:
@@ -1954,8 +1983,10 @@ def main():
                 )
             pa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
             pb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
+            checks = comparison_conditions({arm: A, a.base: B}, common_set, stage_records=res, plan=plan)
+            wall_issues, _ = checks
             issues = design_issues(A, B, common_set, requested, hosts[arm], hosts[a.base],
-                                   config, arm, a.base, a.baseline, excluded)
+                                   config, arm, a.base, a.baseline, excluded, checks=checks)
             aligned, gaps = complete_repeats(common_set, A, B, config, arm, a.base, requested, a.baseline, excluded)
             issues.extend(gaps)
             if a.margin != plan["margin"]:
@@ -1983,6 +2014,8 @@ def main():
             # 一道题任一遍墙钟缺失，整题不参与耗时比；不影响独立可核的费用或正确率。
             timed_items = aligned - {k[:2] for rows in (A, B) for k, r in rows.items()
                                      if r.get("timing_conflict") or not _nonnegative_number(r.get("wall_s"))}
+            if wall_issues:
+                timed_items.clear()
             wa = per_item({k: v for k, v in A.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
             wb = per_item({k: v for k, v in B.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
             acc_items = [(pa[t], pb[t]) for t in common]
@@ -2072,7 +2105,7 @@ def main():
             else:
                 tr = tlo = thi = cr = clo = chi = nr = float("nan")
             wr = ratio(sum(wa.values()), sum(wb.values()))
-            if len(timed_items) != len(common):
+            if not wall_issues and len(timed_items) != len(common):
                 warn_time = f"{arm} 对 {a.base}：耗时比仅覆盖遍次对齐且墙钟完整的 {len(timed_items)}/{len(common)} 题。"
                 time_notes.append(warn_time)
             report_data["paired"].append({
@@ -2093,7 +2126,7 @@ def main():
                          cluster_ci_display=f"[{clo_c:+.1f}, {chi_c:+.1f}]" if math.isfinite(clo_c) else "-",
                          mcnemar_p_display=_fmt_p(mp),
                          cost_nocache_display=f"{nr:.2f}" if math.isfinite(nr) else "-",
-                         wall_display=f"{wr:.2f}" if math.isfinite(wr) else "-")
+                         wall_display="不可比" if wall_issues else f"{wr:.2f}" if math.isfinite(wr) else "-")
             for key, point, lower, upper in (("tok", tr, tlo, thi), ("cost", cr, clo, chi)):
                 interval = _ratio_interval(lower, upper)
                 cells[key + "_ratio_display"] = f"{point:.2f}" if math.isfinite(point) else "-"

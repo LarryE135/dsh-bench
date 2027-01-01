@@ -21,7 +21,7 @@
   python preset_fidelity.py --arm std --preset standard --dump ../runs/_setup/std.dump.txt
   python preset_fidelity.py --arm v3-5 --preset flash-lean-ptc-v3-5 --preset-file <presets/flash-lean-ptc-v3-5.patch.yml> --dump ...
 """
-import argparse, json, os, re, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -42,17 +42,22 @@ class L(yaml.SafeLoader):
 
 L.add_constructor("tag:yaml.org,2002:js", lambda loader, node: "JS:" + loader.construct_scalar(node))
 
+# DSH 0.4 的 headless 基础配置将工具入口从 executor 改名为 registry。
+EXECUTORS = ("tool-executor-native", "tool-executor-ptc")
+REGISTRIES = ("tool-registry-native", "tool-registry-ptc")
+TOOL_ROWS = EXECUTORS + REGISTRIES
+RULE_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
+
 # 预设行 → headless 里的等价表达（不按同名行比）
 EQUIV = {
     "persona": "system-prompt.personaSuffix / personaPrefix",
-    "tool-presentation": "tool-executor-native/ptc 开关",
-    "tool-executor-ptc": "tool-executor-native/ptc 开关",
-    "tool-executor-native": "tool-executor-native/ptc 开关",
+    "tool-presentation": "原生 / PTC 工具面开关",
+    **{rid: "原生 / PTC 工具面开关" for rid in TOOL_ROWS},
 }
 
 # 审计 RT-06：双向比对时，合成配置里允许出现但预设不会显式列出的行。
 # 1) EQUIV 的落地行：system-prompt 由 persona 翻译而来；tool-executor-*/tool-presentation 由工具面等价翻译而来。
-EQUIV_DUMP_ROWS = {"system-prompt", "tool-executor-native", "tool-executor-ptc", "tool-presentation"}
+EQUIV_DUMP_ROWS = {"system-prompt", *TOOL_ROWS, "tool-presentation"}
 # 2) runner 路由/持久化层必然注入的 headless 基础行（这些行不是预设的一部分，启用不算漂移）。
 #    每项都必须写明理由；新增条目要随 DSH 版本复核（放行表直到到期仍受上面的 until 约束）。
 BASE_DUMP_ROWS = {
@@ -203,14 +208,22 @@ def flat(items):
             yield it
 
 
+def tool_pair(dsh_version):
+    version = semver_key(version_of(dsh_version))
+    return REGISTRIES if version and version[:3] >= (0, 4, 0) else EXECUTORS
+
+
 def ptc_on(dump_text):
-    def block(rid):
-        rows = split_rows(dump_text)
-        return "\n".join(rows.get(rid) or [])
-    tp = block("tool-presentation")
-    if tp and re.search(r"^\s+mode:\s*ptc\s*$", tp, re.M):
-        return True
-    return "disabled: true" in block("tool-executor-native") and "disabled: false" in block("tool-executor-ptc")
+    rows = split_rows(dump_text)
+    for native, ptc in (REGISTRIES, EXECUTORS):
+        if native in rows or ptc in rows:
+            if not (native in rows and ptc in rows):
+                return False
+            return (parse_entry(rows[native]).get("disabled") is True
+                    and parse_entry(rows[ptc]).get("disabled") is False)
+    if "tool-presentation" in rows:
+        return preset_wants_ptc({"tool-presentation": parse_entry(rows["tool-presentation"])})
+    return False
 
 
 def cache_path(path, dsh_version, launcher=None):
@@ -351,17 +364,18 @@ def preset_wants_ptc(prows):
         mode = ((tp.get("config") or {}) if isinstance(tp.get("config"), dict) else {}).get("mode")
         if mode is not None:
             return str(mode).lower() == "ptc"
-        if str(tp.get("name") or "").strip() == "dsh-flash-presets/hybrid":
+        if str(tp.get("name") or "").strip() in ("dsh-flash-presets/hybrid", "@deepseek-ai/dsh-tool-registry-ptc"):
             return True
-    ptc, nat = prows.get("tool-executor-ptc"), prows.get("tool-executor-native")
-    if ptc is not None or nat is not None:
-        ptc_on_ = ptc is not None and eff_disabled(ptc.get("disabled")) is False
-        nat_off = nat is not None and eff_disabled(nat.get("disabled")) is True
-        return ptc_on_ and (nat_off or nat is None)
+    for native, ptc in (REGISTRIES, EXECUTORS):
+        if native in prows or ptc in prows:
+            return (ptc in prows and eff_disabled(prows[ptc].get("disabled")) is False
+                    and (native not in prows or eff_disabled(prows[native].get("disabled")) is True))
     return False
 
 
 _RETAIN_TAIL_MIN_VER = semver_key("0.4.0-alpha.0")
+_QUOTE_TOKENS_MIN_VER = semver_key("0.4.0-rc.2")
+FLASH_COMPACTION = os.path.join(HERE, "flash_compaction.json")
 
 _JS_COMPACTION_RATIO_RX = re.compile(
     r"thresholdRatio:\s*\(\(\)=>\{(?:(?!\}\)\(\)).)*?return\s+ur===ur\?ur:(\d+(?:\.\d+)?)\s*;?\s*\}\)\(\)",
@@ -397,23 +411,28 @@ def _dsh_supports_retain_tail(dsh_version):
     return vkey >= _RETAIN_TAIL_MIN_VER
 
 
-def _compaction_conditional_retain_tail(r):
-    """若 compaction-basic 标量 !!js 声明了条件 retainTail 默认值，返回布尔默认值，否则 None。"""
-    if not isinstance(r, dict) or r.get("id") != "compaction-basic":
+def _flash_compaction(expr, dsh_version, observed):
+    """按整段表达式匹配 Flash 导出的默认值，不执行 !!js，也不推断未知策略。"""
+    signature = hashlib.sha256(expr[3:].strip().encode("utf-8")).hexdigest()
+    with open(FLASH_COMPACTION, encoding="utf-8") as f:
+        policies = json.load(f)
+    policy = next((p for p in policies.values() if p["expressionSha256"] == signature), None)
+    if policy is None:
         return None
-    c = r.get("config")
-    if not isinstance(c, str) or not c.startswith("JS:"):
-        return None
-    m = _JS_COMPACTION_RETAIN_TAIL_RX.search(c)
-    if not m:
-        return None
-    return m.group(1).startswith("!")
+    version = semver_key(version_of(dsh_version))
+    # 旧接口未指定版本时，只有比对现成 dump 才能从键的存在推断宿主能力。
+    quotes = version >= _QUOTE_TOKENS_MIN_VER if version else "quoteTokens" in observed
+    tail = version >= _RETAIN_TAIL_MIN_VER if version else "retainTail" in observed
+    fields = policy["quotes"] if quotes else policy["tail"] if tail else {}
+    return {**policy["defaults"], **fields}
 
 
-def _parse_compaction_js_defaults(expr, dsh_version=None):
+def _parse_compaction_js_defaults(expr, dsh_version=None, observed=()):
     """静态提取 dsh-flash-presets 0.4.5+ compaction-basic 标量 !!js 表达式的默认常量（不执行 JS）。"""
     if not isinstance(expr, str) or not expr.startswith("JS:"):
         return None
+    if "quoteTokens" in expr:
+        return _flash_compaction(expr, dsh_version, observed)
     m_ratio = _JS_COMPACTION_RATIO_RX.search(expr)
     m_retain = _JS_COMPACTION_RETAIN_RX.search(expr)
     m_auto = _JS_COMPACTION_AUTO_RX.search(expr)
@@ -429,7 +448,8 @@ def _parse_compaction_js_defaults(expr, dsh_version=None):
         "auto": m_auto.group(1) == "true",
     }
     m_rt = _JS_COMPACTION_RETAIN_TAIL_RX.search(expr)
-    if m_rt and _dsh_supports_retain_tail(dsh_version) is True:
+    tail = _dsh_supports_retain_tail(dsh_version)
+    if m_rt and (tail or (tail is None and "retainTail" in observed)):
         out["retainTail"] = m_rt.group(1).startswith("!")
     return out
 
@@ -463,7 +483,7 @@ def _parse_compaction_js_dict(cfg):
     return out
 
 
-def row_config(r, dsh_version=None):
+def row_config(r, dsh_version=None, *, observed=()):
     c = r.get("config")
     rid = r.get("id")
     if isinstance(c, dict):
@@ -471,7 +491,7 @@ def row_config(r, dsh_version=None):
             return _parse_compaction_js_dict(c)
         return c
     if rid == "compaction-basic" and isinstance(c, str) and c.startswith("JS:"):
-        parsed = _parse_compaction_js_defaults(c, dsh_version=dsh_version)
+        parsed = _parse_compaction_js_defaults(c, dsh_version=dsh_version, observed=observed)
         if parsed is None:
             raise ValueError(f"无法静态解析 compaction-basic.config 的 !!js 表达式：{c[:120]!r}")
         return parsed
@@ -498,15 +518,38 @@ def config_diffs(pc, hc):
     return diffs
 
 
+def _headless_control_rows(preset, dsh_version, factory):
+    """仅对已核实的出厂对照臂，记录 Web 比同版 headless 多出的原始条目。"""
+    version = version_of(dsh_version)
+    if (preset not in ("standard", "ptc") or version not in ("0.4.0-rc.2", "0.4.1-alpha.2")
+            or not factory or not all(rid in factory for rid in REGISTRIES)):
+        raise ValueError("headlessControl 需要已核实的 DSH 版本、出厂工具入口与 standard 或 ptc 预设")
+    ids = ["progress-updates", "tool-document"]
+    if preset == "standard" or version == "0.4.1-alpha.2":
+        ids.append("tool-cordis")
+    rows = {rid: {"id": rid, "name": "@deepseek-ai/dsh-" + rid} for rid in ids}
+    if version == "0.4.1-alpha.2":
+        rows["tool-cua"] = {"id": "tool-cua", "name": "@deepseek-ai/dsh-tool-cua",
+                            "config": {"exposedTool": "cua_run_code" if preset == "standard" else "cua"}}
+    return {rid: row for rid, row in rows.items() if rid not in factory}
+
+
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None,
-            dsh_version=None, *, factory=None):
+            dsh_version=None, *, factory=None, headless_control=None):
     drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
+    control_rows = (_headless_control_rows(headless_control, dsh_version, factory)
+                    if headless_control is not None else {})
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
     web_only = WEB_ONLY if web_only is None else set(web_only)
     persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
     # 审计 RT-06：工具面检查无条件执行——预设没有显式工具面行时按“原生执行器”期望值比对，不能跳过。
     want_ptc, got_ptc = preset_wants_ptc(prows), ptc_on(dump_text)
+    if headless_control:
+        expected = headless_control == "ptc"
+        disabled = tuple(drows.get(rid, {}).get("disabled") for rid in REGISTRIES)
+        if want_ptc != expected or disabled != (expected, not expected):
+            buckets["mismatch"].append(("tool-presentation", "对照臂须显式启用指定的工具入口并关闭另一入口"))
     if want_ptc == got_ptc:
         buckets["aligned"].append(("tool-presentation", "工具面已切 PTC" if got_ptc else "工具面是原生执行器（与预设一致）"))
     else:
@@ -537,7 +580,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                      if ok else "personaSuffix/prefix 与预设不一致"))
                 continue
             # PTC/原生执行器自己的参数（原来从来不比）
-            if rid in ("tool-executor-ptc", "tool-executor-native") and _row_cfg(pr):
+            if rid in TOOL_ROWS and _row_cfg(pr):
                 dr = drows.get(rid)
                 if dr is None:
                     buckets["mismatch"].append((rid, "预设给了执行器参数，但合成配置里没有这一行"))
@@ -549,7 +592,9 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             # 只有确认是「web 专用插件」的行、或在独立的缺席放行表（absent_allow，必须写理由）里的行才允许缺席；
             # 否则说明预设要求的这一行在合成配置里根本没有 —— 那正是「覆盖层被静默忽略 / 漏了一整行」的样子。
             # 审计 R-18（下游#4）：缺席分支不复用 allow，免得“整行被忽略”的门禁又变空。
-            if rid in web_only:
+            if rid in control_rows and pr == control_rows[rid]:
+                buckets["absent-in-headless"].append((rid, "对照臂限定为 headless，同版本出厂配置也无此条目"))
+            elif rid in web_only:
                 buckets["absent-in-headless"].append((rid, "headless base 没有这一行（web 专用插件）"))
             elif rid in absent_allow:
                 buckets["allowed"].append((rid, "缺席放行：" + _allow_entry(absent_allow[rid])[0]))
@@ -563,12 +608,8 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             diffs.append(("disabled", f"disabled 预设={pdis} 实际={hdis}"))
         elif isinstance(pdis, tuple):
             pass  # 两边是同一个认不出的 !!js 表达式：算一致
-        pc = _row_cfg(pr, dsh_version=dsh_version)
         hc = _row_cfg(dr, dsh_version=dsh_version)
-        if rid == "compaction-basic" and _dsh_supports_retain_tail(dsh_version) is None and "retainTail" in hc:
-            cond_rt = _compaction_conditional_retain_tail(pr)
-            if cond_rt is not None:
-                pc = dict(pc, retainTail=cond_rt)
+        pc = _row_cfg(pr, dsh_version=dsh_version, observed=hc)
         judge(rid, diffs + config_diffs(pc, hc))
     # 审计 RT-06：双向比对——合成配置里多出预设没有的行不能静默通过。
     # 预设只列出部分插件。其余启用行要逐项核对同版 CLI 的无插件、无覆盖层出厂配置。
@@ -647,8 +688,10 @@ def main():
     try:
         # 离线传入预设文件时可能没有 DSH，仍然严格拒绝未经核实的额外启用行。
         factory = None if a.preset_file else factory_headless_rows(cfg)
+        expect = ((cfg.get("arms") or {}).get(a.arm) or {}).get("expect") or {}
+        control = a.preset if expect.get("headlessControl") is True else None
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
-                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory)
+                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory, headless_control=control)
     except ValueError as ex:
         print(f"预设解析失败：{ex}")
         return 2

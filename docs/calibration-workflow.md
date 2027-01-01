@@ -10,15 +10,17 @@
 2. **检查配置。** 首次 `python bench/bench.py doctor` 可生成 `config.json`，修改后重新体检。先确定对照臂、模型、版本、价表、非劣界、题单、并发和停止点。再执行 `python bench/bench.py setup`。这一步可能联网安装插件和 JS 工具；宿主机的模型启动检查只使用本机回环服务。确认发出了当前实验的通行证。如果 JS 依赖未就绪，含新增 JS 作答的批次会在访问上游前停止；检查 Node 及 `DSHB_NODEKIT` 中的 Jest。
 3. **看预算。** `python bench/bench.py smoke --plan` 不探测上游、不作答、不评分。默认两臂各两题为 4 份，三臂为 6 份。预览不保证上游可用。`smoke`、`pre`、`stage1`、`stage2` 都支持 `--plan` 和 `--max-new N`：若缺口大于 N 则整批拒绝；N=0 只能复用或补评。它不是“只跑前 N 份”，也不限制模型请求数、重试或金额。健康探测不在作答用量里，仍可能收费；请另设供应商侧硬额度。`--no-gate` 不会关闭真实作答。
 4. **第一次可能产生模型费用。** 默认双臂只执行 `python bench/bench.py smoke --max-new 4`。逐臂确认交付文件、正确的服务端模型、工具和非零用量。全错警告不改变链路退出码，但应暂停排查，不能自动扩跑。若随后固定 `model_version_expected` 导致实验 ID 改变，请重新设置、预览和冒烟。
-5. **决定正式规模。** `python bench/bench.py stage1 --suite v1-core --plan` 默认共 1,030 份。可先按下面的单题命令验证一题 × 双臂 × 5 遍。它仍是正式计划的一部分，不允许看分后挑题、重抽或更改停止点。
+5. **决定正式规模。** `python bench/bench.py stage1 --suite v2-core --plan` 默认共 980 份（98 题 × 双臂 × 5 遍）。可先按下面的单题命令验证一题 × 双臂 × 5 遍。它仍是正式计划的一部分，不允许看分后挑题、重抽或更改停止点。
 
 ```text
-python bench/bench.py stage1 --suite v1-core --only know-mmlupro-10359 --plan
+python bench/bench.py stage1 --suite v2-core --only know-mmlupro-10359 --plan
 ```
 
-只有在该题缺口和费用都已核准后，才把末尾的 `--plan` 换成 `--max-new 10`。该题做完后，去掉 `--only` 和题号再次预览，默认还差 1,020 份。核准剩余量后用相同套件执行，按预定终点完成所有阶段，最后运行 `python bench/bench.py report --suite v1-core`。退出码 0 表示生成了报告，不代表通过非劣效检验。
+只有在该题缺口和费用都已核准后，才把末尾的 `--plan` 换成 `--max-new 10`。该题做完后，去掉 `--only` 和题号再次预览，默认还差 970 份。核准剩余量后用相同套件执行，按预定终点完成所有阶段，最后运行 `python bench/bench.py report --suite v2-core`。退出码 0 表示生成了报告，不代表通过非劣效检验。
 
-**选题路线不要混用。** 固定 `--suite v1-core` 无需预跑校准。`quick` 默认 24 题 × 两臂 × 5 遍 = 240 份，仅适合诊断，请另开副本。若确实要校准，在独立副本先 `pre --plan`（默认 160 题 × 基准臂 × 2 遍），再带核准上限预跑、评分。用 `calibrate --dry` 检查日志；不带 `--dry` 会写入题目角色和清单。校准后用不带 `--suite` 的 `stage1 --plan` 核对主测题，不要在正式作答后再选题。
+**选题路线不要混用。** 固定 `--suite v2-core` 无需预跑校准。`quick` 默认 24 题 × 两臂 × 5 遍 = 240 份，仅适合诊断，请另开副本。若确实要校准，在独立副本先 `pre --plan`（默认 155 题 × 基准臂 × 2 遍 = 310 份），再带核准上限预跑、评分。用 `calibrate --dry` 检查日志，不带 `--dry` 会写入题目角色和清单。校准后用不带 `--suite` 的 `stage1 --plan` 核对主测题，报告同样省略 `--suite`。不要在正式作答后再选题。
+
+**复核旧计划。** 用 `report --suite v1-core` 查看原 103 题的记录。5 道判分隔离不足的 Polyglot 题仅供诊断。旧预跑账本中这些题的记录会在校准时列明并排除，无需补跑。旧正式账本仍按原计划核对，不能改用 98 题清单追认结论。新实验请用独立副本。
 
 ## 1 先钉死被测对象
 

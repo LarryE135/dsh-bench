@@ -13,7 +13,7 @@
 import argparse, json, os, sys
 from collections import Counter, defaultdict
 
-import external_suite, integrity, outcomes, provenance
+import external_suite, integrity, outcomes, provenance, suites
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -40,19 +40,27 @@ def main():
         ap.error("--repeats must be positive")
     tasks = {}
     hashes = {}
+    diagnostic = set()
     for entry in sorted(os.listdir(a.tasks)):
         tdir = os.path.join(a.tasks, entry)
         if os.path.isfile(os.path.join(tdir, "task.json")):
             t = external_suite.load_task_dir(tdir)
             tid = t["task_id"]
-            if tid in tasks:
+            if tid in tasks or tid in diagnostic:
                 ap.error(f"题号重复：{tid}")
+            # 在建立分层和补位名单之前剔除。否则旧主测角色会被当成 unpiloted 再选入。
+            if suites.diagnostic_only(t):
+                diagnostic.add(tid)
+                continue
             tasks[tid] = t
             hashes[tid] = external_suite.task_fingerprint(t, tdir)
     candidates = []
     skipped = Counter()
     for r in outcomes.ledger_rows(a.runs, arm=a.arm):
         tid, rep = r.get("task_id"), r.get("rep")
+        if tid in diagnostic:
+            skipped["仅供诊断，不参与校准，无需补跑"] += 1
+            continue
         if tid not in tasks or (type(rep) is int and rep not in range(a.repeats)):
             continue
         if r.get("task_sha") != hashes[tid]:
@@ -116,6 +124,8 @@ def main():
     for t in tasks.values():
         groups[(t["source"], t.get("stratum"))].append(t)
     final, log = [], []
+    if diagnostic:
+        log.append("仅供诊断，不参与校准或补位：" + "、".join(sorted(diagnostic)))
     for key, ts in sorted(groups.items(), key=lambda kv: str(kv[0])):
         # 选题必须按原始设计角色（main/reserve）而不是上一次 --apply 写回的当前角色：
         # 否则先应用实验 A 的题单会污染随后实验 B 的候补顺序（审计 D03）。

@@ -5,8 +5,8 @@
     python bench/bench.py setup       # 建 profile、装依赖、做预设保真和本机启动验证
     python bench/bench.py smoke --plan       # 不探测上游、不作答、不评分
     python bench/bench.py smoke --max-new 4  # 默认两臂各两题；这一步开始可能收费
-    python bench/bench.py stage1 --suite v1-core --plan  # 确认待作答数；确认预算后才去掉 --plan
-    python bench/bench.py report --suite v1-core         # 报告沿用开跑时的题单
+    python bench/bench.py stage1 --suite v2-core --plan  # 确认待作答数；确认预算后才去掉 --plan
+    python bench/bench.py report --suite v2-core         # 报告沿用开跑时的题单
 
 默认 final_stage=stage1；只有事先选择 stage2 才追加第二段。interim 只做诊断。
 pre / calibrate 为可选选题流程，不是固定套件的前置步骤；先用 pre --plan 查看规模。
@@ -102,12 +102,13 @@ def port_free(port):
 
 # ---------------------------------------------------------------- 1. doctor
 def pool_summary(pool, all_tasks):
-    """审计 R-22（下游#18）：“候选池 160 题”和题目目录总数要分开说。"""
+    """审计 R-22（下游#18）：候选池、诊断题和独立套件分开统计。"""
     pool_ids = {t["task_id"] for t in pool}
     roles = collections.Counter(t.get("role") or "main" for t in pool)
     rest = collections.Counter((t.get("batch") or "base", t.get("role") or "?") for t in all_tasks if t["task_id"] not in pool_ids)
     parts = "+".join(f"{'主测' if r == 'main' else '候补' if r == 'reserve' else r} {c}" for r, c in sorted(roles.items(), key=lambda kv: kv[0] != "main"))
-    extra = "，".join(f"{b} {'套件' if r == 'suite' else r} {c} 题" for (b, r), c in sorted(rest.items()))
+    labels = {"suite": "套件", "diagnostic": "仅供诊断"}
+    extra = "，".join(f"{b} {labels.get(r, r)} {c} 题" for (b, r), c in sorted(rest.items()))
     return (f"候选池 {len(pool)} 题（{parts}）/ 题目目录共 {len(all_tasks)} 题" + (f"（另有 {extra}）" if extra else ""))
 
 
@@ -382,18 +383,9 @@ def row_block(text, rid):
 
 
 def ptc_on(text):
-    """合成配置里工具面到底是不是 PTC。
-    dsh 0.2.2-rc.1：headless base 有 tool-executor-native（默认开）和 tool-executor-ptc（默认 disabled）两行，
-    开 PTC = 关原生、开 PTC；Web 侧预设走的是 tool-presentation 行（headless 里没有这一行），两种都认。
-    tools.config.mode: ptc 在 0.2.2-rc.1 已失效（启动即 ValidationError），不能再当判据。"""
-    tp = row_block(text, "tool-presentation")
-    if tp and re.search(r"^\s+mode:\s*ptc\s*$", tp, re.M):
-        return True
-    nat, ptc = row_block(text, "tool-executor-native"), row_block(text, "tool-executor-ptc")
-    return bool(nat and ptc and "disabled: true" in nat and "disabled: false" in ptc)
-
-
-MARKERS = ("FLASH OPERATING RULES", "CORE RULES")
+    """金丝雀与预设保真检查按同一套工具入口判断。"""
+    import preset_fidelity
+    return preset_fidelity.ptc_on(text)
 
 
 def canary(cfg, arm, text, profile_pkg=""):
@@ -404,14 +396,15 @@ def canary(cfg, arm, text, profile_pkg=""):
     expect.marker + expect.rules 定规则；expect.mustHave / expect.mustNot 逐行（row id → 必需/禁止出现的子串）。"""
     v = cfg["arms"][arm]; ex = v.get("expect", {}); checks = []
     marker = ex.get("marker"); want_rules = ex.get("rules", 0)
-    seen = {m: (m in text) for m in MARKERS}
+    import preset_fidelity
+    seen = {m: (m in text) for m in preset_fidelity.RULE_MARKERS}
     n_rules = len(re.findall(r"^\s+[0-9]+\. ", text, flags=re.M))
     if want_rules:
         ok = bool(marker) and seen.get(marker, False) and n_rules == want_rules
         checks.append((ok, f"规则「{marker}」应有 {want_rules} 条（实际 {n_rules} 条，"
                            f"{'命中' if marker and seen.get(marker) else '未命中'}）"))
     else:
-        hit = [m for m in MARKERS if seen[m]]
+        hit = [m for m, found in seen.items() if found]
         checks.append((not hit, "不应有任何 persona 规则（实际命中：" + (", ".join(hit) or "无") + "）"))
     if "ptc" in ex:
         checks.append((ptc_on(text) == bool(ex["ptc"]), "工具面是 PTC（关原生执行器、开 PTC 执行器）"
@@ -589,6 +582,10 @@ def setup_binding(cfg):
             profiles[arm] = provenance.profile_content_digest(provenance.profile_dir(cfg, {"profile": prof}))
         except OSError as ex:
             profiles[arm] = {"error": repr(ex)[:120]}
+        if str(cfg["arms"][arm].get("preset", "")).startswith("flash-"):
+            # A revised translation policy requires fresh setup, not a new paid run.
+            import preset_fidelity
+            profiles[arm]["compaction_policy"] = provenance.file_digest(preset_fidelity.FLASH_COMPACTION)
     source = None
     if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
         web = os.path.join(isolation.dsh_home(cfg), "profiles", "web")
@@ -1300,6 +1297,9 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
     with integrity.ledger_lock(out_dir, "_grade.lock"):
         pending = pending_grid(cfg, plan, tasks, tdir, out_dir)
         cfg = dict(cfg, _pending=pending)
+        layout = _checked_slot_layout(cfg, plan, out_dir)
+        if layout is None:
+            return False
         if cfg.get("_require_verified") or cfg.get("_max_new") is not None or cfg.get("_plan_only"):
             pending_ids = {tid for _, tid, _, _ in pending}
             if not docker and any(t["grader"] == "polyglot_javascript" and t["task_id"] in pending_ids for t in tasks):
@@ -1314,7 +1314,8 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
             if pending and not cfg.get("_no_gate") and not health_gate(cfg):
                 return False
         if pending:
-            if not _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
+            if not _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts,
+                                  tasks, layout=layout):
                 return False
         if cfg.get("_require_verified"):
             integrity.require_intact(out_dir)
@@ -1322,30 +1323,38 @@ def _run_slots_locked(cfg, plan, split, out_dir, only, tdir, docker, stop, serve
     return _reconcile_slots(cfg, plan, out_dir, tdir, docker, mode, tasks)
 
 
-def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks):
-    if "_pending" in cfg and not cfg["_pending"]:
-        return True  # 即使直接调用也不能为零份答卷启动周期探测。
-    # 基础设施故障只阻止新作答，不把其它槽已成功的在途答卷误记为用户中断。
-    halt = threading.Event()
-    cfg = dict(cfg, _halt_new=halt)
+def _checked_slot_layout(cfg, plan, out_dir):
+    """在预览和健康探测之前冻结配置。--only 影响活跃分片数，不改变实验条件。"""
     shards = max(1, int(cfg.get("slot_shards", 1) or 1))
     slot_counts = collections.Counter(e[0] for e in plan)
     # 并发/分片也是实验条件。2026-12-22 的正式运行曾在同一 experiment id 内从
     # mp4→mp2→mp4→mp8→mp6→mp12；事后报告只能标“设计不一致，不下结论”。续跑时在
     # 发任何新请求之前与既有账本比较，变了就拒绝，而不是静默制造不可比数据。
-    prior = []
-    for fp in glob.glob(os.path.join(out_dir, "attempts_*.jsonl")) + glob.glob(os.path.join(out_dir, "results_*.jsonl")):
-        prior.extend(integrity.iter_jsonl(fp))
-    conflicts = provenance.execution_conflicts(prior, cfg["_experiment"]["id"], cfg, slot_counts, min(shards, len(tasks)))
+    prior = (row for pattern in ("attempts_*.jsonl", "results_*.jsonl")
+             for fp in glob.iglob(os.path.join(out_dir, pattern)) for row in integrity.iter_jsonl(fp))
+    conflicts = provenance.execution_conflicts(prior, cfg["_experiment"]["id"], cfg, slot_counts, shards)
     if conflicts:
         print(f" {BAD} 拒绝续跑：同一实验 {cfg['_experiment']['id']} 的并发/分片条件已改变：{'；'.join(conflicts[:6])}")
         print("   恢复原配置后重试；若确实要改并发，请先完整备份并将旧 runs 目录改名归档，再用空的新 runs 目录重新 setup、登记为新实验。未请求上游。")
-        return False
+        return None
+    return shards, slot_counts
+
+
+def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers, threads, used, counts, tasks, *, layout=None):
+    if layout is None:
+        layout = _checked_slot_layout(cfg, plan, out_dir)
+        if layout is None:
+            return False
     if not cfg.get("_pending"):
         return True  # 私有入口缺 _pending 时同样 fail-closed，不启动 Gate 或代理。
+    # 基础设施故障只阻止新作答，不把其它槽已成功的在途答卷误记为用户中断。
+    halt = threading.Event()
+    shards, slot_counts = layout
+    active_shards = min(shards, len(tasks))
+    cfg = dict(cfg, _halt_new=halt, slot_shards=shards, _active_shards=active_shards)
     if shards > 1:
         ids_all = [t["task_id"] for t in tasks]
-        groups = [set(ids_all[j::shards]) for j in range(shards)]
+        groups = [set(ids_all[j::shards]) for j in range(active_shards)]
         expanded = []
         for arm, reps in plan:
             for g in groups:
@@ -1355,7 +1364,7 @@ def _execute_slots(cfg, plan, split, out_dir, only, tdir, docker, stop, servers,
 
     def worker(key, arm, reps, port, slot_only=None):  # 槽内异常也要能对账，不能安静地少跑
         try:
-            slot_cfg = dict(cfg, _slots_per_arm=slot_counts[arm], _active_shards=min(shards, len(tasks)))
+            slot_cfg = dict(cfg, _slots_per_arm=slot_counts[arm])
             counts[key] = run_bench.run_slot(slot_cfg, arm, reps, split, tdir, out_dir, port,
                                              only=only if slot_only is None else slot_only, stop=stop)
         except KeyboardInterrupt:
@@ -1833,6 +1842,17 @@ def batch_selection(cfg, tdir, split, batch, only):
     return split, ids if only is None else only & ids
 
 
+def _eligible_plan(tasks, only):
+    """按完整题单检查，不能用 --only 绕过，也不能自动缩小历史计划。"""
+    blocked = sorted(t["task_id"] for t in tasks
+                     if (only is None or t["task_id"] in only) and suites.diagnostic_only(t))
+    if blocked:
+        print(f" {BAD} 题单中有仅供诊断的题，不能预跑校准或正式作答：{', '.join(blocked)}。"
+              "请在独立副本用 v2-core 开始新主测，旧题单可用 report 复核。")
+        return False
+    return True
+
+
 def cmd_pre(a):
     cfg = cfg_load()
     count = cfg.get("pre_repeats", 2)
@@ -1866,6 +1886,8 @@ def cmd_pre(a):
         if _miss:
             print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
             return 2
+    if not _eligible_plan(_pool_tasks, only):
+        return 2
     cfg = gated(cfg, a)
     ok = run_slots(cfg, [(cfg.get("base_arm") or "std", r) for r in split_reps(reps, a.slots or len(reps))], split,
                    os.path.join(ROOT, "runs_pre"), only=only, tasks_dir=tdir)
@@ -1898,7 +1920,7 @@ def cmd_calibrate(a):
         print("外部套件不支持写回内置校准清单，请使用套件自身的选题流程。")
         return 2
     pattern = os.path.join(ROOT, "runs_pre", f"results_{base}_r*.jsonl")
-    # 没有 results 时 calibrate 会「110 题全是 unpiloted」却退出 0，坏题照样进正式跑（审计 P1-3）
+    # 没有 results 时不能把所有题标作 unpiloted 并继续正式跑（审计 P1-3）
     if not glob.glob(pattern):
         print(f" {BAD} runs_pre 里没有 results_{base}_r*.jsonl：先跑 `bench.py pre`，并确认**评分过**"
               "（python bench/bench.py grade --runs runs_pre）。没有预跑结果就没法校准题目、也剔不掉坏题。")
@@ -1964,6 +1986,8 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     """收尾硬校验：这一轮到底跑成了没有。
     只核对本轮计划内的 (臂, 题, 重复) 集合：每个臂计划项是否全部 ok、有无 provider_error/缺失、上游错误率是否达标。
     任一不达标 → 返回 False（不进入 interim，避免拿历史成功记录或残缺数据充数）。"""
+    import request_quality
+
     tdir = tasks_dir or TASKS
     _all = run_bench.load_tasks(tdir, split, grader_cmd=cfg.get("external_grader_cmd"))
     plan_tasks = [t for t in _all if only is None or t["task_id"] in only]
@@ -2050,11 +2074,11 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
             if "log_write_failed" in u and u.get("tag") in plan_tags:
                 ok = False
                 print(f" {BAD} 本轮用量包含补写记录（{os.path.basename(fp)}），须先核对费用")
-            code = "incomplete" if u.get("incomplete") else u.get("status")  # 审计 R-01：上游中途断开也算上游错误
+            code = request_quality.response_status(u)
             st_all[code] += 1
             if u.get("tag") in plan_tags:
                 st_plan[code] += 1
-                if type(code) is int and 200 <= code < 300:
+                if request_quality.successful(code):
                     responded.add(u["tag"])
                     model = u.get("resp_model")
                     observed_models.add(model if isinstance(model, str) and model.strip() else None)
@@ -2083,17 +2107,16 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
         print(f" {BAD} 服务端模型未通过核对：本轮 {sorted(m or '未返回' for m in observed_models)}；期望 {expected or '同一版本'}")
         ok = False
 
-    def failed_http(code):
-        return type(code) is not int or not 200 <= code < 300
-
     if st_plan:
-        tot = sum(st_plan.values()); errs = sum(v for k, v in st_plan.items() if failed_http(k))
-        print(f"   上游（本轮）：{tot} 次请求，非 2xx {errs} 次（{errs/max(tot,1)*100:.1f}%）；" +
+        tot, errs = request_quality.status_counts(st_plan)
+        print(f"   上游（本轮）：{tot} 次请求，非 2xx 或中途断开 {errs} 次（{errs/tot:.2%}）；" +
               "，".join(f"{k}×{v}" for k, v in sorted(st_plan.items(), key=lambda kv: -kv[1])[:4]))
-        ok &= errs == 0 or errs / max(tot, 1) < 0.02
+        if not request_quality.rate_ok(tot, errs):
+            print(f" {BAD} 上游错误率须低于 {request_quality.ERROR_LIMIT_PERCENT}%，本阶段不能用于正式判定。")
+            ok = False
     if st_all and st_all != st_plan:
-        tot_all = sum(st_all.values()); errs_all = sum(v for k, v in st_all.items() if failed_http(k))
-        print(f"   上游（目录累计，不计入本轮门槛）：{tot_all} 次请求，非 2xx {errs_all} 次（{errs_all/max(tot_all,1)*100:.1f}%）；" +
+        tot_all, errs_all = request_quality.status_counts(st_all)
+        print(f"   上游（目录累计，不计入本轮门槛）：{tot_all} 次请求，非 2xx 或中途断开 {errs_all} 次（{errs_all/tot_all:.2%}）；" +
               "，".join(f"{k}×{v}" for k, v in sorted(st_all.items(), key=lambda kv: -kv[1])[:4]))
     gp = os.path.join(out_dir, "_gate.jsonl")
     if os.path.exists(gp):
@@ -2262,6 +2285,8 @@ def cmd_stage(a, which):
         if _miss:
             print(f" {BAD} 这些题号不存在：{', '.join(_miss[:5])}" + ("…" if len(_miss) > 5 else ""))
             return 2
+    if not _eligible_plan(_pool_tasks, only):
+        return 2
     full_ids = only if only is not None else {t["task_id"] for t in _pool_tasks}
     explicit = getattr(a, "only", None)
     if explicit is not None:
@@ -2544,12 +2569,12 @@ def main():
         if name == "pre":
             sp.add_argument("--slots", type=int, default=0, help="并行槽数，默认每个重复一个槽")
         if name in ("stage1", "stage2"):
-            sp.add_argument("--only", nargs="+", help="只跑这些题号（补遍数用），例如 --only code-poly-python-paasio")
+            sp.add_argument("--only", nargs="+", help="只跑这些题号（补遍数用），例如 --only know-mmlupro-10359")
         if run_bench.TEST_ONLY and name == "pre":
             sp.add_argument("--suite", choices=exchange.SUITES, default="agent-mini",
                             help="默认 agent-mini，agent-focus 可补齐到 8 题，agent-v7 独立选跑 4 题")
         elif name in ("pre", "stage1", "stage2", "interim", "report", "snapshot", "pilot-report"):
-            sp.add_argument("--suite", required=name == "pilot-report", help="套件名或题单路径（如 agent-v3-pilot / agent-v3 / agent-challenge / v1-core）")
+            sp.add_argument("--suite", required=name == "pilot-report", help="套件名或题单路径（如 agent-v3-pilot / agent-v3 / agent-challenge / v2-core）")
         if name == "pilot-report":
             sp.add_argument("--experiment", help="选择 runs_pre 里的基准臂实验")
             sp.add_argument("--json", action="store_true", help="输出 JSON，始终只读预跑结果，不改题单")

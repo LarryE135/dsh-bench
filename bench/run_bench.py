@@ -503,6 +503,10 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
     unverified = bool(cfg.get("_unverified"))
     pending = cfg.get("_pending")
     halt = cfg.get("_halt_new")
+    # 固定计划和本次实际启动的分片分别留证。异常记录也参与续跑核对。
+    execution = {"max_parallel": max(1, int(cfg.get("max_parallel", 4))) if GATE is not None else 1,
+                 "slots_per_arm": cfg.get("_slots_per_arm", 1), "slot_shards": cfg.get("slot_shards", 1),
+                 "active_shards": cfg.get("_active_shards", 1)}
     for rep in reps:
         order = tasks[:]; random.Random(f"{cfg['seed']}-order-{rep}").shuffle(order)  # 每轮题序随机，各臂用同一个随机序
         if cfg.get("stagger_arms", True) and order:
@@ -735,8 +739,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                        "retried": retried, "provider_status": prov_code, "provider_msg": prov_msg,
                        "queue_s": round(queue_s, 1), "backoff_s": round(backoff_s, 1), "attempts_wall_s": attempts_wall,
                        "attempt_windows": attempt_windows, "resampled": resampled.get((tid, rep), 0),
-                       "max_parallel": max(1, int(cfg.get("max_parallel", 4))) if GATE is not None else 1,
-                       "slots_per_arm": cfg.get("_slots_per_arm", 1), "slot_shards": cfg.get("_active_shards", 1),
+                       **execution,
                        "unverified": unverified, "plan": cfg.get("_plan")}
                 if paired_info:
                     rec["handoff"] = paired_info
@@ -786,7 +789,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                                   "original_status": status},
                        "tag": rid, "ts": time.time(), "isolation": mode, "host": isolation.host_platform(cfg), "events": {}, "leak_suspect": False,
                        "retried": retried, "provider_status": None, "provider_msg": "",
-                       "unverified": unverified, "plan": cfg.get("_plan"), "resampled": resampled.get((tid, rep), 0)}
+                       **execution, "unverified": unverified, "plan": cfg.get("_plan"), "resampled": resampled.get((tid, rep), 0)}
                 log(f"[{arm_name} r{rep}] {tid:40s} ✘ {failure} rid={rid} {type(ex).__name__}: {str(ex)[:120]}；停止新作答")
                 integrity.append_jsonl(res_path, rec)
                 return n + 1

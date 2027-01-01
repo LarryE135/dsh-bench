@@ -315,16 +315,17 @@ def _role_counts():
     import csv
     with open(ROOT / "manifest" / "manifest.csv", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
-    return {r: sum(x["role"] == r for x in rows) for r in ("main", "reserve", "suite")}
+    return {r: sum(x["role"] == r for x in rows) for r in ("main", "reserve", "diagnostic", "suite")}
 
 
 def test_docs_suite_counts_follow_suite_files():
-    core, full, perm, quick = (_suite_size(n) for n in ("v1-core", "full", "permissive", "quick"))
+    core, full, perm, quick = (_suite_size(n) for n in ("v2-core", "full", "permissive", "quick"))
     roles = _role_counts()
-    assert (core, roles["main"], roles["reserve"]) == (103, 103, 57)  # G-10：know-mmlupro-1706 移到候补
+    assert (core, roles["main"], roles["reserve"], roles["diagnostic"]) == (98, 98, 57, 5)
+    assert _suite_size("v1-core") == core + roles["diagnostic"] == 103
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for frag in (f"`v1-core` {core} 题", f"`permissive` {perm} 题", f"`full` {full} 题", f"`quick` {quick} 题",
-                 f"{roles['main']} v1 主测 + {roles['reserve']} 候补", "知识 7"):
+    for frag in (f"`v2-core` {core} 题", f"`permissive` {perm} 题", f"`full` {full} 题", f"`quick` {quick} 题",
+                 f"{roles['main']} 主测 + {roles['reserve']} 候补", "知识 7", "980 份", "310 份"):
         assert frag in readme, frag
     design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
     assert f"{roles['main']} 道主测 + {roles['reserve']} 道候补" in design

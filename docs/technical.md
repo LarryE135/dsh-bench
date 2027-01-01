@@ -10,7 +10,8 @@ bench.py setup
   ├─ 逐臂导出合成配置，核对 expect 和预设保真，进行启动探针
   └─ 扫描题面和工作区；检查通过且未跳过保真时写当前实验通行证
 
-bench.py stage1 --suite v1-core [--plan | --max-new N]
+bench.py stage1 --suite v2-core [--plan | --max-new N]
+  ├─ 预跑及正式作答先检查完整题单，含 diagnostic 题目时拒绝派发
   ├─ 按完整题单、臂、遍次和 final_stage 构造计划；--only 只限定本次派发
   ├─ 核对路径、版本、通行证、账本与题目指纹；计算已有和待作答份数
   ├─ 超过上限则整批拒绝；--plan 到此结束。无缺口则直接对账或补评
@@ -125,7 +126,7 @@ with open(args.result_file, "x", encoding="utf-8") as f:
 
 ### 3.1 task.json 字段
 
-随包 228 道题（160 候选池 + 10 插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
+随包 228 道题（155 候选池 + 5 仅供诊断 + 10 插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7）的 `task.json` 是**同一套顶层字段 + 题型附加字段**（机器校验见 `bench/check_tasks.py`）。
 注意字段名是 `task_id` / `grader`，不是 `id` / `grade` —— 外部脚本按后者写会直接 KeyError。
 
 | 字段 | 出现范围 | 说明 |
@@ -134,7 +135,7 @@ with open(args.result_file, "x", encoding="utf-8") as f:
 | `dimension` | 全部 | 编程 / 长任务注意力 / 日常办公 / 知识 |
 | `source` / `source_id` | 全部 | 题源与题源内 ID（自建题为 `self`） |
 | `license` | 全部 | 见 `THIRD-PARTY-DATA.md`；非商用与仅研究题在 README 第 10 节单独标注 |
-| `stratum` / `role` | 全部 | 分层（选题用）与 `main` / `reserve` / `suite` |
+| `stratum` / `role` | 全部 | 分层（选题用）与 `main` / `reserve` / `suite` / `diagnostic`（仅供诊断）。校准淘汰的题标为 `dropped` |
 | `grader` | 全部 | 判分器之一，名单由 `bench/grade.py` 的 `GRADERS` 决定（`check_tasks.py` 会打印当前种数） |
 | `prompt` | 全部 | 题面本体（模板变量在 `bench/prompting.py` 里拼） |
 | `timeout_s` | 全部 | 单题墙钟上限（600–2400 秒，取值 600/1200/1500/1800/2400）；超时记 `status=timeout`，按答错进分母（审计 R4） |
@@ -164,7 +165,7 @@ with open(args.result_file, "x", encoding="utf-8") as f:
 1. `doctor` 检查 Python 依赖、DSH、版本、路径和端口。自行检查磁盘空间、账号额度和服务端价表。
 2. `setup` 后核对 `runs/_setup/setup.json`、`profiles.json`、当前批次与通行证。setup 可能联网安装依赖；首次实测请用专用账号。
 3. 先用 `smoke --plan` 检查新增量。批准后再冒烟，逐臂核实交付物、服务端模型、工具和用量；不要仅凭退出码扩跑。
-4. 单题预览：`python bench/bench.py stage1 --suite v1-core --only know-mmlupro-10359 --plan`。付费执行须另行批准，执行后计入正式计划；切勿直接调用底层槽脚本补正式样本。
+4. 用 `python bench/bench.py stage1 --suite v2-core --only know-mmlupro-10359 --plan` 预览单题。付费执行须另行批准，执行后计入正式计划。切勿直接调用底层槽脚本补正式样本。
 5. 查对应运行目录中的 `_map.jsonl` 和 `_logs/<rid>/`。`archive_error` 表示可能已作答但收尾失败；强制终止也可能留下登记无终态。保留原工作目录和日志，从备份恢复，不要当作空格补跑。
 6. 供应商问题先看 `usage_*.jsonl` 与 `_gate.jsonl`。明确的 `provider_error` 可在恢复后按原计划补跑；`timeout`、`exitN` 是有效失败。`retry` 和 `forget` 会改变后续作答范围，不是补评命令。
 7. 评分故障先修复环境或恢复原件，运行 `python bench/bench.py grade --runs runs`。需要替换已出成绩时才加 `--regrade`，可用 `--prefix` 或 `--experiment` 限定范围。损坏账本的抢救和正式放行是两回事，详见[异常恢复](calibration-workflow.md)。

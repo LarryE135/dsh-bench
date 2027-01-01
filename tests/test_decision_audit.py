@@ -8,7 +8,7 @@ import pytest
 
 B = Path(__file__).resolve().parents[1] / 'bench'
 sys.path.insert(0, str(B))
-import provenance, snapshot  # noqa: E402
+import bench, external_suite, provenance, run_bench, scorecard, snapshot  # noqa: E402
 
 
 def dataset(root, *, stop='stage1', repeats=1):
@@ -199,3 +199,205 @@ def test_zero_success_control_has_no_assay_sensitivity(tmp_path, frozen):
     pair = report(tmp_path, cfg, rows, frozen=frozen)
     assert pair['delta_pp'] == 0 and pair['cost_n_items'] == 32
     assert '不下结论' in pair['non_inferior'] and '基准臂无正确' in ' '.join(pair['design_issues'])
+
+
+def card(root, monkeypatch, *, frozen=False, extra=()):
+    args = ['scorecard.py', '--runs', root, '--config', root / 'config.json', '--suite', root / 'suite.json',
+            '--out', root / 'card', '--adjust', 'holm', *extra]
+    if frozen:
+        args.extend(['--baseline', root / 'snap.json'])
+    monkeypatch.setattr(sys, 'argv', list(map(str, args)))
+    monkeypatch.setattr(scorecard, 'plot', lambda *args: None)
+    assert scorecard.main() == 0
+    return json.loads((root / 'card.json').read_bytes())
+
+
+def responses(rows):
+    return [dict(tag=r.get('tag') or r['rid'], status=200, resp_model='m', input_tokens=13, output_tokens=1)
+            for r in rows]
+
+
+def stage_ok(root, cfg, rows, monkeypatch, rep=0):
+    tasks = [{'task_id': f'T{i}'} for i in range(32)]
+    monkeypatch.setattr(run_bench, 'load_tasks', lambda *a, **kw: tasks)
+    monkeypatch.setattr(external_suite, 'task_fingerprint', lambda *a: 'sha')
+    return bench.stage_summary(dict(cfg, _experiment={'id': 'test'}, _plan=rows[0]['plan']),
+                               [(arm, [rep]) for arm in cfg['arms']], str(root))
+
+
+def check_decision(pair, sc, accepted):
+    assert (pair['non_inferior'] == '是') is accepted
+    assert pair['design_issues'] == sc['design_issues'].get('B', [])
+    assert ('B' not in sc['inference_suppressed_arms']) is accepted
+    info = next(iter(sc['result']['delta_info']['B'].values()))
+    for key in ('ci', 'cluster_ci', 'p', 'p_adj'):
+        assert (info[key] is not None) is accepted
+    assert (sc['cost']['B']['value_index'] is not None) is accepted
+
+
+@pytest.mark.parametrize('key', ['max_parallel', 'slots_per_arm', 'slot_shards'])
+@pytest.mark.parametrize('mode', ['mixed', 'cross', 'frozen'])
+def test_known_concurrency_drift_blocks_inference_and_wall(tmp_path, monkeypatch, mode, key):
+    cfg, rows = dataset(tmp_path)
+    for r in rows:
+        r.update(max_parallel=6, slots_per_arm=2, slot_shards=2)
+        if r['arm'] == 'std' and (mode != 'mixed' or r['task_id'] == 'T0'):
+            # 同一实验标识也可能发生漂移。旧记录的嵌套字段应随快照保留。
+            del r[key]
+            r['concurrency'] = {key: 1}
+    frozen = mode == 'frozen'
+    pair = report(tmp_path, cfg, rows, frozen=frozen)
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), False)
+    assert key in ' '.join(pair['design_issues'])
+    assert pair['wall_n_items'] == 0 and pair['wall_ratio'] is None and pair['wall_display'] == '不可比'
+    assert pair['cost_n_items'] == 32 and pair['delta_pp'] == 0
+
+
+def test_unknown_concurrency_and_partial_shards_are_not_conflicts(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    cfg.update(max_parallel=99, slot_shards=99)
+    for i, r in enumerate(rows):
+        r.update(slot_shards=2, slots_per_arm=2, active_shards=1 if i < 7 else 2)
+        if r['arm'] == 'B' and i > 1:
+            r['max_parallel'] = 6
+    pair = report(tmp_path, cfg, rows, frozen=True)
+    sc = card(tmp_path, monkeypatch, frozen=True)
+    check_decision(pair, sc, True)
+    assert pair['wall_n_items'] == 32 and pair['wall_ratio'] == 1
+    meta = json.loads((tmp_path / 'report.json').read_bytes())['meta']
+    assert meta['run_conditions'] == sc['run_conditions']
+    assert meta['run_conditions']['std']['max_parallel']['value'] == '未记录'
+    assert meta['run_conditions']['B']['max_parallel']['value'] == '6'
+    for notes in (meta['warnings'], sc['notes']):
+        assert any('max_parallel 1/32' in n for n in notes)
+        assert not any('不可比' in n for n in notes)
+
+
+@pytest.mark.parametrize('total, errors, accepted', [(65, 1, True), (101, 2, True), (100, 2, False), (66, 2, False)])
+def test_stage_request_threshold_counts_retries_only_for_selected_answers(
+        tmp_path, monkeypatch, capsys, total, errors, accepted):
+    cfg, rows = dataset(tmp_path)
+    rows[0]['tag'] = 'explicit'
+    ok = responses(rows)
+    # 失败后的同一份答卷重试成功。1/65 是合格对照，不能改成逐臂算 1/33。
+    usage = [dict(tag=u['tag'], status=503) for u in ok[:errors]] + ok + [ok[0]] * (total - errors - len(ok))
+    # 旧实验、被替代的失败答卷、题单外任务、显式 tag 对应的同名 rid 都不在本次范围。
+    rows.extend([dict(rows[1], rid='history', experiment={'id': 'old'}),
+                 dict(rows[1], rid='superseded', ts=0, status='provider_error', graded=False),
+                 dict(rows[1], rid='unselected', task_id='extra')])
+    for tag in ('history', 'superseded', 'unselected', rows[0]['rid']):
+        usage.extend([dict(tag=tag, status=503 if accepted else 200)] * 100)
+    extra = ('--experiment', 'test')
+    pair = report(tmp_path, cfg, rows, usage=usage, extra=extra)
+    assert stage_ok(tmp_path, cfg, rows, monkeypatch) is accepted
+    assert f'{errors / total:.2%}' in capsys.readouterr().out
+    assert '分臂汇总用于诊断' in (tmp_path / 'report.md').read_text(encoding='utf-8')
+    check_decision(pair, card(tmp_path, monkeypatch, extra=extra), accepted)
+    if not accepted:
+        assert any(f'{errors}/{total}' in issue and '2%' in issue for issue in pair['design_issues'])
+
+
+@pytest.mark.parametrize('rep', [0, 1])
+def test_healthy_stage_cannot_dilute_incomplete_responses(tmp_path, monkeypatch, rep):
+    cfg, rows = dataset(tmp_path, stop='stage2', repeats=2)
+    ok = responses(rows)
+    # 两阶段合算仅 2/130，但其中一阶段为 2/66。断流即使已返回 200 也算错误。
+    usage = [dict(ok[rep], incomplete=True), dict(ok[rep + 2], status=429)] + ok
+    pair = report(tmp_path, cfg, rows, usage=usage)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch, rep)
+    assert stage_ok(tmp_path, cfg, rows, monkeypatch, 1 - rep)
+    check_decision(pair, card(tmp_path, monkeypatch), False)
+    assert any(f'stage{rep + 1}' in issue and '2/66' in issue for issue in pair['design_issues'])
+
+
+@pytest.mark.parametrize('bad_arm', ['std', 'B'])
+def test_frozen_request_quality_is_separate_for_different_experiments(tmp_path, monkeypatch, bad_arm):
+    cfg, rows = dataset(tmp_path)
+    for r in rows:
+        if r['arm'] == 'std':
+            r['experiment']['id'] = 'original'
+    bad = next(r for r in rows if r['arm'] == bad_arm)
+    usage = [dict(tag=bad['rid'], status=503)] + responses(rows)
+    pair = report(tmp_path, cfg, rows, frozen=True, usage=usage)
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), False)
+    assert any(bad['experiment']['id'] in issue and '1/33' in issue for issue in pair['design_issues'])
+
+
+@pytest.mark.parametrize('unrelated', ['unplanned', 'different_stage'])
+def test_unrelated_arm_cannot_block_clean_comparison(tmp_path, monkeypatch, unrelated):
+    cfg, rows = dataset(tmp_path)
+    for r in rows:
+        r['max_parallel'] = 6
+    other = [dict(r, arm='C', rid='C-' + r['rid'], max_parallel=1) for r in rows if r['arm'] == 'B']
+    if unrelated == 'different_stage':
+        cfg['final_stage'] = 'stage2'
+        cfg['arms']['C'] = {}
+        cfg['stages']['stage1']['arms'] = ['std', 'B']
+        cfg['stages']['stage2']['arms'] = ['C']
+        stamp = provenance.plan_stamp(cfg, [r['task_id'] for r in rows])
+        for r in rows + other:
+            r.update(plan=stamp, rep=1 if r['arm'] == 'C' else 0)
+    usage = responses(rows + other) + [dict(tag=other[0]['rid'], status=503)] * 4
+    pair = report(tmp_path, cfg, rows + other, usage=usage)
+    sc = card(tmp_path, monkeypatch)
+    check_decision(pair, sc, True)
+    assert pair['wall_n_items'] == 32 and 'C' in sc['inference_suppressed_arms']
+
+
+@pytest.mark.parametrize('retry_arm, extra, accepted', [('C', 0, False), ('B', 3, True)])
+def test_all_planned_arms_share_stage_request_threshold(tmp_path, monkeypatch, retry_arm, extra, accepted):
+    cfg, rows = dataset(tmp_path)
+    cfg['arms']['C'] = {}
+    rows += [dict(r, arm='C', rid='C-' + r['rid']) for r in rows if r['arm'] == 'B']
+    stamp = provenance.plan_stamp(cfg, [r['task_id'] for r in rows])
+    for r in rows:
+        r.update(plan=stamp, max_parallel=1 if r['arm'] == 'C' else 6)
+    ok = responses(rows)
+    tag = next(r['rid'] for r in rows if r['arm'] == retry_arm)
+    # 同计划的第三臂参与阶段请求对账，但该臂的并发差异不能污染 B 的墙钟比较。
+    usage = [dict(tag=tag, status=503)] * 2 + ok + [ok[-1]] * extra
+    pair = report(tmp_path, cfg, rows, usage=usage)
+    assert stage_ok(tmp_path, cfg, rows, monkeypatch) is accepted
+    check_decision(pair, card(tmp_path, monkeypatch), accepted)
+    assert pair['wall_n_items'] == 32
+
+
+def test_unknown_http_status_and_numeric_lookalike_do_not_count_as_2xx(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    ok = responses(rows)
+    usage = ok + [dict(ok[0], status=200.0), dict(ok[1], status=None)]
+    pair = report(tmp_path, cfg, rows, usage=usage)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
+    check_decision(pair, card(tmp_path, monkeypatch), False)
+    assert any('2/66' in issue for issue in pair['design_issues'])
+
+
+def test_legacy_snapshot_without_request_counters_still_loads(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    report(tmp_path, cfg, rows, frozen=True)
+    path = tmp_path / 'snap.json'
+    frozen = json.loads(path.read_bytes())
+    for r in frozen['records']:
+        r['usage'].pop('requests')
+    path.write_text(json.dumps(frozen), encoding='utf-8')
+    pair = report(tmp_path, cfg, [r for r in rows if r['arm'] == 'B'], extra=('--baseline', str(path)))
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), True)
+
+
+@pytest.mark.parametrize('fault', ['concurrency', 'upstream'])
+def test_single_arm_card_checks_observed_conditions(tmp_path, monkeypatch, fault):
+    cfg, rows = dataset(tmp_path)
+    rows = [r for r in rows if r['arm'] == 'std']
+    for r in rows:
+        r['max_parallel'] = 6
+    usage = responses(rows)
+    if fault == 'concurrency':
+        rows[0]['max_parallel'] = 1
+    else:
+        usage.insert(0, dict(usage[0], status=503))
+    (tmp_path / 'config.json').write_text(json.dumps(cfg))
+    for name, data in [('results_x', rows), ('usage_x', usage)]:
+        (tmp_path / f'{name}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in data))
+    sc = card(tmp_path, monkeypatch)
+    assert 'std' in sc['inference_suppressed_arms']
+    assert all(ci is None for ci in sc['result']['ci']['std'].values())

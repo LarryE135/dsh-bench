@@ -204,7 +204,7 @@ def test_calibrated_power_only_uses_selected_items(tmp_path):
     cli('calibrate', *args, expected=2)
 
 
-@pytest.mark.parametrize('batch, expected', [('base', 87), ('hard2', 16), ('plugin_v1', 10)])
+@pytest.mark.parametrize('batch, expected', [('base', 82), ('hard2', 16), ('plugin_v1', 10)])
 def test_real_batch_selection_before_network(monkeypatch, batch, expected):
     cfg = json.loads((ROOT / 'config.example.json').read_text(encoding='utf-8'))
     monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
@@ -220,6 +220,7 @@ def test_real_batch_selection_before_network(monkeypatch, batch, expected):
     args = SimpleNamespace(batch=batch, no_gate=True)
     assert bench.cmd_stage(args, 'stage1') == 1
     assert len(selected) == expected
+    assert not (set(selected) & suites.DIAGNOSTIC_ONLY)
 
 
 def test_duplicate_identifiers_rejected(tmp_path):

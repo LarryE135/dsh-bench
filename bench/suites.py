@@ -9,11 +9,11 @@
   - agent-v4（8 题）：每维度 2 题的高难边界与两轮衔接挑战套（含 3 道两轮交付与多模块并发工程题）；
   - agent-v3-pilot / agent-v3 / agent-challenge（8 / 18 / 32 题）覆盖多阶段交付与历史回归；
   - agent-pilot / agent-hard（8 / 32 题）：新一代工具任务的基准臂预跑与固定对照；
-  - v1-core（103 题）：DSH-Bench v1.1 主测（know-mmlupro-1706 因标准答案过时移到候补，审计 G-10）；
+  - v2-core（98 题）：当前主测。v1-core（103 题）保留原题号和顺序，供历史复核；
   - quick（24 题）：覆盖原有 10 个能力轴，15–25 分钟快速回归（适合插件 PR 迭代）；
   - plugin-stress（10 题）：零污染自建多文件工程与高频管线压测；
-  - permissive（90 题）：排除 LCB 仅限研究题，100% 商业友好；
-  - full（113 题）：v1-core + plugin-stress 全量主测。
+  - permissive（85 题）：排除 LCB 仅限研究题；
+  - full（108 题）：v2-core + plugin-stress 全量主测。
 """
 import collections
 import hashlib
@@ -30,6 +30,22 @@ for _s in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SUITES_DIR = os.path.join(ROOT, "suites")
+# 设计阶段的模拟样本数也供精简包使用。精简包不含完整的主测题单。
+DEFAULT_CORE_SIZE = 98
+
+# G-F01/G-F02：这五题即使答对也无法通过判分隔离。旧题库和早期账本可能没有
+# diagnostic 角色或 high_trust 标记，按题号也要拦截，不能靠重评或重抽取得资格。
+DIAGNOSTIC_ONLY = frozenset({
+    "code-poly-javascript-promises",
+    "code-poly-python-dot-dsl",
+    "code-poly-python-grep",
+    "code-poly-python-paasio",
+    "code-poly-python-pov",
+})
+
+
+def diagnostic_only(task):
+    return task.get("role") == "diagnostic" or task.get("task_id") in DIAGNOSTIC_ONLY
 
 
 def cluster_of(task_id, task_meta=None):
@@ -114,9 +130,12 @@ def summarize_suites(root=ROOT):
             lic = str(t.get("license", "?"))
             lics["仅限研究(LCB)" if "仅限" in lic else ("CC0 自建" if "CC0" in lic else lic.split("（")[0])] += 1
             clusters.add(cluster_of(tid, t))
+        description = s.get("description") or ""
+        if s["task_set"] & DIAGNOSTIC_ONLY:
+            description = "仅供历史复核，含诊断题。新主测请用 v2-core。" + description
         out.append({
             "name": s.get("name") or os.path.splitext(fn)[0],
-            "description": s.get("description") or "",
+            "description": description,
             "n_tasks": len(s["task_ids"]),
             "n_clusters": len(clusters),
             "dims": dict(dims),

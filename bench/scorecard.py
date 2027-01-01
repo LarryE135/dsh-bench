@@ -17,7 +17,7 @@
      简单题权重 0.5（仍计分，作防退化底座），最难题 1.5。
   3. 轴分区间：在轴内对“题”做 bootstrap（2000 次），取 --conf 水平的分位。
   4. 维度分 = 该维度下各轴分的等权平均；综合分 = 本次有题的内置维度分的等权平均（不按题数加权）。
-     完整 v1-core 覆盖 4 个内置维度时每维各 25%；某批题只覆盖部分内置维度时，只在有题的维度间等权
+     完整 v2-core 覆盖 4 个内置维度时每维各 25%；某批题只覆盖部分内置维度时，只在有题的维度间等权
      （例如 plugin-stress 只有「编程」「日常办公」两维时各 50%），没有题的维度不参与、也不按 0 计。
      --suite-dir 挂载的外部套件单列一行，不并入综合分（只有外部套件、没有内置维度时，综合分就是外部套件分）。
   5. 相对标准：Δ轴分 = A(k,臂) − A(k,标准)，用“配对” bootstrap（同一批题同时重抽）给题级区间，另给按独立题簇重抽的簇级区间；
@@ -417,7 +417,7 @@ def main():
         ap.error("--conf 必须在 0 和 1 之间")
     if a.weighting == "difficulty" and not a.pre:
         ap.error("--weighting difficulty 需要 --pre <预跑结果目录>（用标准臂预跑的每题答对率算难度权重）")
-    import analyze, integrity
+    import analyze, integrity, provenance
     config = {} if a.demo else analyze.read_config(a.config)
     if a.base is None:
         a.base = config.get("base_arm") or "std"
@@ -432,6 +432,7 @@ def main():
     covered_items = {}
     misaligned_arms = set()
     design_blocks = {}
+    run_conditions = {}
     family = set()
     score_conflicts, evidence_conflicts = [], []
     notes = []
@@ -461,6 +462,8 @@ def main():
                 print(price_note)
             loaded[a.base] = snap_v
         loaded = {arm: rows for arm, rows in loaded.items() if rows}
+        run_conditions, condition_notes = analyze.run_conditions(loaded)
+        notes.extend(condition_notes)
         shared = analyze.compatible_items(*loaded.values())
         clusters = analyze.paired_clusters(shared, *loaded.values())
         if any(len({k[:2] for k in rows}) != len(shared) for rows in loaded.values()):
@@ -475,6 +478,7 @@ def main():
         if len(models - {None}) > 1:
             raise SystemExit("评分卡包含多个模型，请分批生成")
         requested = analyze.requested_items(a.suite, a.batch, a.suite_dir, a.config)
+        plan = provenance.plan_stamp(config, requested)
         excluded = defaultdict(list)
         if a.baseline:
             excluded[a.base].extend(r for row in snap_meta.get("excluded", []) if (r := scope(row)) is not None)
@@ -491,6 +495,8 @@ def main():
         elif len(loaded) == 1:
             import outcomes as _outcomes
             single_issues = _outcomes.quality_issues(B.values())
+            wall_issues, request_issues = analyze.comparison_conditions(loaded)
+            single_issues.extend(wall_issues + request_issues)
             hosts_b = {r.get("host") or "unknown" for r in B.values()}
             if len(hosts_b - {"unknown"}) > 1:
                 single_issues.append("单臂记录混合了多个平台")
@@ -513,8 +519,9 @@ def main():
                                                   a.baseline, excluded)
             hosts_a = {r.get("host") or "unknown" for r in A.values()}
             hosts_b = {r.get("host") or "unknown" for r in B.values()}
+            checks = analyze.comparison_conditions({arm: A, a.base: B}, pair_common, stage_records=loaded, plan=plan)
             issues = analyze.design_issues(A, B, pair_common, requested, hosts_a, hosts_b,
-                                           config, arm, a.base, a.baseline, excluded) + pair_gaps
+                                           config, arm, a.base, a.baseline, excluded, checks=checks) + pair_gaps
             if len(common_set) < len(pair_common):
                 issues.append(
                     f"受其他臂覆盖不全影响，评分卡全臂共同题仅覆盖本配对 {len(common_set)}/{len(pair_common)} 题，"
@@ -686,6 +693,7 @@ def main():
         _an.dump_json({"result": res, "cost": cost, "weighting": a.weighting, "notes": notes,
                        "score_conflicts": score_conflicts, "evidence_conflicts": evidence_conflicts,
                        "inference_suppressed_arms": sorted(suppressed_inference), "design_issues": design_blocks,
+                       "run_conditions": run_conditions,
                        "comparison_arms": sorted(family),
                        "adjust": a.adjust, "adjust_label": ADJUST_LABEL[a.adjust], "conf": a.conf, "margin": a.margin,
                        "reading_note": READING_NOTE}, f, indent=1)
