@@ -749,13 +749,20 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                 prefix = (pr.get("config") or {}).get("prefix")
                 prompt = drows.get("system-prompt", {})
                 sp = prompt.get("config", {})
-                default = persona_prefix if omits_default_prefix(dsh_version) else None
+                base = ((factory or {}).get("system-prompt") or {}).get("config") or {}
+                if suffix is None:
+                    suffix = base.get("personaSuffix", "")
                 ok = prompt.get("disabled", False) is False and isinstance(sp, dict)
-                if ok and suffix is not None:
+                if ok:
                     actual = sp.get("personaSuffix", "")
                     ok = isinstance(actual, str) and isinstance(suffix, str) and actual.strip() == suffix.strip()
-                if ok and prefix is not None:
-                    ok = sp.get("personaPrefix", default) == prefix
+                if ok and prefix is None:
+                    ok = "personaPrefix" not in sp or sp["personaPrefix"] == base.get("personaPrefix", persona_prefix)
+                elif ok and "personaPrefix" not in sp and omits_default_prefix(dsh_version):
+                    # 和转换器一致，旧版只省略去除首尾空白后等于默认值的前缀。
+                    ok = isinstance(prefix, str) and prefix.strip() == persona_prefix
+                elif ok:
+                    ok = isinstance(prefix, str) and sp.get("personaPrefix") == prefix
                 buckets["translated" if ok else "mismatch"].append(
                     ("persona", EQUIV["persona"] if ok else "personaSuffix/personaPrefix 与预设不一致"))
                 continue

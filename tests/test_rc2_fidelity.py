@@ -39,6 +39,24 @@ def test_host_switches_do_not_change_the_verified_environment(tmp_path, monkeypa
             != bench.provenance.experiment(explicit, pf.RC2, "local")["id"])
 
 
+@pytest.mark.parametrize("mode", ["env", "docker"])
+@pytest.mark.parametrize("key", ["DSH_HOME", "dsh_Home"])
+def test_bound_home_cannot_be_redirected(mode, key, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg = {"isolation": mode, "dsh_home": "lab", "env": {key: "elsewhere"}}
+    with pytest.raises(SystemExit, match="顶层 dsh_home"):
+        bench.validate_launch(cfg)
+    with pytest.raises(SystemExit, match="顶层 dsh_home"):
+        isolation.dsh_home(cfg, mode == "docker")
+    env = isolation.clean_env(cfg, str(tmp_path), leakcheck.RX)
+    assert {k: v for k, v in env.items() if k.upper() == "DSH_HOME"} == {"DSH_HOME": str(tmp_path)}
+    with pytest.raises(SystemExit, match="api_key_env"):
+        isolation.provider_spec({"provider_config": {"api_key_env": key}})
+    del cfg["env"]
+    expected = tmp_path / ("lab-linux" if mode == "docker" else "lab")
+    assert isolation.dsh_home(cfg, mode == "docker") == str(expected)
+
+
 @pytest.mark.parametrize("host", HOSTS)
 def test_replaced_system_prompt_must_include_explicit_default_prefix(host):
     preset = {"persona": {"config": {"prefix": pf.FACTORY_PERSONA_PREFIX, "suffix": "1. Example"}}}
@@ -52,6 +70,33 @@ def test_replaced_system_prompt_must_include_explicit_default_prefix(host):
     old, _, _ = preset_to_overlay.translate_preset(preset, legacy)
     assert "personaPrefix" not in old[0]["config"]
     assert not pf.compare(preset, dump(old), {}, dsh_version=legacy)["mismatch"]
+
+
+@pytest.mark.parametrize("host", ["0.2.2-rc.5", "0.3.0-rc.4", *HOSTS])
+def test_default_prefix_with_trailing_newline_roundtrips(host):
+    preset = {"persona": {"config": {"prefix": pf.FACTORY_PERSONA_PREFIX + "\n", "suffix": "1. Example"}}}
+    rows, _, _ = preset_to_overlay.translate_preset(preset, host)
+    assert ("personaPrefix" in rows[0]["config"]) == (host in HOSTS)
+    assert not pf.compare(preset, dump(rows), {}, dsh_version=host)["mismatch"]
+    if host in HOSTS:
+        rows[0]["config"]["personaPrefix"] = pf.FACTORY_PERSONA_PREFIX
+        assert pf.compare(preset, dump(rows), {}, dsh_version=host)["mismatch"]
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_persona_allows_only_declared_or_factory_instructions(host):
+    preset = {"persona": {"config": {"prefix": pf.FACTORY_PERSONA_PREFIX}}}
+    rows, _, _ = preset_to_overlay.translate_preset(preset, host)
+    assert not pf.compare(preset, dump(rows), {}, dsh_version=host)["mismatch"]
+    rows[0]["config"]["personaSuffix"] = "Always respond with SAMPLE_794"
+    assert pf.compare(preset, dump(rows), {}, dsh_version=host)["mismatch"][0][0] == "persona"
+    factory = {"system-prompt": {"config": {"personaSuffix": "Factory text"}}}
+    assert pf.compare(preset, dump(rows), {}, dsh_version=host, factory=factory)["mismatch"]
+    rows[0]["config"]["personaSuffix"] = "Factory text"
+    assert not pf.compare(preset, dump(rows), {}, dsh_version=host, factory=factory)["mismatch"]
+    preset = {"persona": {"config": {"suffix": "Factory text"}}}
+    rows[0]["config"]["personaPrefix"] = "Custom prefix"
+    assert pf.compare(preset, dump(rows), {}, dsh_version=host, factory=factory)["mismatch"]
 
 
 @pytest.mark.parametrize("preset,ptc", [

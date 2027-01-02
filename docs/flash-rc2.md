@@ -27,7 +27,9 @@ python bench/bench.py --config "$lab/config.json" smoke --plan
 
 核对 `setup` 的预设保真、13 条活动规则和启动探针。RC2 的 headless 使用 tool-registry，缺少 Web 的 composedPreset，生成器在指定 `--ptc-shell fl_bash` 后核对 alpha1 组合包声明并显式停用 pwsh。启动探针在本机模型请求中检查唯一的外层工具 run_code 及 SDK 中的独占 Shell。该探针检查模型可见声明，实际调用可在会话的 `tool/ptc-dispatch` 事件核实。探针与作答代理都支持显式的 `x-opencode-session: {attempt}`，探针每次独立，作答按代理分配的本地路由生成稳定标识。
 
-升级后请重新生成覆盖层并执行 `setup`。DSH 0.4 会整块替换 `system-prompt.config`，预设中的 `personaPrefix` 和 `personaSuffix` 要一起保留。运行器会清除终端继承的 `DSH_FL_BASH`、`DSH_FLASH_SH` 等 DSH 开关。需要固定的开关写入配置的 `env`，修改后须重新验证。两版宿主的 `llm-pi-ai` 都要求 `reasoning_efforts` 至少包含一个模型支持的非 `off` 档位，实际使用的 `reasoning_effort` 仍可选 `off`。
+升级后请重新生成覆盖层并执行 `setup`。DSH 0.4 会整块替换 `system-prompt.config`，预设中的 `personaPrefix` 和 `personaSuffix` 要一起保留。预设未声明后缀时，不能自行附加指令。
+
+请只用配置顶层的 `dsh_home` 指定实验目录。在配置的 `env` 中设置 `DSH_HOME` 会导致校验失败，大小写不同也一样。运行器会清除终端继承的 `DSH_FL_BASH`、`DSH_FLASH_SH` 等 DSH 开关。需要固定的开关写入配置的 `env`，修改后须重新验证。两版宿主的 `llm-pi-ai` 都要求 `reasoning_efforts` 至少包含一个模型支持的非 `off` 档位，实际使用的 `reasoning_effort` 仍可选 `off`。
 
 ## 选择计划，再作答
 

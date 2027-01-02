@@ -145,6 +145,8 @@ def provider_spec(cfg):
         # 若只覆盖了 api_base_path 而未覆盖 probe_path，OpenAI 兼容探针路径自动跟随
         if pconf.get("api_base_path") is not None and pconf.get("probe_path") is None and spec["protocol"] == "openai":
             spec["probe_path"] = spec["api_base_path"].rstrip("/") + "/chat/completions"
+    if spec["api_key_env"].upper() == "DSH_HOME":
+        raise SystemExit("provider_config.api_key_env 不能使用保留变量 DSH_HOME")
     return spec
 
 
@@ -189,7 +191,13 @@ def state_root(cfg):
 
 
 def dsh_home(cfg, docker=False):
-    base = os.path.expanduser(cfg.get("dsh_home") or os.path.join("~", ".local", "share", "wh"))
+    extra = cfg.get("env")
+    if extra is not None and not isinstance(extra, dict):
+        raise SystemExit("env 必须是环境变量名到值的映射")
+    if any(k.upper() == "DSH_HOME" for k in (extra or {})):
+        raise SystemExit("env 不能覆盖 DSH_HOME，请使用顶层 dsh_home")
+    # 每题的进程都在不同的工作目录中启动，必须和签发通行证时指向同一目录。
+    base = os.path.abspath(os.path.expanduser(cfg.get("dsh_home") or os.path.join("~", ".local", "share", "wh")))
     return base + ("-linux" if docker else "")
 
 
@@ -367,7 +375,7 @@ def clean_env(cfg, home, rx):
     env["DSH_HOME"] = home
     env["DSH_PERMISSION_MODE"] = cfg.get("permission_mode", "danger-full-access")
     env["DSH_TELEMETRY_MODE"] = "DISABLED"
-    env.update({k: str(v) for k, v in (cfg.get("env") or {}).items()})
+    env.update({k: str(v) for k, v in (cfg.get("env") or {}).items() if k.upper() != "DSH_HOME"})
     for pk in [k for k in env if is_private_env(k)]:
         env.pop(pk, None)
     extra = (active_key,) if active_key != "DEEPSEEK_API_KEY" else ()

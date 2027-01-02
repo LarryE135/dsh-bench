@@ -138,6 +138,7 @@ def validate_launch(cfg):
     if cfg.get("isolation", "env") not in ("env", "docker"):
         raise SystemExit("isolation 只能是 env 或 docker")
     isolation.home_mount_mode(cfg)
+    isolation.dsh_home(cfg, cfg.get("isolation") == "docker")
     if str(cfg.get("grading", "after")).lower() not in ("after", "manual", "inline"):
         raise SystemExit("grading 只能是 after、manual 或 inline")
     arms = cfg.get("arms")
@@ -602,7 +603,7 @@ def setup_binding(cfg):
 
 
 def _policy_from_binding(b):
-    return provenance.digest(["local-probe-v3", b["expect"], {
+    return provenance.digest(["local-probe-v4", b["expect"], {
         "suite_digest": b["suite_digest"], "allow_sha256": b["allow_sha256"],
         "profile_content": b["profile_content"], "docker_home_mount": b["docker_home_mount"],
         "preset_source": b["preset_source"]}])
