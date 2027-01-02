@@ -618,7 +618,7 @@ def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, 
         if baseline and name == base:
             if any(not provenance.matches_baseline(r.get("plan"), plan, arm) for r in rows):
                 issues.append("冻结基线缺少原计划或与当前对照设计不一致")
-        elif any(r.get("plan") != plan for r in rows):
+        elif any(provenance.digest(r.get("plan")) != provenance.digest(plan) for r in rows):
             issues.append(f"{name} 缺少原计划或题单、阶段、候选臂、模型或界限已更改")
         if any(r.get("model") != plan["model"] or (r.get("experiment") or {}).get("model") != plan["model"]
                or ((r.get("experiment") or {}).get("model_version_expected") or None) != plan["model_version_expected"]
@@ -746,6 +746,8 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         other_hosts = [r for r in filtered_hosts.get((outcomes.attempt_key(row), vkey[2]), ())
                        if r.get("host") != row.get("host") and outcomes.stamp(r) == outcomes.stamp(row)]
         if len(rs) == 1 and not other_hosts:
+            if row.get("evidence_conflict"):
+                EVIDENCE_CONFLICTS.append(conflict_info(row))
             continue
         # 所有同戳并列都按整条记录稳定选取展示行，不能只在评分冲突时稳定。
         display = _SEEN[vkey] = dict(min(rs, key=canonical_row))
@@ -1802,8 +1804,9 @@ def main():
     for conflict in EVIDENCE_CONFLICTS:
         disputed = [key for key in conflict["kinds"] if key not in ("用量归属", "耗时证据")]
         if disputed:
+            source = "同一原始作答副本" if conflict.get("source") == "attempts" else "并列最新记录"
             w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）"
-                 f"并列最新记录的证据冲突：{'、'.join(disputed)}，相关对照不作正式判定。")
+                 f"{source}的证据冲突：{'、'.join(disputed)}，相关对照不作正式判定。")
             report_data["meta"]["warnings"].append(w)
             L.append(f"> ⚠ {w}\n")
         if "用量归属" in conflict["kinds"]:

@@ -1251,7 +1251,7 @@ def pending_grid(cfg, plan, tasks, tdir, out_dir):
             return False
         # 检查同一实验所有阶段（而非只检查本次 --only 选中的格），避免改终点后付费续跑。
         if cfg.get("_plan") and r.get("status") != "dry":
-            if r.get("plan") != cfg["_plan"]:
+            if provenance.digest(r.get("plan")) != provenance.digest(cfg["_plan"]):
                 raise SystemExit("已有答卷与当前正式计划不一致或缺少计划记录。请恢复原配置和题单，或改用独立副本。")
             if r.get("host") != host:
                 raise SystemExit("已有正式作答的平台未知或不同，请分目录运行。")
@@ -2073,9 +2073,15 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
     # 上游错误率：按本轮计划项选定的运行 tag/rid 过滤计入门槛；目录历史累计单独展示，避免历史 503 误伤本轮
     plan_tags = set()
     for k in sorted(want_keys & recs.keys()):
-        disputed = recs[k].get("evidence_disputed", ())
+        row = recs[k]
+        disputed = set(row.get("evidence_disputed", ())) | set(row.get("design_conflicts", ()))
+        if cfg.get("_plan"):
+            plan_stamp = row.get("plan")
+            if (provenance.digest(plan_stamp) != provenance.digest(cfg["_plan"])
+                    or request_quality.stage_for(k[0], row) is None):
+                disputed.add("plan")
         if disputed:
-            print(f" {BAD} {k} 并列最新记录的证据冲突：{'、'.join(disputed)}，不能用于正式判定。")
+            print(f" {BAD} {k} 作答证据冲突：{'、'.join(sorted(disputed))}，不能用于正式判定。")
             ok = False
         tag = outcomes.usage_tag(recs[k])
         if tag and "tag" not in disputed:
@@ -2457,25 +2463,21 @@ def cmd_snapshot(a):
 
 
 def cmd_status(a):
-    cfg = cfg_load()
     for d in ("runs_smoke", "runs_pre", "runs"):
         p = os.path.join(ROOT, d)
         if not os.path.isdir(p):
             continue
-        cnt = {}; rids = set()
-        for f in glob.glob(os.path.join(p, "results_*.jsonl")):
-            for r in integrity.iter_jsonl(f):  # 截断的行跳过，别让 status 整个崩掉（审计 P2-1 / R-06）
-                if r.get("rid"):
-                    rids.add(r["rid"])
-                c = cnt.setdefault(r["arm"], [0, 0, 0, 0]); c[0] += 1
-                c[1] += int(outcomes.usable(r) and outcomes.normalize(r)["pass"])
-                c[2] += bool(r.get("leak_suspect"))
-                c[3] += r["status"] == "leak_blocked"
+        cnt = {}
         pend = 0
-        for f in glob.glob(os.path.join(p, "attempts_*.jsonl")):
-            for r in integrity.iter_jsonl(f):
-                if r.get("rid") not in rids:
-                    pend += 1
+        for r in outcomes.ledger_rows(p):
+            if r.get("grade_status") == "pending":
+                pend += 1
+                continue
+            c = cnt.setdefault(r["arm"], [0, 0, 0, 0])
+            c[0] += 1
+            c[1] += int(outcomes.usable(r) and outcomes.normalize(r)["pass"])
+            c[2] += bool(r.get("leak_suspect"))
+            c[3] += r.get("status") == "leak_blocked"
         if pend:
             print(f"{d}: 还有 {pend} 份答卷待评分（python bench/bench.py grade）")
         print(f"{d}: " + "；".join(f"{k} 已跑 {v[0]} 次、对 {v[1]}" + (f"、疑似偷看 {v[2]}" if v[2] else "") +

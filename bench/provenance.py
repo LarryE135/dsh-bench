@@ -167,8 +167,15 @@ def matches_baseline(stamp, plan, arm):
     """冻结后可更换候选臂，但不能改变基准、题单、界限或该对照的遍次。"""
     if not isinstance(stamp, dict) or not isinstance(stamp.get("schedule"), dict):
         return False
-    return (dict(stamp, schedule=None) == dict(plan, schedule=None)
-            and stamp["schedule"].get(plan["base"]) == plan["schedule"].get(arm))
+    return (digest(dict(stamp, schedule=None)) == digest(dict(plan, schedule=None))
+            and digest(stamp["schedule"].get(plan["base"])) == digest(plan["schedule"].get(arm)))
+
+
+def condition_values(row, key):
+    for src in (row, row.get("experiment"), row.get("run_conditions"), row.get("concurrency")):
+        if isinstance(src, dict) and src.get(key) not in (None, ""):
+            yield src[key]
+    yield from row.get("concurrency_conflicts", {}).get(key, ())
 
 
 def execution_conflicts(records, experiment_id_, cfg, slot_counts, configured_shards):
@@ -186,14 +193,17 @@ def execution_conflicts(records, experiment_id_, cfg, slot_counts, configured_sh
         if experiment_id(rec) != experiment_id_:
             continue
         arm = rec.get("arm")
-        for key, value in want.items():
-            got = rec.get(key)
-            if got is not None and got != value:
-                out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}")
+        expected = dict(want)
         if arm in slot_counts:
-            got = rec.get("slots_per_arm")
-            if got is not None and got != slot_counts[arm]:
-                out.append(f"{arm}: slots_per_arm 原为 {got!r}，本次为 {slot_counts[arm]!r}")
+            expected["slots_per_arm"] = slot_counts[arm]
+        for key, value in expected.items():
+            for got in condition_values(rec, key):
+                if str(got) == str(value):
+                    continue
+                note = ""
+                if key == "slot_shards" and "active_shards" not in rec:
+                    note = "（旧记录可能只保存实际活跃分片数，无法确认配置，请核实原配置，勿据此调整并发）"
+                out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}{note}")
     return sorted(set(out))
 
 

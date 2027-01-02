@@ -28,34 +28,57 @@ def rate_ok(requests, errors):
     return errors == 0 or errors * 100 < requests * ERROR_LIMIT_PERCENT
 
 
-def _stage(row, arm):
+def _stage(schedule, arm, rep):
     # 冻结臂可以在新计划里被停用，按答卷自己的原计划恢复阶段。
-    plan = row.get("plan")
-    schedule = plan.get("schedule") if isinstance(plan, dict) else None
     stages = schedule.get(arm) if isinstance(schedule, dict) else None
     if not isinstance(stages, list):
         return None
+    intervals = {}
+    found = None
     for entry in stages:
-        if isinstance(entry, list) and len(entry) == 3:
-            name, start, end = entry
-            if (name in ("stage1", "stage2") and type(start) is int and type(end) is int
-                    and start <= row["rep"] < end):
-                return name
-    return None
+        if not isinstance(entry, list) or len(entry) != 3:
+            return None
+        name, start, end = entry
+        if (name not in ("stage1", "stage2") or name in intervals
+                or type(start) is not int or type(end) is not int or not 0 <= start < end
+                or any(start < b and a < end for a, b in intervals.values())):
+            return None
+        intervals[name] = (start, end)
+        if start <= rep < end:
+            found = name
+    return found
+
+
+def stage_for(arm, row):
+    plan = row.get("plan")
+    return _stage(plan.get("schedule"), arm, row["rep"]) if isinstance(plan, dict) else None
 
 
 def evidence(arm, row):
     """供阶段对账和单臂快照共用的请求证据，不含其他臂的成绩或答卷。"""
     usage = row.get("usage") or {}
     ts, graded_at = outcomes.stamp(row)
+    plan = row.get("plan")
+    schedule = plan.get("schedule") if isinstance(plan, dict) else None
+    stage = stage_for(arm, row)
+    requests = usage.get("requests") or 0
+    errors = usage.get("upstream_errors") or usage.get("incomplete_requests") or 0
+    # 旧快照可能只存成功响应的模型名。正常作答必须有成功响应，超时则仍记为失败样本。
+    confirmed = requests > errors if "requests" in usage else bool(row.get("served_models"))
+    models = set(row.get("served_models", ()))
+    expected = plan.get("model_version_expected") if isinstance(plan, dict) else None
     return {
         "arm": arm, "task_id": row["task_id"], "task_sha": row.get("task_sha") or None, "rep": row["rep"],
         "host": row.get("host"), "ts": ts, "graded_at": graded_at,
-        "experiment_id": provenance.experiment_id(row), "stage": _stage(row, arm),
-        "plan_id": provenance.digest(row.get("plan")), "tag": outcomes.usage_tag(row),
-        "requests": usage.get("requests") or 0,
-        # 旧快照无错误时不写 upstream_errors，断开已包含在错误总数中。
-        "errors": usage.get("upstream_errors") or usage.get("incomplete_requests") or 0,
+        "experiment_id": provenance.experiment_id(row), "stage": stage,
+        "plan_id": provenance.digest(plan), "tag": outcomes.usage_tag(row),
+        "_schedule": schedule,
+        "plan_conflict": "plan" in row.get("design_conflicts", ()) or (plan is not None and stage is None),
+        "response_missing": row.get("status", "ok") == "ok" and not confirmed,
+        "served_model": next(iter(models)) if len(models) == 1 else None,
+        "model_unconfirmed": bool(usage.get("model_missing_requests") or len(models) > 1
+                                  or (confirmed and not models) or (expected and models and models != {expected})),
+        "requests": requests, "errors": errors,
         "usage_log_error": bool(row.get("usage_log_error")),
         "usage_ambiguous": bool(row.get("usage_ambiguous") or row.get("usage_conflict")),
     }
@@ -71,9 +94,21 @@ def _item(entry):
 
 def stage_peers(selected, context):
     """只纳入该对照涉及的实验、原计划、阶段和题目版本。"""
-    groups = {_group(r) for r in selected if r["stage"]}
+    groups = {_group(r): r.get("_schedule") for r in selected if r["stage"]}
     items = {_item(r) for r in selected}
-    return [r for r in context if _group(r) in groups and _item(r) in items]
+    peers = []
+    for r in context:
+        if _item(r) not in items:
+            continue
+        entry = {k: v for k, v in r.items() if k != "_schedule"}
+        if _group(r) in groups:
+            peers.append(entry)
+        elif not r["stage"] or r.get("plan_conflict"):
+            # 并列计划可能选中了空副本。按对照原计划核对该臂和遍次，不让冲突从阶段消失。
+            for (exp, stage, plan_id), schedule in groups.items():
+                if exp == r["experiment_id"] and _stage(schedule, r["arm"], r["rep"]) == stage:
+                    peers.append(dict(entry, stage=stage, plan_id=plan_id, plan_conflict=True))
+    return peers
 
 
 def stage_issues(records, compared_arms, *, peers=()):
@@ -95,16 +130,29 @@ def stage_issues(records, compared_arms, *, peers=()):
             # 同一请求日志在冻结和现场对账之间不能无声丢失重试。计数矛盾时暂停，不能择一。
             mismatch = (latest["requests"], latest["errors"]) != (old["requests"], old["errors"])
             latest = dict(latest, usage_log_error=latest["usage_log_error"] or old["usage_log_error"] or mismatch,
-                          usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"])
+                          usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"],
+                          plan_conflict=latest.get("plan_conflict") or old.get("plan_conflict"),
+                          model_unconfirmed=latest.get("model_unconfirmed") or old.get("model_unconfirmed")
+                          or latest.get("served_model") != old.get("served_model"),
+                          response_missing=latest.get("response_missing") or old.get("response_missing"))
         elif outcomes.stamp(latest) == outcomes.stamp(old):
             latest = dict(latest, usage_ambiguous=True)
         cells[cell] = latest
 
     requests, errors = Counter(), Counter()
-    write_failed, ambiguous = set(), set()
+    write_failed, ambiguous, disputed, missing = set(), set(), set(), set()
+    model_issues, by_stage = set(), {}
     tag_counts = Counter((_group(r), r["tag"]) for r in cells.values() if r["tag"])
     for r in cells.values():
         key = _group(r)
+        if r.get("plan_conflict"):
+            disputed.add(key)
+        if r["stage"] and r.get("response_missing"):
+            missing.add(key)
+        if r["stage"]:
+            model = r.get("served_model")
+            if r.get("model_unconfirmed") or (model and by_stage.setdefault(key, model) != model):
+                model_issues.add(key)
         if r["usage_log_error"]:
             write_failed.add(key)
         if r["usage_ambiguous"] or tag_counts[key, r["tag"]] > 1:
@@ -114,9 +162,15 @@ def stage_issues(records, compared_arms, *, peers=()):
             requests[key] += r["requests"]
             errors[key] += r["errors"]
     issues = []
-    for key in sorted(requests.keys() | write_failed | ambiguous, key=str):
+    for key in sorted(requests.keys() | write_failed | ambiguous | disputed | missing | model_issues, key=str):
         exp, stage, _ = key
         label = f"实验 {exp} 的 {stage or '未知阶段'}"
+        if key in disputed:
+            issues.append(f"{label} 存在计划冲突或无效区间，无法唯一确定请求所属阶段")
+        if key in missing:
+            issues.append(f"{label} 有正常作答缺少可归属的成功响应，无法核实阶段请求")
+        if key in model_issues:
+            issues.append(f"{label} 的服务端模型缺失或不一致")
         if key in write_failed:
             issues.append(f"{label} 存在用量日志写入失败、补写或计数冲突，请求和费用尚未核实")
         if key in ambiguous:

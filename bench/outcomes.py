@@ -14,11 +14,7 @@ FAILURE = re.compile(r"(?:timeout|exit-?\d+)\Z")
 CONCURRENCY_KEYS = ("max_parallel", "slots_per_arm", "slot_shards")
 
 
-def condition_values(row, key):
-    for src in (row, row.get("experiment"), row.get("run_conditions"), row.get("concurrency")):
-        if isinstance(src, dict) and src.get(key) not in (None, ""):
-            yield src[key]
-    yield from row.get("concurrency_conflicts", {}).get(key, ())
+condition_values = provenance.condition_values
 
 
 def experiment_metadata(row):
@@ -35,10 +31,24 @@ def tied_evidence(rows):
         value = experiment_metadata(row) if key == "experiment" else row.get(key)
         return json.dumps(value, sort_keys=True, ensure_ascii=False)  # 区分 false 和 0
 
-    disputed = [key for key in ("experiment", "model", "plan", "host", "unverified", "resampled")
-                if len({field(r, key) for r in rows}) > 1]
+    disputed = {key for key in ("experiment", "model", "plan", "host", "unverified", "resampled", "cluster")
+                if len({field(r, key) for r in rows}) > 1}
+    disputed.update(key for r in rows for key in r.get("design_conflicts", ()))
     conditions = {k: sorted({str(v) for r in rows for v in condition_values(r, k)}) for k in CONCURRENCY_KEYS}
-    return disputed, conditions
+    return sorted(disputed), conditions
+
+
+def attempt_conflicts(rows):
+    """只比较同一 RID 的原始作答副本。重评分行允许规范化指纹和更新评分。"""
+    disputed, conditions = tied_evidence(rows)
+    fields = set(disputed)
+    fields.update(k for k, values in conditions.items() if len(values) > 1)
+    if len({usage_tag(r) for r in rows}) > 1:
+        fields.add("tag")
+    for key in ("task_sha", "status", "ts", "graded", "leak_suspect"):
+        if len({json.dumps(r.get(key), sort_keys=True) for r in rows}) > 1:
+            fields.add(key)
+    return sorted(fields)
 
 
 def structural(row):
@@ -65,15 +75,18 @@ def low_trust(row):
     return suites.diagnostic_only(row) or (row.get("detail") or {}).get("high_trust") is False
 
 
-def usable(row):
+def scored(row):
     # 早期独立预跑文件只有 task_id + pass，没有 status、graded。
     status = row.get("status", "ok")
-    # 题单准入与每次实际判分的信任标记都要核对，尤其是没有标记的旧账本。
     return bool((status == "ok" or FAILURE.fullmatch(str(status)))
                 and row.get("graded", True) is True and isinstance(row.get("pass"), bool)
                 and not row.get("leak_suspect") and not structural(row)
-                and not low_trust(row)
                 and "grader_error" not in (row.get("detail") or {}))
+
+
+def usable(row):
+    # 已有判分的历史诊断题可以保留，但不能进入正式比较或选题。
+    return scored(row) and not low_trust(row)
 
 
 def quality_issues(rows):
@@ -103,6 +116,11 @@ def pilot_issues(rows):
         latest = max(map(stamp, cell))
         current = [r for r in cell if stamp(r) == latest]
         reasons = quality_issues(r for r in current if usable(r) or "grader_error" in (r.get("detail") or {}))
+        if len(current) > 1:
+            disputed, conditions = tied_evidence(current)
+            disputed.extend(k for k, values in conditions.items() if len(values) > 1)
+            if disputed:
+                reasons.append("同戳证据冲突：" + "、".join(disputed))
         if len({r.get("rid") for r in cell if usable(r)}) > 1:
             reasons.append("同格多份有效答卷")
         if len({(usable(r), r.get("pass"), r.get("frac"), r.get("graded"), r.get("status"),
@@ -205,19 +223,40 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
     """
     seen = set()
     stale = stale_scores(runs)
-    primary, secondary = ("attempts", "results") if prefer_attempt else ("results", "attempts")
-    for kind in (primary, secondary):
+    def read(kind):
         for path in sorted(glob.glob(os.path.join(runs, kind + "_*.jsonl"))):
             rows = result_rows(path, stale) if kind == "results" else integrity.iter_jsonl(path)
             for row in rows:
-                if arm is not None and row.get("arm") != arm:
+                if arm is None or row.get("arm") == arm:
+                    yield row
+
+    # 旧评分器可能已经只用首份副本生成成绩。先对照原始副本，不能让 results 遮掉冲突。
+    attempts = list(read("attempts"))
+    by_key = {}
+    for row in attempts:
+        if row.get("rid"):
+            by_key.setdefault(attempt_key(row), []).append(row)
+    conflicts = {}
+    for key, copies in by_key.items():
+        if len(copies) > 1 and (fields := attempt_conflicts(copies)):
+            _, conditions = tied_evidence(copies)
+            conflicts[key] = (fields, {k: v for k, v in conditions.items() if len(v) > 1})
+    for is_attempt in (prefer_attempt, not prefer_attempt):
+        for row in attempts if is_attempt else read("results"):
+            if row.get("rid"):
+                key = attempt_key(row)
+                if is_attempt == prefer_attempt:
+                    seen.add(key)
+                elif key in seen:
                     continue
-                if row.get("rid"):
-                    key = attempt_key(row)
-                    if kind == primary:
-                        seen.add(key)
-                    elif key in seen:
-                        continue
-                if kind == "attempts" and not prefer_attempt:
-                    row = {**row, "pass": None, "grade_status": "pending" if completed(row) else "skipped"}
-                yield row
+                if key in conflicts:
+                    fields, conditions = conflicts[key]
+                    row = dict(row, design_conflicts=sorted(set(row.get("design_conflicts", ())) | set(fields)),
+                               evidence_conflict={"n_records": len(by_key[key]), "kinds": fields, "source": "attempts"})
+                    if conditions:
+                        row["concurrency_conflicts"] = {**row.get("concurrency_conflicts", {}), **conditions}
+                    if "tag" in fields:
+                        row["usage_conflict"] = True
+            if is_attempt and not prefer_attempt:
+                row = {**row, "pass": None, "grade_status": "pending" if completed(row) else "skipped"}
+            yield row

@@ -38,9 +38,11 @@ def _suite_digest(records):
 def _omission(row):
     """排除项只保存重新筛选和健康统计需要的字段，不保存日志、错误正文或答案。"""
     info = {k: row.get(k) for k in ("arm", "task_id", "task_sha", "rep", "host", "status", "grade_status")}
-    info["usage"] = {k: row["usage"][k] for k in ("requests", "upstream_errors", "incomplete_requests")
+    info["served_models"] = row.get("served_models", [])
+    info["usage"] = {k: row["usage"][k] for k in ("requests", "upstream_errors", "incomplete_requests", "model_missing_requests")
                      if k in (row.get("usage") or {})}
-    for key in ("usage_log_error", "usage_ambiguous", "usage_conflict", "plan", "tag", "rid", "ts", "graded_at"):
+    for key in ("usage_log_error", "usage_ambiguous", "usage_conflict", "plan", "design_conflicts",
+                "tag", "rid", "ts", "graded_at"):
         if key in row:
             info[key] = row[key]
     if row.get("experiment"):
@@ -170,6 +172,9 @@ def inference_issues(snap):
         issues.append("旧基线的排除记录未知")
     if "stage_peers" not in snap or "n_stage_peers" not in snap:
         issues.append("旧基线缺少原阶段请求证据，无法核对各臂重试与记账失败")
+    elif any(not all(k in peer for k in ("response_missing", "plan_conflict", "model_unconfirmed", "served_model"))
+             for peer in snap["stage_peers"]):
+        issues.append("旧基线缺少同阶段其他臂的计划归属或成功响应核对结果")
     return issues
 
 
@@ -184,11 +189,13 @@ def load_snapshot_versioned(path, expected_arm=None):
     if not isinstance(arm, str) or not arm.strip():
         raise SystemExit("基线快照缺少有效臂名")
     ver_map = {}
+    legacy = "stage_peers" not in snap and "n_stage_peers" not in snap
     if "n_records" in snap and snap["n_records"] != len(snap["records"]):
         raise SystemExit("基线快照的记录数与声明不符")
     for r in snap["records"]:
         if (not isinstance(r, dict) or not isinstance(r.get("task_id"), str) or not r["task_id"].strip()
-                or type(r.get("rep")) is not int or r["rep"] < 0 or not outcomes.usable(r)
+                or type(r.get("rep")) is not int or r["rep"] < 0 or not outcomes.scored(r)
+                or (not legacy and outcomes.low_trust(r))
                 or not isinstance(r.get("served_models", []), list)
                 or not all(isinstance(m, str) for m in r.get("served_models", []))):
             raise SystemExit("基线快照含无效或未判分的记录")
@@ -239,9 +246,18 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not all(peer.get(k) is None or analyze._nonnegative_number(peer[k]) for k in ("ts", "graded_at"))
                 or type(peer.get("rep")) is not int or peer["rep"] < 0
                 or not all(type(peer.get(k)) is bool for k in ("usage_log_error", "usage_ambiguous"))
+                or not all(type(peer.get(k, False)) is bool for k in ("response_missing", "plan_conflict", "model_unconfirmed"))
+                or (peer.get("served_model") is not None and not isinstance(peer["served_model"], str))
                 or not all(analyze._nonnegative_number(peer.get(k)) and int(peer[k]) == peer[k]
                            for k in ("requests", "errors")) or peer["errors"] > peer["requests"]):
             raise SystemExit("基线快照含无效阶段请求记录")
+    # 旧版可能把未标记的诊断题写入成绩。先核验原始声明和摘要，再从可用记录中移出。
+    if legacy:
+        diagnostics = [k for k, r in ver_map.items() if outcomes.low_trust(r)]
+        if diagnostics:
+            excluded = [_omission(dict(ver_map.pop(k), arm=arm)) for k in diagnostics]
+            snap["excluded"] = [*omitted, *excluded]
+            snap["n_excluded"] = len(snap["excluded"])
     return snap, ver_map
 
 

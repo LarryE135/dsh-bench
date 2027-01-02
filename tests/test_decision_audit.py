@@ -446,7 +446,7 @@ def test_legacy_snapshot_without_stage_evidence_is_descriptive(tmp_path, monkeyp
     usage = responses(ab + c) + [dict(tag=c[0]['rid'], status=503)] * 2
     live = report(tmp_path, cfg, ab + c, frozen=True, usage=usage)
     assert '2/98' in str(live['design_issues'])
-    # v1.5.0 已存排除清单，却没有同阶段其他臂的请求。仅带 B 回放会丢失 C 的失败。
+    # 旧版已存排除清单，却没有同阶段其他臂的请求。仅带 B 回放会丢失 C 的失败。
     path = tmp_path / 'snap.json'
     snap = json.loads(path.read_bytes())
     for key in ('stage_peers', 'n_stage_peers'):
@@ -617,3 +617,141 @@ def test_platform_filter_does_not_resolve_same_answer_conflict(tmp_path):
     rows[-1].update(rid='independent')
     pair = report(tmp_path, cfg, rows, usage=usage, extra=('--platform', 'linux'))
     assert pair['non_inferior'] == '是'
+
+
+@pytest.mark.parametrize('fault, reason', [
+    ('plan_tie', '计划冲突'), ('wrong_interval', '计划冲突'), ('attempt_tie', '计划冲突'),
+    ('missing_log', '成功响应'), ('only_503', '成功响应'),
+    ('missing_model', '服务端模型'), ('other_model', '服务端模型'),
+])
+def test_stage_cannot_drop_a_disputed_peer(tmp_path, monkeypatch, fault, reason):
+    cfg, ab = dataset(tmp_path)
+    cfg['arms']['C'] = {}
+    plan = provenance.plan_stamp(cfg, [r['task_id'] for r in ab])
+    for r in ab:
+        r['plan'] = plan
+    b = [r for r in ab if r['arm'] == 'B']
+    c = [dict(r, arm='C', rid='C-' + r['rid']) for r in b]
+    rows = ab + c
+    usage = responses(rows)
+    first = c[0]
+    if fault in ('plan_tie', 'attempt_tie'):
+        copies = [first, dict(first, plan=None)]
+        if fault == 'attempt_tie':
+            _ledger(tmp_path / 'attempts_C.jsonl', copies)
+        else:
+            rows.append(copies[1])
+        usage += [dict(tag=first['rid'], status=503)] * 2
+    elif fault == 'wrong_interval':
+        first['plan'] = dict(plan, schedule=dict(plan['schedule'], C=[['stage1', False, 1]]))
+    elif fault in ('missing_model', 'other_model'):
+        usage[-1]['resp_model'] = 'other' if fault == 'other_model' else None
+    else:
+        usage = [u for u in usage if u['tag'] != first['rid']]
+        if fault == 'only_503':
+            # 只有一次失败，单看 1/96 也会错误通过。
+            usage.append(dict(tag=first['rid'], status=503))
+    live = report(tmp_path, cfg, rows, usage=usage)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
+    check_decision(live, card(tmp_path, monkeypatch), False)
+    assert reason in str(live['design_issues'])
+    if fault in ('plan_tie', 'attempt_tie'):
+        assert '2/98' in str(live['design_issues'])
+    frozen = report(tmp_path, cfg, rows[::-1], frozen=True, usage=usage)
+    (tmp_path / 'attempts_C.jsonl').unlink(missing_ok=True)
+    replay = report(tmp_path, cfg, b, extra=('--baseline', str(tmp_path / 'snap.json')))
+    assert replay['design_issues'] == frozen['design_issues'] == live['design_issues']
+    check_decision(replay, card(tmp_path, monkeypatch, frozen=True), False)
+
+
+@pytest.mark.parametrize('stages', [
+    [['stage1', 0.0, 1]], [['stage1', False, 1]], [['stage1', -1, 1]], [['stage1', 0, 0]],
+    [['stage1', 0, 1], ['stage2', 0, 2]], [['stage1', 0, 1], ['stage1', 1, 2]],
+])
+def test_stage_requires_an_unambiguous_integer_interval(tmp_path, monkeypatch, stages):
+    cfg, rows = dataset(tmp_path)
+    rows[0]['plan']['schedule']['std'] = stages
+    live = report(tmp_path, cfg, rows)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
+    frozen = report(tmp_path, cfg, rows, frozen=True)
+    for pair in (live, frozen):
+        assert '不下结论' in pair['non_inferior'] and '无效区间' in str(pair['design_issues'])
+    check_decision(frozen, card(tmp_path, monkeypatch, frozen=True), False)
+
+
+def test_result_does_not_erase_conflicting_original_attempts(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    original = dict(rows[0], max_parallel=6)
+    copies = [original, dict(original, unverified=True, max_parallel=2)]
+    for frozen in (False, True):
+        _ledger(tmp_path / 'attempts_std.jsonl', copies)
+        pair = report(tmp_path, cfg, rows, frozen=frozen)
+        check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), False)
+        assert all(k in str(pair['design_issues']) for k in ('unverified', 'max_parallel'))
+        conflicts = json.loads((tmp_path / 'report.json').read_bytes())['meta']['evidence_conflicts']
+        assert conflicts[0]['source'] == 'attempts' and conflicts[0]['n_records'] == 2
+        assert pair['wall_n_items'] == 0 and not stage_ok(tmp_path, cfg, rows, monkeypatch)
+        copies.reverse()
+    _ledger(tmp_path / 'attempts_std.jsonl', [original, original])
+    assert report(tmp_path, cfg, rows)['non_inferior'] == '是'
+
+
+def test_tied_cluster_cannot_create_a_tenth_independent_cluster(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    for row in rows:
+        if row['arm'] == 'std':
+            row['cluster'] = 'group' + str(int(row['task_id'][1:]) % 9)
+    usage = responses(rows)
+    rows.append(dict(rows[0], cluster='a'))
+    for frozen in (False, True):
+        pair = report(tmp_path, cfg, rows, frozen=frozen, usage=usage)
+        assert 'cluster' in str(pair['design_issues'])
+        check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), False)
+        rows.reverse()
+
+
+def test_legacy_diagnostic_snapshot_checks_original_digest_before_filtering(tmp_path):
+    cfg, rows = dataset(tmp_path)
+    report(tmp_path, cfg, rows, frozen=True)
+    path = tmp_path / 'snap.json'
+    snap = json.loads(path.read_bytes())
+    diag = dict(snap['records'][0], task_id='code-poly-python-grep', rid='old-grep')
+    snap['records'].append(diag)
+    snap['n_records'] += 1
+    snap['n_tasks'] += 1
+    snap['suite_sha256'] = snapshot._suite_digest(snap['records'])
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    with pytest.raises(SystemExit, match='无效或未判分'):
+        snapshot.load_snapshot_versioned(path)
+    del snap['stage_peers'], snap['n_stage_peers']
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    meta, kept = snapshot.load_snapshot_versioned(path)
+    assert len(kept) == 32 and meta['n_excluded'] == 1 and snapshot.inference_issues(meta)
+    assert meta['excluded'][0]['task_id'] == diag['task_id']
+    pair = report(tmp_path, cfg, rows, extra=('--baseline', str(path)))
+    assert pair['n_items'] == 32 and '不下结论' in pair['non_inferior']
+    diag['task_sha'] = 'edited'
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    with pytest.raises(SystemExit, match='摘要'):
+        snapshot.load_snapshot_versioned(path)
+
+
+def test_status_does_not_count_stale_scores(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
+    runs = tmp_path / 'runs'
+    runs.mkdir()
+    _, rows = dataset(tmp_path)
+    _ledger(runs / 'results_x.jsonl', rows[:2])
+    _ledger(runs / 'attempts_x.jsonl', rows[:2])
+    _ledger(runs / '_regrade_failures.jsonl', [{'stale_score': provenance.digest(rows[0])}])
+    bench.cmd_status(None)
+    status = capsys.readouterr().out
+    assert '1 份答卷待评分' in status and 'std 已跑' not in status and 'B 已跑 1 次、对 1' in status
+
+
+@pytest.mark.parametrize('container', ['experiment', 'run_conditions', 'concurrency'])
+def test_resume_checks_nested_conditions(container):
+    row = {'experiment': {'id': 'trial'}, 'arm': 'std', 'max_parallel': 6}
+    row.setdefault(container, {})['max_parallel'] = 2
+    errors = provenance.execution_conflicts([row], 'trial', {'max_parallel': 6}, {'std': 1}, 1)
+    assert len(errors) == 1 and 'max_parallel' in errors[0]
