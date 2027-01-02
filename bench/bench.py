@@ -1935,6 +1935,7 @@ def cmd_calibrate(a):
     rc = subprocess.call([sys.executable, os.path.join(HERE, "calibrate.py"), "--tasks", TASKS, "--runs", os.path.join(ROOT, "runs_pre"),
                           "--arm", base, "--repeats", str(cfg.get("pre_repeats", 2)), "--out", os.path.join(ROOT, "manifest", "final_ids.json")]
                          + (["--dry"] if a.dry else ["--apply"])
+                         + (["--time-scale", str(cfg["grade_time_scale"])] if cfg.get("grade_time_scale") is not None else [])
                          + (["--experiment", a.experiment] if getattr(a, "experiment", None) else []))
     if rc == 0 and not a.dry:
         cmd_manifest(a)
@@ -2189,7 +2190,8 @@ def paired_coverage(cfg, out_dir, suite=None, baseline=None, tasks_dir=None, exp
     arms = set(active_arms(cfg, names) if "arms" in cfg else (names or ())) | {base}
     # load 已排除无效记录；timeout/exitN 留在分母中，所有遍次一起核对 grading_id。
     ok = [by_arm.get(arm, {}) for arm in arms]
-    common = analyze.compatible_items(*ok) if len(ok) >= 2 else set()
+    with outcomes.grading_scale(cfg.get("grade_time_scale")):
+        common = analyze.compatible_items(*ok) if len(ok) >= 2 else set()
     return len(common), len(set(analyze.paired_clusters(common, *ok).values()))
 
 

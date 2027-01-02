@@ -1588,8 +1588,13 @@ def main():
     ap.add_argument("--min-clusters", type=int, default=MIN_NI_CLUSTERS,
                     help=f"下非劣效结论所需的最少独立题簇数（默认 {MIN_NI_CLUSTERS}）")
     a = ap.parse_args()
-    global CONF
     config = read_config(a.config)
+    with outcomes.grading_scale(config.get("grade_time_scale")):
+        return _report(ap, a, config)
+
+
+def _report(ap, a, config):
+    global CONF
     if a.base is None:
         a.base = config.get("base_arm") or "std"
     if a.margin is None:
@@ -1804,7 +1809,7 @@ def main():
     for conflict in EVIDENCE_CONFLICTS:
         disputed = [key for key in conflict["kinds"] if key not in ("用量归属", "耗时证据")]
         if disputed:
-            source = "同一原始作答副本" if conflict.get("source") == "attempts" else "并列最新记录"
+            source = "原始作答与关联记录" if conflict.get("source") == "attempts" else "并列最新记录"
             w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）"
                  f"{source}的证据冲突：{'、'.join(disputed)}，相关对照不作正式判定。")
             report_data["meta"]["warnings"].append(w)

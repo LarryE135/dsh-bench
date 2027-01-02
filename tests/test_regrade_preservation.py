@@ -258,3 +258,44 @@ def test_calibration_checks_old_and_new_ids_against_the_selected_task(tmp_path, 
     (task / "hidden" / "answer.json").write_text('{"answer":2}', encoding="utf-8")
     assert command(monkeypatch, calibrate, *args) == 2
     assert out.read_bytes() == original
+
+
+@pytest.mark.parametrize("extra", [{"experiment": {"id": "other"}}, {"task_id": "other"}])
+def test_filtered_grade_ignores_conflicts_outside_selected_answers(tmp_path, monkeypatch, extra):
+    task, dest, _, work = scored(tmp_path, True)
+    dest.unlink()
+    shutil.copytree(tmp_path / "answer", work)
+    original = json.loads((tmp_path / "attempts_std_r0.jsonl").read_bytes())
+    other = dict(original, rid="other", **extra)
+    (tmp_path / "attempts_other.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in (other, dict(other, unverified=True))), encoding="utf-8")
+    assert command(monkeypatch, grade_runs, "--tasks", task.parent, "--runs", tmp_path, "--host",
+                   "--experiment", "test", "--prefix", "T") == 0
+    assert json.loads(dest.read_bytes())["pass"]
+
+
+def test_regrade_cannot_overwrite_different_validation_evidence(tmp_path, monkeypatch):
+    task, dest, _, work = scored(tmp_path, True)
+    shutil.copytree(tmp_path / "answer", work)
+    src = tmp_path / "attempts_std_r0.jsonl"
+    src.write_text(json.dumps(dict(json.loads(src.read_bytes()), unverified=True)) + "\n", encoding="utf-8")
+    old = dest.read_bytes()
+    assert command(monkeypatch, grade_runs, "--tasks", task.parent, "--runs", tmp_path, "--host", "--regrade") == 2
+    assert dest.read_bytes() == old and not list(tmp_path.glob("_regrade*"))
+
+
+@pytest.mark.parametrize("forced", [False, True])
+def test_results_only_grade_cannot_resolve_a_tie_by_file_order(tmp_path, monkeypatch, forced):
+    task, dest, old, work = scored(tmp_path, False)
+    shutil.copytree(tmp_path / "answer", work)
+    if not forced:
+        old["grading_id"] = "obsolete"
+    copies = [dict(old, unverified=True), old]
+    for order in (copies, copies[::-1]):
+        dest.write_text("".join(json.dumps(r) + "\n" for r in order), encoding="utf-8")
+        before = dest.read_bytes()
+        args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
+        assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if forced else [])) == 2
+        assert dest.read_bytes() == before and not list(tmp_path.glob("attempts_*.jsonl"))
+        with pytest.raises(SystemExit):
+            analyze.pre_pass_rates(tmp_path)

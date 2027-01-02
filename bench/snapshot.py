@@ -172,7 +172,7 @@ def inference_issues(snap):
         issues.append("旧基线的排除记录未知")
     if "stage_peers" not in snap or "n_stage_peers" not in snap:
         issues.append("旧基线缺少原阶段请求证据，无法核对各臂重试与记账失败")
-    elif any(not all(k in peer for k in ("response_missing", "plan_conflict", "model_unconfirmed", "served_model"))
+    elif any(not all(k in peer for k in ("response_missing", "plan_conflict", "status_conflict", "model_unconfirmed", "served_model"))
              for peer in snap["stage_peers"]):
         issues.append("旧基线缺少同阶段其他臂的计划归属或成功响应核对结果")
     return issues
@@ -246,7 +246,7 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not all(peer.get(k) is None or analyze._nonnegative_number(peer[k]) for k in ("ts", "graded_at"))
                 or type(peer.get("rep")) is not int or peer["rep"] < 0
                 or not all(type(peer.get(k)) is bool for k in ("usage_log_error", "usage_ambiguous"))
-                or not all(type(peer.get(k, False)) is bool for k in ("response_missing", "plan_conflict", "model_unconfirmed"))
+                or not all(type(peer.get(k, False)) is bool for k in ("response_missing", "plan_conflict", "status_conflict", "model_unconfirmed"))
                 or (peer.get("served_model") is not None and not isinstance(peer["served_model"], str))
                 or not all(analyze._nonnegative_number(peer.get(k)) and int(peer[k]) == peer[k]
                            for k in ("requests", "errors")) or peer["errors"] > peer["requests"]):

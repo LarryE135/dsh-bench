@@ -77,6 +77,7 @@ if __name__ == "__main__":
     source.add_argument("--pre", help="预跑目录（推荐，含待评作答），或只读指定成绩文件的 glob")
     ap.add_argument("--arm", help="--pre 中的基准臂")
     ap.add_argument("--experiment", help="--pre 中的实验标识")
+    ap.add_argument("--time-scale", type=float, help="复核 --pre 编程题评分标识时采用的判分时限系数")
     source.add_argument("--calibration", help="使用校准选中的预跑成绩")
     ap.add_argument("--sims", type=int, default=1000)
     a = ap.parse_args(); rng = random.Random(20261103)
@@ -121,11 +122,12 @@ if __name__ == "__main__":
         else:
             import glob, os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import analyze
+            import analyze, outcomes
             # 审计 S-16：与报告同一口径过滤（自检拦下 / 判分器报错 / 未判分不算），同一道题只用最新指纹
-            d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(
-                a.pre if os.path.isdir(a.pre) else sorted(glob.glob(a.pre)),
-                arm=a.arm, experiment=a.experiment).items() if passes}
+            with outcomes.grading_scale(a.time_scale):
+                d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(
+                    a.pre if os.path.isdir(a.pre) else sorted(glob.glob(a.pre)),
+                    arm=a.arm, experiment=a.experiment).items() if passes}
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
         if any(not isinstance(v, list) or not v or any(not isinstance(p, bool) for p in v) for v in d.values()):

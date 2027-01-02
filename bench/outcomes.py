@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 
 import integrity
 import provenance
@@ -31,24 +32,42 @@ def tied_evidence(rows):
         value = experiment_metadata(row) if key == "experiment" else row.get(key)
         return json.dumps(value, sort_keys=True, ensure_ascii=False)  # 区分 false 和 0
 
-    disputed = {key for key in ("experiment", "model", "plan", "host", "unverified", "resampled", "cluster")
+    disputed = {key for key in ("experiment", "model", "plan", "host", "unverified", "resampled", "cluster", "status")
                 if len({field(r, key) for r in rows}) > 1}
     disputed.update(key for r in rows for key in r.get("design_conflicts", ()))
     conditions = {k: sorted({str(v) for r in rows for v in condition_values(r, k)}) for k in CONCURRENCY_KEYS}
     return sorted(disputed), conditions
 
 
-def attempt_conflicts(rows):
-    """只比较同一 RID 的原始作答副本。重评分行允许规范化指纹和更新评分。"""
-    disputed, conditions = tied_evidence(rows)
+def attempt_conflicts(rows, results=()):
+    """同一 RID 的作答事实不可在评分时改变。允许规范化题目指纹、记录缺档和更新评分。"""
+    linked = list(rows)
+    for result in results:
+        if result.get("status") == "work_missing" and rows:
+            result = dict(result, status=rows[0].get("status"))
+        linked.append(result)
+    disputed, conditions = tied_evidence(linked)
     fields = set(disputed)
     fields.update(k for k, values in conditions.items() if len(values) > 1)
-    if len({usage_tag(r) for r in rows}) > 1:
+    if len({usage_tag(r) for r in linked}) > 1:
         fields.add("tag")
-    for key in ("task_sha", "status", "ts", "graded", "leak_suspect"):
+    if len({bool(r.get("leak_suspect")) for r in linked}) > 1:
+        fields.add("leak_suspect")
+    if any(r.get("graded") is False for r in rows) and any(scored(r) for r in results):
+        fields.add("graded")
+    if len({r["ts"] for r in linked if r.get("ts") is not None}) > 1:
+        fields.add("ts")
+    for key in ("task_sha", "ts", "graded"):
         if len({json.dumps(r.get(key), sort_keys=True) for r in rows}) > 1:
             fields.add(key)
     return sorted(fields)
+
+
+def latest_scores(results):
+    if not results:
+        return []
+    newest = max(map(stamp, results))
+    return [row for row in results if stamp(row) == newest]
 
 
 def structural(row):
@@ -87,6 +106,24 @@ def scored(row):
 def usable(row):
     # 已有判分的历史诊断题可以保留，但不能进入正式比较或选题。
     return scored(row) and not low_trust(row)
+
+
+@contextmanager
+def grading_scale(scale):
+    """按本次配置复算编程题的评分标识，结束后恢复调用者的时限设置。"""
+    if scale is None:
+        yield
+        return
+    key = "DSHB_GRADE_TIME_SCALE"
+    previous = os.environ.get(key)
+    os.environ[key] = str(scale)
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 
 def same_grading(tid, sha, keys, *, task=None):
@@ -177,6 +214,8 @@ def resume_record(previous, row):
     """仅用于决定是否重新调用模型，不改变报告的先取最新再排除规则。"""
     status = row.get("status")
     cell = (row.get("arm"), row.get("task_id"), row.get("rep"))
+    if row.get("design_conflicts"):
+        raise SystemExit(f"{cell} 存在作答证据冲突（{'、'.join(row['design_conflicts'])}），请核查原件和账本，不会自动重抽。")
     if not completed(row) and status != "work_missing" and status not in NO_ANSWER:
         raise SystemExit(f"{cell} 已有状态不明确的记录（{status}，rid={row.get('rid')}），"
                          "请核查原件与账本，不会自动重抽。")
@@ -242,8 +281,8 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
 
     仅有 results 的即时评分和旧账本也能读取。仅有 attempts 的新作答必须遮住旧成绩，不能参与计分。
     """
-    seen = set()
     stale = stale_scores(runs)
+
     def read(kind):
         for path in sorted(glob.glob(os.path.join(runs, kind + "_*.jsonl"))):
             rows = result_rows(path, stale) if kind == "results" else integrity.iter_jsonl(path)
@@ -251,33 +290,37 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
                 if arm is None or row.get("arm") == arm:
                     yield row
 
-    # 旧评分器可能已经只用首份副本生成成绩。先对照原始副本，不能让 results 遮掉冲突。
-    attempts = list(read("attempts"))
-    by_key = {}
-    for row in attempts:
-        if row.get("rid"):
-            by_key.setdefault(attempt_key(row), []).append(row)
-    conflicts = {}
-    for key, copies in by_key.items():
-        if len(copies) > 1 and (fields := attempt_conflicts(copies)):
-            _, conditions = tied_evidence(copies)
-            conflicts[key] = (fields, {k: v for k, v in conditions.items() if len(v) > 1})
+    # 同一 RID 先核对原始副本与最新判分的作答事实。两个读法都不能遮住另一侧的冲突。
+    grouped = {}
     for is_attempt in (prefer_attempt, not prefer_attempt):
-        for row in attempts if is_attempt else read("results"):
-            if row.get("rid"):
-                key = attempt_key(row)
-                if is_attempt == prefer_attempt:
-                    seen.add(key)
-                elif key in seen:
-                    continue
-                if key in conflicts:
-                    fields, conditions = conflicts[key]
-                    row = dict(row, design_conflicts=sorted(set(row.get("design_conflicts", ())) | set(fields)),
-                               evidence_conflict={"n_records": len(by_key[key]), "kinds": fields, "source": "attempts"})
-                    if conditions:
-                        row["concurrency_conflicts"] = {**row.get("concurrency_conflicts", {}), **conditions}
-                    if "tag" in fields:
-                        row["usage_conflict"] = True
+        for row in read("attempts" if is_attempt else "results"):
+            key = attempt_key(row) if row.get("rid") else object()
+            copies, scores = grouped.setdefault(key, ([], []))
+            (copies if is_attempt else scores).append(row)
+    for copies, scores in grouped.values():
+        is_attempt = bool(copies) and (prefer_attempt or not scores)
+        current = latest_scores(scores) if copies else []
+        fields = attempt_conflicts(copies, current) if copies and (current or len(copies) > 1) else []
+        # 缺字段的旧评分行不能丢掉原作答中已知的并发条件。活跃分片数不属于配置。
+        conditions, known = {}, {}
+        if copies and (current or len(copies) > 1):
+            for key in CONCURRENCY_KEYS:
+                values = {str(v): v for r in copies + current for v in condition_values(r, key)}
+                if len(values) > 1:
+                    conditions[key] = sorted(values)
+                elif values:
+                    known[key] = next(iter(values.values()))
+        for row in copies if is_attempt else scores:
+            missing = {k: v for k, v in known.items() if next(condition_values(row, k), None) is None}
+            if missing:
+                row = {**row, **missing}
+            if fields:
+                row = dict(row, design_conflicts=fields,
+                           evidence_conflict={"n_records": len(copies), "kinds": fields, "source": "attempts"})
+                if conditions:
+                    row["concurrency_conflicts"] = conditions
+                if "tag" in fields:
+                    row["usage_conflict"] = True
             if is_attempt and not prefer_attempt:
                 row = {**row, "pass": None, "grade_status": "pending" if completed(row) else "skipped"}
             yield row

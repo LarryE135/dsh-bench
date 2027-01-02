@@ -96,9 +96,11 @@ runs/
 
 作答记录包含 `task_id`、`task_sha`、`rep`、`rid`、`experiment`、`status`、`wall_s` 与并发条件。续跑按 `rid` 优先查原作答；计分优先查对应结果，未评新答卷不能被旧成绩替代。按作答时间 `ts`、重评时间 `graded_at` 去重。`timeout` / `exitN` 原件分数保存在 `detail.artifact_pass` / `artifact_frac`；正式通过率按错计。`structural_only` 不算真值。评分记录另含 `grading_id`，用于核对两臂的评分标准。
 
-同一 `rid` 的原始作答副本须在计划、题簇、验证状态、请求标签和已知并发条件上相符。已有成绩也要回查原始副本。报告在 `meta.evidence_conflicts` 中标出冲突来源，保留描述性分数。重评失败且旧评分规则已失效时，`status` 将该答卷列为待评。
+同一 `rid` 的原始作答副本和最新判分记录须在计划、退出状态、题簇、验证状态、请求标签和已知并发条件上相符。报告在 `meta.evidence_conflicts` 中标出冲突来源，保留描述性分数。重评前也会检查所选答卷的副本。重评失败且旧评分规则已失效时，`status` 将该答卷列为待评。
 
 旧版校准后的 `grading_id` 可能含原始角色 `calibration_role`。升级后保留原成绩和标识。对不同标识，完整包可用本地同题版本、真值和判分器复算，只有差异能完全归因于该字段时才允许合并。分机测试包缺少判分材料，无法核实不同标识时仍需用同版评分包离线重评。
+
+若编程题判分采用非默认时限，复核时请沿用原配置中的 `grade_time_scale`。独立执行 `calibrate.py` 或 `sample_size.py --pre` 时可传入同值的 `--time-scale`。不同判分时限产生的评分标识不能混用。
 
 `ts`、`graded_at` 和 `attempt_windows` 是用于对齐日志的系统时间。作答、排队、退避和代理耗时用单调时钟测量。`wall_s` 只记录最后一次尝试，`attempts_wall_s` 逐次记录，`queue_s` 和 `backoff_s` 另列。时钟倒序导致有效答卷与故障记录冲突时，不依靠时间戳自动重抽。
 

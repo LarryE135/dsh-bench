@@ -623,6 +623,7 @@ def test_platform_filter_does_not_resolve_same_answer_conflict(tmp_path):
     ('plan_tie', '计划冲突'), ('wrong_interval', '计划冲突'), ('attempt_tie', '计划冲突'),
     ('missing_log', '成功响应'), ('only_503', '成功响应'),
     ('missing_model', '服务端模型'), ('other_model', '服务端模型'),
+    ('different_plan', '计划冲突'), ('status_tie', '作答状态冲突'),
 ])
 def test_stage_cannot_drop_a_disputed_peer(tmp_path, monkeypatch, fault, reason):
     cfg, ab = dataset(tmp_path)
@@ -644,6 +645,12 @@ def test_stage_cannot_drop_a_disputed_peer(tmp_path, monkeypatch, fault, reason)
         usage += [dict(tag=first['rid'], status=503)] * 2
     elif fault == 'wrong_interval':
         first['plan'] = dict(plan, schedule=dict(plan['schedule'], C=[['stage1', False, 1]]))
+    elif fault == 'different_plan':
+        first['plan'] = dict(plan, margin=7)
+        usage += [dict(tag=first['rid'], status=503)] * 2
+    elif fault == 'status_tie':
+        rows.append(dict(first, status='timeout', **{'pass': False}))
+        usage = [u for u in usage if u['tag'] != first['rid']]
     elif fault in ('missing_model', 'other_model'):
         usage[-1]['resp_model'] = 'other' if fault == 'other_model' else None
     else:
@@ -655,9 +662,10 @@ def test_stage_cannot_drop_a_disputed_peer(tmp_path, monkeypatch, fault, reason)
     assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
     check_decision(live, card(tmp_path, monkeypatch), False)
     assert reason in str(live['design_issues'])
-    if fault in ('plan_tie', 'attempt_tie'):
+    if fault in ('plan_tie', 'attempt_tie', 'different_plan'):
         assert '2/98' in str(live['design_issues'])
     frozen = report(tmp_path, cfg, rows[::-1], frozen=True, usage=usage)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
     (tmp_path / 'attempts_C.jsonl').unlink(missing_ok=True)
     replay = report(tmp_path, cfg, b, extra=('--baseline', str(tmp_path / 'snap.json')))
     assert replay['design_issues'] == frozen['design_issues'] == live['design_issues']
@@ -694,6 +702,29 @@ def test_result_does_not_erase_conflicting_original_attempts(tmp_path, monkeypat
         copies.reverse()
     _ledger(tmp_path / 'attempts_std.jsonl', [original, original])
     assert report(tmp_path, cfg, rows)['non_inferior'] == '是'
+
+
+@pytest.mark.parametrize('key, value', [('unverified', True), ('max_parallel', 2), ('cluster', 'other'),
+                                         ('leak_suspect', True), ('ts', 2), ('graded', False)])
+def test_result_must_match_the_single_original_attempt(tmp_path, monkeypatch, key, value):
+    cfg, rows = dataset(tmp_path)
+    for r in rows:
+        r['max_parallel'] = 6
+    _ledger(tmp_path / 'attempts_std.jsonl', [dict(rows[0], **{key: value})])
+    for frozen in (False, True):
+        pair = report(tmp_path, cfg, rows, frozen=frozen)
+        check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), False)
+        assert key in str(pair['design_issues']) and not stage_ok(tmp_path, cfg, rows, monkeypatch)
+        assert pair['wall_n_items'] == (0 if key == 'max_parallel' else 32)
+
+
+def test_missing_score_condition_cannot_erase_a_known_attempt_limit(tmp_path):
+    cfg, rows = dataset(tmp_path)
+    rows[1]['max_parallel'] = 6
+    _ledger(tmp_path / 'attempts_std.jsonl', [dict(rows[0], concurrency={'max_parallel': 2})])
+    pair = report(tmp_path, cfg, rows, frozen=True)
+    assert 'max_parallel' in str(pair['design_issues']) and pair['wall_n_items'] == 0
+    assert '不下结论' in pair['non_inferior']
 
 
 def test_tied_cluster_cannot_create_a_tenth_independent_cluster(tmp_path, monkeypatch):
@@ -755,3 +786,48 @@ def test_resume_checks_nested_conditions(container):
     row.setdefault(container, {})['max_parallel'] = 2
     errors = provenance.execution_conflicts([row], 'trial', {'max_parallel': 6}, {'std': 1}, 1)
     assert len(errors) == 1 and 'max_parallel' in errors[0]
+
+
+def test_mixed_calibration_ids_use_the_configured_code_time_scale(tmp_path, monkeypatch):
+    import os
+    import shutil
+    from types import SimpleNamespace
+    import answers
+    import grade_runs
+    import outcomes
+
+    monkeypatch.setenv('DSHB_GRADE_TIME_SCALE', '1')
+    cfg, rows = dataset(tmp_path)
+    cfg['grade_time_scale'] = 1.5
+    tid = 'code-poly-python-grade-school'
+    task = B.parent / 'tasks' / tid
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(task))
+    with outcomes.grading_scale(1.5):
+        for row, role in zip(rows[:2], ('main', None)):
+            row.update(task_id=tid, task_sha=sha,
+                       grading_id=grade_runs._expected_grading_id(task, calibration_role=role))
+    assert rows[0]['grading_id'] != rows[1]['grading_id']
+    tids = sorted({r['task_id'] for r in rows})
+    (tmp_path / 'suite.json').write_text(json.dumps({'task_ids': tids}))
+    plan = provenance.plan_stamp(cfg, tids)
+    for row in rows:
+        row['plan'] = plan
+    pair = report(tmp_path, cfg, rows, frozen=True)
+    assert pair['n_items'] == 32
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), True)
+    assert os.environ['DSHB_GRADE_TIME_SCALE'] == '1'
+    assert report(tmp_path, dict(cfg, grade_time_scale=1), rows)['n_items'] == 31
+
+    pre = tmp_path / 'runs_pre'
+    pre.mkdir()
+    _ledger(pre / 'results_std_r0.jsonl', [rows[0], dict(rows[1], arm='std', rep=1)])
+    with answers.view(task) as view:
+        shutil.copytree(view, tmp_path / 'tasks' / tid)
+    monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
+    monkeypatch.setattr(bench, 'TASKS', str(tmp_path / 'tasks'))
+    monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
+    assert bench.cmd_calibrate(SimpleNamespace(dry=False, experiment=None)) == 0
+    assert json.loads((tmp_path / 'manifest/final_ids.json').read_bytes())['pilot_passes'] == {tid: [True, True]}
+    args = [sys.executable, '-B', '-X', 'utf8', str(B / 'sample_size.py'), '--pre', str(pre), '--sims', '2']
+    assert subprocess.run([*args, '--time-scale', '1.5'], capture_output=True, timeout=45).returncode == 0
+    assert subprocess.run(args, capture_output=True, timeout=45).returncode != 0

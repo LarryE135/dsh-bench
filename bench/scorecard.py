@@ -417,8 +417,14 @@ def main():
         ap.error("--conf 必须在 0 和 1 之间")
     if a.weighting == "difficulty" and not a.pre:
         ap.error("--weighting difficulty 需要 --pre <预跑结果目录>（用标准臂预跑的每题答对率算难度权重）")
-    import analyze, integrity
+    import analyze, outcomes
     config = {} if a.demo else analyze.read_config(a.config)
+    with outcomes.grading_scale(config.get("grade_time_scale")):
+        return _report(ap, a, config)
+
+
+def _report(ap, a, config):
+    import analyze, integrity
     if a.base is None:
         a.base = config.get("base_arm") or "std"
     if a.margin is None:

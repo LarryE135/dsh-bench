@@ -355,17 +355,16 @@ def main():
             cfg = json.load(f)
     grader_cmd = grader_cmd or cfg.get("external_grader_cmd")
     scale = a.time_scale if a.time_scale is not None else cfg.get("grade_time_scale")
-    if scale is not None:
-        os.environ["DSHB_GRADE_TIME_SCALE"] = str(scale)
-    if os.environ.get("DSHB_GRADE_TIME_SCALE"):
-        try:
-            print(f"编程题判分时限系数：{grade.time_scale()}")
-        except RuntimeError as ex:
-            raise SystemExit(str(ex))
-    runs = os.path.abspath(a.runs)
-    with grade_lock(runs):
-        integrity.require_intact(runs, regrade=a.regrade)
-        return grade_directory(a, cfg, runs, grader_cmd)
+    with outcomes.grading_scale(scale):
+        if os.environ.get("DSHB_GRADE_TIME_SCALE"):
+            try:
+                print(f"编程题判分时限系数：{grade.time_scale()}")
+            except RuntimeError as ex:
+                raise SystemExit(str(ex))
+        runs = os.path.abspath(a.runs)
+        with grade_lock(runs):
+            integrity.require_intact(runs, regrade=a.regrade)
+            return grade_directory(a, cfg, runs, grader_cmd)
 
 
 def grade_directory(a, cfg, runs, grader_cmd):
@@ -414,19 +413,12 @@ def grade_directory(a, cfg, runs, grader_cmd):
         if rid and owners.setdefault(rid, key) != key:
             print(f"✘ 同一 rid={rid} 对应不同作答，请先分离运行目录，再评分。")
             return 2
-    # 在任何备份、补写作答或写分之前核对所有副本，不能由文件顺序决定采用哪份作答证据。
+    # 原件先按 RID 分组。限定实验或题号时，无关 RID 的重复副本不能阻挡当前批次。
     copies = {}
     for row in all_atts:
         if row.get("rid"):
             copies.setdefault(row["rid"], []).append(row)
-    att_by_rid = {}
-    for rid, rows in copies.items():
-        if len(rows) > 1:
-            conflicts = outcomes.attempt_conflicts(rows)
-            if conflicts:
-                print(f"✘ 同一 rid={rid} 的作答记录冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
-                return 2
-        att_by_rid[rid] = rows[0]
+    att_by_rid = {rid: rows[0] for rid, rows in copies.items()}
     if len(att_by_rid) != len(all_atts):
         print(f"去重：{len(all_atts)} 条作答中保留 {len(att_by_rid)} 个不同 rid")
 
@@ -444,10 +436,18 @@ def grade_directory(a, cfg, runs, grader_cmd):
             skipped.add(rid)
         return matched
 
-    atts = [x for x in att_by_rid.values() if in_scope(x, count_skip=True)]
+    atts = []
+    for rid, rows in copies.items():
+        if len(rows) > 1 and any(in_scope(row) for row in rows):
+            conflicts = outcomes.attempt_conflicts(rows)
+            if conflicts:
+                print(f"✘ 同一 rid={rid} 的作答记录冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
+                return 2
+        if in_scope(rows[0], count_skip=True):
+            atts.append(rows[0])
 
     # 普通补评和显式重评共用一条写入路径。成功拿到新成绩之前不改原结果。
-    latest, prior, paths = {}, {}, {}
+    latest, prior, paths, results = {}, {}, {}, {}
     for fp in res_files:
         for row in _lines(fp):
             if not in_scope(row, count_skip=a.regrade):
@@ -459,12 +459,25 @@ def grade_directory(a, cfg, runs, grader_cmd):
                     return 2
                 continue
             paths.setdefault(rid, set()).add(fp)
+            results.setdefault(rid, []).append(row)
             # 低信任诊断也有判分可保留。正式统计和选题另由 outcomes.usable 把关。
             if outcomes.scored(row):
                 prior.setdefault(rid, []).append(row)
             if rid not in latest or outcomes.stamp(row) >= outcomes.stamp(latest[rid]):
                 latest[rid] = row
 
+    # 修改成绩前核对关联的作答事实。避免一次重评把不同的验证状态或并发设置抹掉。
+    for rid, scores in results.items():
+        current = outcomes.latest_scores(scores)
+        if rid in copies:
+            conflicts = outcomes.attempt_conflicts(copies[rid], current)
+        elif len(current) > 1:
+            conflicts = outcomes.attempt_conflicts(current)
+        else:
+            continue
+        if conflicts:
+            print(f"✘ 同一 rid={rid} 的作答记录冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
+            return 2
     stale = outcomes.stale_scores(runs)
     outdated = {rid for rid, row in latest.items()
                 if needs_grade(row) or (stale and provenance.digest(row) in stale)}

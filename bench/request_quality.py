@@ -74,6 +74,7 @@ def evidence(arm, row):
         "plan_id": provenance.digest(plan), "tag": outcomes.usage_tag(row),
         "_schedule": schedule,
         "plan_conflict": "plan" in row.get("design_conflicts", ()) or (plan is not None and stage is None),
+        "status_conflict": "status" in row.get("design_conflicts", ()),
         "response_missing": row.get("status", "ok") == "ok" and not confirmed,
         "served_model": next(iter(models)) if len(models) == 1 else None,
         "model_unconfirmed": bool(usage.get("model_missing_requests") or len(models) > 1
@@ -103,8 +104,8 @@ def stage_peers(selected, context):
         entry = {k: v for k, v in r.items() if k != "_schedule"}
         if _group(r) in groups:
             peers.append(entry)
-        elif not r["stage"] or r.get("plan_conflict"):
-            # 并列计划可能选中了空副本。按对照原计划核对该臂和遍次，不让冲突从阶段消失。
+        else:
+            # 同实验、同题、同臂和同一遍次不能用另一份计划或空计划绕过原阶段对账。
             for (exp, stage, plan_id), schedule in groups.items():
                 if exp == r["experiment_id"] and _stage(schedule, r["arm"], r["rep"]) == stage:
                     peers.append(dict(entry, stage=stage, plan_id=plan_id, plan_conflict=True))
@@ -132,6 +133,7 @@ def stage_issues(records, compared_arms, *, peers=()):
             latest = dict(latest, usage_log_error=latest["usage_log_error"] or old["usage_log_error"] or mismatch,
                           usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"],
                           plan_conflict=latest.get("plan_conflict") or old.get("plan_conflict"),
+                          status_conflict=latest.get("status_conflict") or old.get("status_conflict"),
                           model_unconfirmed=latest.get("model_unconfirmed") or old.get("model_unconfirmed")
                           or latest.get("served_model") != old.get("served_model"),
                           response_missing=latest.get("response_missing") or old.get("response_missing"))
@@ -142,11 +144,14 @@ def stage_issues(records, compared_arms, *, peers=()):
     requests, errors = Counter(), Counter()
     write_failed, ambiguous, disputed, missing = set(), set(), set(), set()
     model_issues, by_stage = set(), {}
+    status_issues = set()
     tag_counts = Counter((_group(r), r["tag"]) for r in cells.values() if r["tag"])
     for r in cells.values():
         key = _group(r)
         if r.get("plan_conflict"):
             disputed.add(key)
+        if r.get("status_conflict"):
+            status_issues.add(key)
         if r["stage"] and r.get("response_missing"):
             missing.add(key)
         if r["stage"]:
@@ -162,11 +167,13 @@ def stage_issues(records, compared_arms, *, peers=()):
             requests[key] += r["requests"]
             errors[key] += r["errors"]
     issues = []
-    for key in sorted(requests.keys() | write_failed | ambiguous | disputed | missing | model_issues, key=str):
+    for key in sorted(requests.keys() | write_failed | ambiguous | disputed | missing | model_issues | status_issues, key=str):
         exp, stage, _ = key
         label = f"实验 {exp} 的 {stage or '未知阶段'}"
         if key in disputed:
             issues.append(f"{label} 存在计划冲突或无效区间，无法唯一确定请求所属阶段")
+        if key in status_issues:
+            issues.append(f"{label} 存在作答状态冲突，无法核对正常作答的成功响应")
         if key in missing:
             issues.append(f"{label} 有正常作答缺少可归属的成功响应，无法核实阶段请求")
         if key in model_issues:

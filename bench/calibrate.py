@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--dry", action="store_true", help="试运行：只打印结果，不写 final_ids.json 也不改 task.json")
     ap.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
     ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--time-scale", type=float, help="复核编程题评分标识时采用的判分时限系数")
     a = ap.parse_args()
     integrity.require_intact(a.runs)
     if a.repeats < 1:
@@ -104,10 +105,11 @@ def main():
         print(f"预跑数据不足，需补跑：{incomplete or a.arm}")
         return 0 if a.dry else 2
     inconsistent = []
-    for tid, rs in sorted(runs.items()):
-        keys = {provenance.grading_key(r) for r in rs.values() if "grader_error" not in (r.get("detail") or {})}
-        if not outcomes.same_grading(tid, hashes[tid], keys, task=tasks[tid]):
-            inconsistent.append(tid)
+    with outcomes.grading_scale(a.time_scale):
+        for tid, rs in sorted(runs.items()):
+            keys = {provenance.grading_key(r) for r in rs.values() if "grader_error" not in (r.get("detail") or {})}
+            if not outcomes.same_grading(tid, hashes[tid], keys, task=tasks[tid]):
+                inconsistent.append(tid)
     if inconsistent:
         print(f"预跑评分标准不一致，需要重新判分：{inconsistent}")
         return 0 if a.dry else 2

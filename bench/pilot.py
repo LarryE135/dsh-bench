@@ -1,7 +1,6 @@
 """基准臂预跑诊断。只读 runs_pre，既不写题，也不替代正式配对分析。"""
 
 from collections import Counter, defaultdict
-import os
 from statistics import mean
 
 import analyze
@@ -196,16 +195,8 @@ def report(cfg, config_path, runs, tdir, suite, experiment):
 
     result = analyze.load(runs, analyze.load_price(config_path), scope=match, experiment=experiment)
     rows = list(result.get(base, {}).values())
-    previous = os.environ.get("DSHB_GRADE_TIME_SCALE")
-    try:
-        if cfg.get("grade_time_scale") is not None:
-            os.environ["DSHB_GRADE_TIME_SCALE"] = str(cfg["grade_time_scale"])
+    with outcomes.grading_scale(cfg.get("grade_time_scale")):
         data = summarize(cfg, tasks, rows, analyze.EXCLUDED)
-    finally:
-        if previous is None:
-            os.environ.pop("DSHB_GRADE_TIME_SCALE", None)
-        else:
-            os.environ["DSHB_GRADE_TIME_SCALE"] = previous
     data["experiment"] = provenance.select_experiment(rows + analyze.EXCLUDED, experiment)
     data["suite"] = suite
     return data
