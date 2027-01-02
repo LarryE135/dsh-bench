@@ -51,6 +51,10 @@ RULE_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
 
 FLASH_PACKAGE = "dsh-flash-presets"
 FLASH_VERSION = "0.4.6-alpha2"
+RC2 = "0.4.0-rc.2"
+RC2_FLASH_VERSION = "0.4.6-alpha1"
+RC2_FLASH_PATCH_SHA256 = "37216eec8d37b7a7e8c848e9369e352ac69224e63934c04f550bfefac5c51598"
+REMOVED_WORKFLOWS = ("workflow-ptc", "tool-workflow")
 FLASH_PRESETS = ("flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance")
 # Reviewed cordis.patch.yml from the published alpha2 package, UTF-8 with LF.
 # A new bundle needs a review of its insertions and changes to host rows.
@@ -241,13 +245,18 @@ def tool_pair(dsh_version):
 
 
 def ptc_on(dump_text):
-    rows = split_rows(dump_text)
+    rows = split_rows(dump_text, unique=REGISTRIES)
     for native, ptc in (REGISTRIES, EXECUTORS):
         if native in rows or ptc in rows:
             if not (native in rows and ptc in rows):
                 return False
-            return (parse_entry(rows[native]).get("disabled") is True
-                    and parse_entry(rows[ptc]).get("disabled") is False)
+            left, right = parse_entry(rows[native]), parse_entry(rows[ptc])
+            # 单独的覆盖层只有开关。真实导出同时给出两个模块名。
+            if native in REGISTRIES and ("name" in left or "name" in right):
+                if any(entry.get("name") != "@deepseek-ai/dsh-" + rid
+                       for rid, entry in ((native, left), (ptc, right))):
+                    return False
+            return left.get("disabled") is True and right.get("disabled") is False
     if "tool-presentation" in rows:
         return preset_wants_ptc({"tool-presentation": parse_entry(rows["tool-presentation"])})
     return False
@@ -366,12 +375,20 @@ def find_preset_file(preset_id, cfg=None, arm=None):
     return hits[0] if hits else None
 
 
-def uses_flash_bundle(arm):
-    """The plugin declaration is part of the experiment identity. A preset alone grants no extra rows."""
+def flash_bundle_pins(arm):
+    """按明确声明的包版本锁定注册补丁。本地归档另由安装后的元数据识别版本。"""
+    pins = {FLASH_VERSION: FLASH_PATCH_SHA256, RC2_FLASH_VERSION: RC2_FLASH_PATCH_SHA256}
     plugins = arm.get("plugins") or []
-    return (arm.get("preset") in FLASH_PRESETS and isinstance(plugins, list) and len(plugins) == 1
-            and isinstance(plugins[0], str)
-            and (plugins[0] == f"{FLASH_PACKAGE}@{FLASH_VERSION}" or plugins[0].lower().endswith(".tgz")))
+    if (arm.get("preset") not in FLASH_PRESETS or not isinstance(plugins, list)
+            or len(plugins) != 1 or not isinstance(plugins[0], str)):
+        return {}
+    if plugins[0].lower().endswith(".tgz"):
+        return pins
+    return {v: sha for v, sha in pins.items() if plugins[0] == f"{FLASH_PACKAGE}@{v}"}
+
+
+def uses_flash_bundle(arm):
+    return bool(flash_bundle_pins(arm))
 
 
 def _same_config(a, b):
@@ -381,7 +398,7 @@ def _same_config(a, b):
 
 def flash_bundle_rows(cfg, arm, version):
     """Read the reviewed bundle as YAML data. Never derive expected rows from the candidate dump."""
-    import isolation, leakcheck
+    import isolation
     spec = cfg["arms"][arm]
     if not uses_flash_bundle(spec) or version_of(version) not in ("0.4.0-rc.2", "0.4.1-alpha.2"):
         raise ValueError("Flash 组合包需要已核实的插件、预设和 DSH 版本")
@@ -390,30 +407,40 @@ def flash_bundle_rows(cfg, arm, version):
     source = find_preset_file(selected, cfg, arm)
     if not source:
         raise ValueError(f"当前 profile 未安装 {selected}")
-    package = Path(source).parents[1]
-
-    def read(path):
-        if leakcheck.is_link_like(str(path)):
-            raise ValueError(f"组合包元数据不能是链接：{path.name}")
-        return path.read_text(encoding="utf-8")
-
-    def obj(data, *keys):
-        for key in keys:
-            data = data.get(key) if isinstance(data, dict) else None
-        return data if isinstance(data, dict) else {}
-
-    manifest = json.loads(read(profile / "package.json"))
-    bundles = obj(manifest, "dsh", "profile").get("bundles")
-    dependency = obj(manifest, "dependencies").get(FLASH_PACKAGE)
+    manifest = json.loads(_read_bundle_file(profile / "package.json"))
+    bundles = _bundle_object(manifest, "dsh", "profile").get("bundles")
+    dependency = _bundle_object(manifest, "dependencies").get(FLASH_PACKAGE)
     if (not isinstance(bundles, list) or bundles.count(FLASH_PACKAGE) != 1
             or not isinstance(dependency, str) or not dependency):
         raise ValueError("当前 profile 没有唯一注册 dsh-flash-presets")
-    meta = obj(json.loads(read(package / "package.json")))
-    if (meta.get("name") != FLASH_PACKAGE or meta.get("version") != FLASH_VERSION
-            or obj(meta, "dsh", "bundle").get("patch") != "cordis.patch.yml"):
-        raise ValueError(f"需要已核实的 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包")
-    patch = read(package / "cordis.patch.yml")
-    if hashlib.sha256(patch.encode("utf-8")).hexdigest() != FLASH_PATCH_SHA256:
+    return flash_package_rows(source, selected, flash_bundle_pins(spec), version)
+
+
+def _read_bundle_file(path):
+    import leakcheck
+    if leakcheck.is_link_like(str(path)):
+        raise ValueError(f"组合包元数据不能是链接：{path.name}")
+    return path.read_text(encoding="utf-8")
+
+
+def _bundle_object(data, *keys):
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def flash_package_rows(source, selected, pins, host):
+    """转换与实装验收共用一份声明，逐项保留插件和宿主覆盖行。"""
+    package = Path(source).absolute().parents[1]
+    meta = _bundle_object(json.loads(_read_bundle_file(package / "package.json")))
+    version = meta.get("version")
+    if (meta.get("name") != FLASH_PACKAGE or not isinstance(version, str) or version not in pins
+            or _bundle_object(meta, "dsh", "bundle").get("patch") != "cordis.patch.yml"):
+        raise ValueError("Flash 组合包与声明的插件或版本不一致")
+    if version == RC2_FLASH_VERSION and (version_of(host) != RC2 or selected != FLASH_PRESETS[0]):
+        raise ValueError("Flash alpha1 组合包仅复核了 DSH 0.4.0-rc.2 上的 Lean v3.5")
+    patch = _read_bundle_file(package / "cordis.patch.yml")
+    if hashlib.sha256(patch.encode("utf-8")).hexdigest() != pins[version]:
         raise ValueError("Flash 组合包补丁与已核实版本不一致")
     expected = {}
     for block in yaml.load(patch, Loader=L):
@@ -425,7 +452,7 @@ def flash_bundle_rows(cfg, arm, version):
             rid = block["id"]
             expected[rid] = {"name": "@deepseek-ai/dsh-" + rid, **block}
     expected["session-log-deepseek"]["config"] = {"enabled": False}  # common.patch.yml
-    preset = yaml.load(read(Path(source)), Loader=L)
+    preset = yaml.load(_read_bundle_file(Path(source)), Loader=L)
     if not _same_config(preset, [{"insert": [expected["preset-" + selected]]}]):
         raise ValueError(f"组合包注册行与 {selected} 预设文件不一致")
     return expected
@@ -666,7 +693,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         if rid not in drows or not _same_config(dict(drows[rid], id=rid), expected):
             buckets["mismatch"].append((rid, "组合包要求的行缺失或名称、启用状态、配置不一致"))
         else:
-            buckets["aligned"].append((rid, f"与 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包一致"))
+            buckets["aligned"].append((rid, f"与已核实的 {FLASH_PACKAGE} 组合包一致"))
 
     for rid, pr in prows.items():
         if rid in bundle_rows:
@@ -759,6 +786,28 @@ def probe_version(cfg):
         return None
 
 
+def check_rc2_shell(bundle):
+    settings = bundle["flash-presets"].get("config") or {}
+    bash = bundle["fl-bash"]
+    if (settings.get("preferFlBash", {}).get("enabled") is not True
+            or eff_disabled(bash.get("disabled")) or (bash.get("config") or {}).get("enabled") is not True):
+        raise ValueError("Flash 组合包没有启用独占 fl_bash")
+
+
+def rc2_flash_rows(prows, bundle, factory):
+    """RC2 headless 不执行桌面的 composedPreset，显式还原组合包的互斥 Shell。"""
+    check_rc2_shell(bundle)
+    expected = dict(prows)
+    for rid in REMOVED_WORKFLOWS:
+        if rid not in factory and expected.get(rid, {}).get("disabled") is True:
+            del expected[rid]
+    control = "tool-subagent-control"
+    if control in prows and "config" not in prows[control] and control in factory:
+        expected[control] = dict(prows[control], config=factory[control].get("config"))
+    expected["tool-pwsh"] = dict(prows.get("tool-pwsh", {}), disabled=True)
+    return expected
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True)
@@ -802,6 +851,8 @@ def main():
         # 离线传入预设文件时可能没有 DSH，仍然严格拒绝未经核实的额外启用行。
         factory = None if a.preset_file else factory_headless_rows(cfg)
         expect = arm.get("expect") or {}
+        if bundle and version_of(ver) == RC2 and expect.get("ptcShell") == "fl_bash":
+            prows = rc2_flash_rows(prows, bundle, factory)
         control = a.preset if expect.get("headlessControl") is True else None
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
                           policy["factory_persona_prefix"], dsh_version=ver, factory=factory, headless_control=control,

@@ -13,7 +13,8 @@
   - quick（24 题）：覆盖原有 10 个能力轴，15–25 分钟快速回归（适合插件 PR 迭代）；
   - plugin-stress（10 题）：零污染自建多文件工程与高频管线压测；
   - permissive（85 题）：排除 LCB 仅限研究题；
-  - full（108 题）：v2-core + plugin-stress 全量主测。
+  - full-trusted（108 题）：v2-core + plugin-stress 的正式配对题单；
+  - full（113 题）：v1-core + plugin-stress，保留原计划供历史复核。
 """
 import collections
 import hashlib
@@ -132,7 +133,8 @@ def summarize_suites(root=ROOT):
             clusters.add(cluster_of(tid, t))
         description = s.get("description") or ""
         if s["task_set"] & DIAGNOSTIC_ONLY:
-            description = "仅供历史复核，含诊断题。新主测请用 v2-core。" + description
+            replacement = "full-trusted" if s.get("name") == "full" else "v2-core"
+            description = f"仅供历史复核，含诊断题。新主测请用 {replacement}。" + description
         out.append({
             "name": s.get("name") or os.path.splitext(fn)[0],
             "description": description,

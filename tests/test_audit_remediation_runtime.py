@@ -908,7 +908,7 @@ def test_v140_js_preexisting_node_modules_blocked_in_docker_mode(tmp_path):
 
 def test_v140_config_templates_match_rw_mount_policy():
     templates = [ROOT / "config.example.json", *sorted((ROOT / "configs").glob("*.example.json"))]
-    assert len(templates) == 6
+    assert len(templates) == 7
     for path in templates:
         doc = json.loads(path.read_text(encoding="utf-8"))
         note = doc.get("_docker_home_mount说明", "")

@@ -137,6 +137,7 @@ def test_r01_midstream_disconnect_is_still_logged(tmp_path, mode):
 # ---------------------------------------------------------------- R-08 /__tag 鉴权 + R-21 推导 miss
 class _OpenAIUp(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
+        self.server.request_session = self.headers.get_all("x-opencode-session")
         self.server.request_body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         b = json.dumps({"model": "m", "choices": [], "usage": {"prompt_tokens": 10000, "completion_tokens": 200,
                                                                   "prompt_tokens_details": {"cached_tokens": 6000}}}).encode()
@@ -186,6 +187,20 @@ def test_r08_tag_requires_runner_token(openai_proxy, monkeypatch):
     run_bench.tag(port, None)
     assert _post(port, route + "/v1/chat/completions", b"{}") == 403
     assert [r["tag"] for r in jl(log)] == ["rid_real"]
+
+
+def test_opencode_session_follows_the_attempt_on_the_wire(openai_proxy, monkeypatch):
+    srv, _ = openai_proxy
+    port = srv.server_address[1]
+    monkeypatch.setitem(run_bench.TAG_TOKENS, port, srv.tag_token)
+    srv.extra_headers = {"x-opencode-session": "{attempt}"}
+    for index in ("1", "2"):
+        route = "/" + index * 32
+        run_bench.tag(port, "answer-" + index, route)
+        expected = usage_proxy.attempt_headers(srv.extra_headers, route)["x-opencode-session"]
+        for client in ({}, {"X-OpenCode-Session": "shared"}):
+            assert _post(port, route + "/v1/chat/completions", b"{}", client) == 200
+            assert srv.test_upstream.request_session == [expected]
 
 
 def test_r08_proxy_start_always_has_token(tmp_path):

@@ -29,9 +29,13 @@ def test_current_and_historical_suites():
     assert core["task_set"] == ids("main") and len(core["task_ids"]) == 98
     assert len(ids("pool")) == 155 and ids("pool") == ids("main") | ids("reserve")
     assert ids("diagnostic") == suites.DIAGNOSTIC_ONLY
-    assert suites.load_suite("full")["task_set"] == core["task_set"] | suites.load_suite("plugin-stress")["task_set"]
+    stress = suites.load_suite("plugin-stress")["task_ids"]
+    full = suites.load_suite("full")["task_ids"]
+    trusted = suites.load_suite("full-trusted")["task_ids"]
+    assert full == legacy + stress and provenance.digest(full) == "fccf8d0358159540d90a5c5a"
+    assert trusted == core["task_ids"] + stress and provenance.digest(trusted) == "b8f29fdaf5f7355aad0517f1"
     for path in (ROOT / "suites").glob("*.json"):
-        if path.stem != "v1-core":
+        if path.stem not in ("v1-core", "full"):
             assert suites.load_suite(str(path))["task_set"].isdisjoint(suites.DIAGNOSTIC_ONLY)
     for tid in suites.DIAGNOSTIC_ONLY:
         assert not outcomes.usable({"task_id": tid, "pass": True})  # 早期账本缺少信任标记
@@ -72,7 +76,7 @@ def test_plan_before_dispatch(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bench, "gated", lambda *_: pytest.fail("含诊断题时须在启动前停止"))
     custom = tmp_path / "custom.json"
     custom.write_text(json.dumps({"task_ids": [*args.only, "code-poly-python-grep"]}), encoding="utf8")
-    for args.suite in ("v1-core", str(custom)):
+    for args.suite in ("v1-core", "full", str(custom)):
         assert bench.cmd_stage(args, "stage1") == 2
         assert bench.cmd_pre(args) == 2
         assert "仅供诊断" in capsys.readouterr().out

@@ -380,7 +380,7 @@ def canary(cfg, arm, text, profile_pkg=""):
     marker = ex.get("marker"); want_rules = ex.get("rules", 0)
     import preset_fidelity
     try:
-        rows = preset_fidelity.split_rows(text, unique={"system-prompt"})
+        rows = preset_fidelity.split_rows(text, unique={"system-prompt", *preset_fidelity.REGISTRIES})
         suffix = preset_fidelity.active_persona(rows)
     except ValueError as exc:
         return [(False, str(exc))]
@@ -422,6 +422,12 @@ def boot_probe(cfg, arm, sdir):
     prof = isolation.profile_of(cfg, arm)
     env = isolation.clean_env(cfg, isolation.dsh_home(cfg, docker), leakcheck.RX)
     env[isolation.provider_spec(cfg)["api_key_env"]] = "sk-local-probe-only"
+    shell = cfg["arms"][arm].get("expect", {}).get("ptcShell")
+    if shell is not None:
+        if shell not in ("pwsh", "fl_bash", "bash"):
+            return False, "ptcShell 需指定 pwsh、fl_bash 或 bash"
+        if docker:
+            return False, "ptcShell 验证需要 env 模式下的本机启动探针"
     if docker:
         # 容器的回环与宿主隔离，不为探针开放容器网络。
         base = isolation.base_url(cfg, 1, False)
@@ -430,7 +436,7 @@ def boot_probe(cfg, arm, sdir):
         cmd = isolation.docker_cmd(cfg, "probe-" + isolation.new_id(), prof, sdir, sdir, patches, env, "ok", net="none")
         rc, out, err = sh(cmd, timeout=180, env=isolation.docker_cli_env(cfg, env))
     else:
-        with launch_probe.endpoint(cfg) as (base, prompt, marker, received):
+        with launch_probe.endpoint(cfg, shell=shell) as (base, prompt, marker, received):
             patches = isolation.materialize_patches(cfg, arm, sdir, base, os.path.join(sdir, "s"), os.path.join(sdir, "t"))
             cmd = (run_bench.resolve_dsh(cfg) + ["--profile", prof]
                    + sum((["--patch", p] for p in patches), []) + ["--json", prompt])
@@ -444,7 +450,10 @@ def boot_probe(cfg, arm, sdir):
         return False, f"启动失败（{', '.join(bad)}）：{first[:300]}"
     if not docker:
         if rc == 1 and received.is_set() and marker in blob:
-            return True, "已核实本机模型请求与离线响应，未转发上游"
+            verified = f"（run_code / {shell}）" if shell else ""
+            return True, f"已核实本机模型请求与离线响应{verified}，未转发上游"
+        if shell and not received.is_set():
+            return False, f"未确认 run_code 及其独占 Shell {shell}，请检查平台、插件和覆盖层"
         return False, f"未确认本机模型请求及响应（退出码 {rc}，匹配请求：{received.is_set()}），请检查适配器、模型和路径"
     if rc == 1 and (launch_probe.docker_transport_error(out) or re.search(
             r"refused|econnrefused|fetch failed|connect(?:ion)? (?:error|failed)|cannot connect|拒绝连接|无法连接|10061", blob, re.I)):
@@ -574,8 +583,9 @@ def setup_binding(cfg):
             # A revised translation policy requires fresh setup, not a new paid run.
             import preset_fidelity
             profiles[arm]["compaction_policy"] = provenance.file_digest(preset_fidelity.FLASH_COMPACTION)
-            if preset_fidelity.uses_flash_bundle(cfg["arms"][arm]):
-                profiles[arm]["flash_bundle_patch"] = preset_fidelity.FLASH_PATCH_SHA256
+            pins = preset_fidelity.flash_bundle_pins(cfg["arms"][arm])
+            if pins:
+                profiles[arm]["flash_bundle_patch"] = pins
     source = None
     if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
         web = os.path.join(isolation.dsh_home(cfg), "profiles", "web")
@@ -833,7 +843,7 @@ def probe_upstream(cfg, timeout=90):
     model = cfg.get("model") or spec["default_model"]
     url = up + spec["probe_path"]
     headers = {"content-type": "application/json"}
-    headers.update(spec.get("extra_headers") or {})
+    headers.update(usage_proxy.attempt_headers(spec.get("extra_headers")))
     if spec["protocol"] == "openai":
         body = json.dumps({"model": model, "max_tokens": 1, "stream": False,
                            "messages": [{"role": "user", "content": "ping"}]}).encode()
@@ -1838,7 +1848,7 @@ def _eligible_plan(tasks, only):
                      if (only is None or t["task_id"] in only) and suites.diagnostic_only(t))
     if blocked:
         print(f" {BAD} 题单中有仅供诊断的题，不能预跑校准或正式作答：{', '.join(blocked)}。"
-              "请在独立副本用 v2-core 开始新主测，旧题单可用 report 复核。")
+              "请在独立副本用 v2-core 或 full-trusted 开始新主测，旧题单可用 report 复核。")
         return False
     return True
 

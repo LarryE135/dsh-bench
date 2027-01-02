@@ -47,6 +47,8 @@ def translate_preset(prows, dsh_version=None):
         allow_map = pf.DEFAULT_ALLOW
         factory_persona_prefix = pf.FACTORY_PERSONA_PREFIX
 
+    native, ptc = pf.tool_pair(dsh_version)
+    rc2 = pf.version_of(dsh_version) == pf.RC2
     out_rows = []
     skipped = []
     is_ptc = pf.preset_wants_ptc(prows)
@@ -55,6 +57,9 @@ def translate_preset(prows, dsh_version=None):
     must_have = {}
 
     for rid, pr in prows.items():
+        if rc2 and rid in pf.REMOVED_WORKFLOWS and pr.get("disabled") is True:
+            skipped.append((rid, "RC2 出厂已移除，预设显式停用"))
+            continue
         if rid in web_only:
             skipped.append((rid, "web 专用插件，headless 无需挂载"))
             continue
@@ -86,11 +91,16 @@ def translate_preset(prows, dsh_version=None):
             continue
         if rid == "tool-presentation":
             if is_ptc:
-                native, ptc = pf.tool_pair(dsh_version)
                 out_rows.append({"id": native, "disabled": True})
                 out_rows.append({"id": ptc, "disabled": False})
             continue
         if rid in pf.TOOL_ROWS:
+            if rc2:
+                rid = rid.replace("tool-executor-", "tool-registry-")
+                if rid == ptc and is_ptc:
+                    if not any(key in prows for key in (native, "tool-executor-native")):
+                        out_rows.append({"id": native, "disabled": True})
+                    pr = dict(pr, disabled=False)
             row = {"id": rid}
             if "disabled" in pr and isinstance(pr["disabled"], bool):
                 row["disabled"] = pr["disabled"]
@@ -131,6 +141,9 @@ def translate_preset(prows, dsh_version=None):
         elif rid == "tool-workflow" and dis is True:
             must_have[rid] = "disabled: true"
 
+    if rc2 and is_ptc:
+        must_have["tool-registry-native"] = "disabled: true"
+        must_have["tool-registry-ptc"] = "disabled: false"
     expect = {
         "rules": n_rules,
         "ptc": is_ptc,
@@ -164,16 +177,31 @@ def main():
     ap.add_argument("--out", default=None, help="输出的 headless overlay YAML 路径（不传则打印到 stdout）")
     ap.add_argument("--dsh-version", default=None, help="目标 DSH 版本（例如 0.4.0-rc.2，决定压缩配置支持的字段）")
     ap.add_argument("--print-expect", action="store_true", help="同时打印可直接粘贴进 config.json 的 expect 片段")
+    ap.add_argument("--ptc-shell", choices=["fl_bash"], help="锁定 RC2 + Flash alpha1 在 Windows 上的独占 Shell")
     a = ap.parse_args()
 
-    prows = pf.preset_rows(a.preset, "", a.preset_file)
     try:
+        bundle = None
+        if a.ptc_shell:
+            if pf.version_of(a.dsh_version) != pf.RC2 or a.preset != pf.FLASH_PRESETS[0]:
+                raise ValueError("--ptc-shell fl_bash 需要 RC2 的 Flash Lean v3.5 组合包")
+            pins = {pf.RC2_FLASH_VERSION: pf.RC2_FLASH_PATCH_SHA256}
+            bundle = pf.flash_package_rows(a.preset_file, a.preset, pins, a.dsh_version)
+            pf.check_rc2_shell(bundle)
+            plugins = bundle["preset-" + a.preset]["config"]["plugins"]
+            prows = {r["id"]: r for r in pf.flat(plugins)}
+        else:
+            prows = pf.preset_rows(a.preset, "", a.preset_file)
         rows, expect, skipped = translate_preset(prows, dsh_version=a.dsh_version)
-    except pf.PolicyError as ex:
-        print(f"放行表：{ex}", file=sys.stderr)
-        return 2
-    except ValueError as ex:
-        print(f"预设解析失败：{ex}", file=sys.stderr)
+        if bundle:
+            if not expect["ptc"]:
+                raise ValueError("已安装的预设未启用 PTC")
+            rows.append({"id": "tool-pwsh", "disabled": True})
+            expect["mustHave"]["fl-bash"] = bundle["fl-bash"]["name"]
+            expect["mustHave"]["tool-pwsh"] = "disabled: true"
+            expect["ptcShell"] = a.ptc_shell
+    except (pf.PolicyError, OSError, ValueError, yaml.YAMLError) as ex:
+        print(f"预设转换失败：{ex}", file=sys.stderr)
         return 2
     text = render_yaml(a.preset, os.path.basename(a.preset_file), rows, skipped)
 

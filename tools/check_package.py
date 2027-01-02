@@ -430,14 +430,21 @@ def check_pkg(pkg, z=None, release=False):
         bad.append("manifest 与题目目录不一致（先跑 python bench/bench.py manifest）")
     # --ref 仍支持没有诊断角色的历史发行包。
     if "diagnostic" in roles.values():
-        for name, selected in (("v1-core", ("main", "diagnostic")), ("v2-core", ("main",))):
+        stress = [r["task_id"] for r in rows if r.get("role") == "suite" and r.get("batch") == "plugin_v1"]
+        historical = [tid for tid, role in roles.items() if role in ("main", "diagnostic")]
+        current = [tid for tid, role in roles.items() if role == "main"]
+        for name, expected in (("v1-core", historical), ("v2-core", current),
+                               ("full", historical + stress), ("full-trusted", current + stress)):
             rel = f"suites/{name}.json"
-            expected = [tid for tid, role in roles.items() if role in selected]
             try:
                 if json.loads(_read(pkg, rel))["task_ids"] != expected:
                     bad.append(f"{rel} 题号或顺序与发行清单不符")
-                if z is not None and not any(p.endswith("/" + rel) for p in z.namelist()):
-                    bad.append(f"zip 里缺 {rel}")
+                if z is not None:
+                    members = [p for p in z.namelist() if p.endswith("/" + rel)]
+                    if len(members) != 1:
+                        bad.append(f"zip 里缺 {rel} 或存在重复条目")
+                    elif json.loads(z.read(members[0]))["task_ids"] != expected:
+                        bad.append(f"zip 里 {rel} 题号或顺序与发行清单不符")
             except (OSError, ValueError, KeyError, TypeError) as ex:
                 bad.append(f"固定题单 {rel} 无法读取：{ex}")
     for t in tids:

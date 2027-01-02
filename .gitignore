@@ -33,3 +33,5 @@ venv/
 tasks/know-ceval-*/
 tasks/know-gpqa-*/
 
+# 由本地安装的 Flash 包生成，避免提交第三方预设或本机覆盖层。
+/overlays/lean-v3-5-rc2.patch.yml

@@ -60,6 +60,11 @@ def normalize(row):
     return row
 
 
+def low_trust(row):
+    """兼容没有逐次信任标记的历史诊断题。"""
+    return suites.diagnostic_only(row) or (row.get("detail") or {}).get("high_trust") is False
+
+
 def usable(row):
     # 早期独立预跑文件只有 task_id + pass，没有 status、graded。
     status = row.get("status", "ok")
@@ -67,8 +72,7 @@ def usable(row):
     return bool((status == "ok" or FAILURE.fullmatch(str(status)))
                 and row.get("graded", True) is True and isinstance(row.get("pass"), bool)
                 and not row.get("leak_suspect") and not structural(row)
-                and not suites.diagnostic_only(row)
-                and (row.get("detail") or {}).get("high_trust", True) is not False
+                and not low_trust(row)
                 and "grader_error" not in (row.get("detail") or {}))
 
 

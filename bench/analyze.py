@@ -1575,7 +1575,7 @@ def main():
     ap.add_argument("--conf", type=float, default=0.95, help="置信水平；期中检查用 0.99")
     ap.add_argument("--platform", default=None, help="只统计某个平台的运行（windows / wsl / linux）")
     ap.add_argument("--batch", default=None, help="只统计某一批题（base / hard2 / plugin_v1 / agent_v2 / agent_v3 / agent_v4 / agent_v5 / agent_v6 / agent_v7）")
-    ap.add_argument("--suite", default=None, help="只统计某个套件的题（如 v2-core / quick / plugin-stress / permissive / full）")
+    ap.add_argument("--suite", default=None, help="只统计某个套件的题（如 v2-core / quick / plugin-stress / permissive / full-trusted，旧数据用 v1-core / full）")
     ap.add_argument("--suite-dir", help="只统计指定题库中与当前题目指纹匹配的成绩")
     ap.add_argument("--experiment", help="选择运行记录中的实验标识，旧记录可用 legacy")
     ap.add_argument("--baseline", default=None, help="加载冻结的基线快照 JSON 作为基准臂（见 bench/snapshot.py）")
@@ -1828,11 +1828,13 @@ def main():
         report_data["meta"]["warnings"].append(_pw)
         L.append(f"> ⚠ {_pw}\n")
     L.append("## 运行健康度\n")
-    L.append("| 臂 | 正常结束 | 超时 | 非零退出 | 判分器报错 | 疑似偷看答案 | 代理没记到 token | 自检拦下未跑 |")
-    L.append("|---|---|---|---|---|---|---|---|")
+    L.append("| 臂 | 正常结束 | 超时 | 非零退出 | 判分器报错 | 疑似偷看答案 | 代理没记到 token | 其他排除（含低信任） | 其中低信任 |")
+    L.append("|---|---|---|---|---|---|---|---|---|")
     for arm in sorted(set(res) | set(excluded)):
         rs = list(res.get(arm, {}).values())
         omitted = excluded[arm]
+        blocked = [r for r in omitted if not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {})
+                   and r.get("grade_status") != "pending"]
         hrow = {
             "arm": arm,
             "pending": sum(r.get("grade_status") == "pending" for r in omitted),
@@ -1842,8 +1844,8 @@ def main():
             "grader_error": sum("grader_error" in (r.get("detail") or {}) for r in omitted),
             "leak_suspect": sum(bool(r.get("leak_suspect", False)) for r in omitted),
             "usage_missing": sum(bool(r.get("usage_missing", not r["usage"].get("requests"))) for r in rs),
-            "blocked": sum(not r.get("leak_suspect") and "grader_error" not in (r.get("detail") or {})
-                           and r.get("grade_status") != "pending" for r in omitted),
+            "blocked": len(blocked),
+            "low_trust": sum(outcomes.low_trust(r) for r in blocked),
         }
         # 上游错误率（审计 R-01）：用量日志里非 2xx 与中途断开（incomplete）的请求
         requests = rs + omitted
@@ -1853,7 +1855,7 @@ def main():
         report_data["health"].append(hrow)
         L.append(f"| {arm} | {hrow['ok']} | {hrow['timeout']} | "
                  f"{hrow['exit_nonzero']} | {hrow['grader_error']} | "
-                 f"{hrow['leak_suspect']} | {hrow['usage_missing']} | {hrow['blocked']} |")
+                 f"{hrow['leak_suspect']} | {hrow['usage_missing']} | {hrow['blocked']} | {hrow['low_trust']} |")
     for hrow in report_data["health"]:
         if hrow["pending"]:
             message = f"{hrow['arm']} 有 {hrow['pending']} 份作答尚无对应评分，请先运行 grade。"
@@ -1866,11 +1868,10 @@ def main():
     if any(h["upstream_errors"] for h in report_data["health"]):
         L.append("\n> 分臂汇总用于诊断。正式判定按实验和原计划阶段分别合计参测各臂入选答卷的全部请求，"
                  f"包括重试前的失败请求。每阶段的非 2xx 或中途断开占比须低于 {request_quality.ERROR_LIMIT_PERCENT}%。\n")
-    high_trust_excluded = [r for arm in excluded for r in excluded[arm]
-                           if (r.get("detail") or {}).get("high_trust") is False]
-    if high_trust_excluded:
-        message = (f"有 {len(high_trust_excluded)} 条记录未通过判分真隔离（detail.high_trust=false，见 G-F01/G-F02），"
-                   "已从计分与非劣效结论中排除；请升级判分器或仅将其视为诊断记录。")
+    n_low_trust = sum(h["low_trust"] for h in report_data["health"])
+    if n_low_trust:
+        message = (f"有 {n_low_trust} 条记录属于仅供诊断的题目或判分器标记为低信任（detail.high_trust=false），"
+                   "已从计分与非劣效结论中排除。")
         report_data["meta"]["warnings"].append(message)
         L.append(f"\n> ⚠ {message}\n")
     L.append("\n## 各臂总览\n")

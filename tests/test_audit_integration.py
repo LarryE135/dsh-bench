@@ -323,8 +323,9 @@ def test_docs_suite_counts_follow_suite_files():
     roles = _role_counts()
     assert (core, roles["main"], roles["reserve"], roles["diagnostic"]) == (98, 98, 57, 5)
     assert _suite_size("v1-core") == core + roles["diagnostic"] == 103
+    assert _suite_size("full-trusted") == full - roles["diagnostic"] == 108
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for frag in (f"`v2-core` {core} 题", f"`permissive` {perm} 题", f"`full` {full} 题", f"`quick` {quick} 题",
+    for frag in ("`full-trusted` 108 题", f"`v2-core` {core} 题", f"`permissive` {perm} 题", f"`full` {full} 题", f"`quick` {quick} 题",
                  f"{roles['main']} 主测 + {roles['reserve']} 候补", "知识 7", "980 份", "310 份"):
         assert frag in readme, frag
     design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")

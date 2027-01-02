@@ -5,8 +5,9 @@
   - v2-core.json       ：98 题（当前主测）；v1-core.json 保留原 103 题供历史复核
   - plugin-stress.json ：10 题（零污染 CC0 多文件工程 + 高频批量管线压测）
   - quick.json         ：24 题（覆盖原有 10 个能力轴、24 个独立簇，适合插件 PR 快速回归）
-  - permissive.json    ：85 题（从 full 剔除仅限研究的 LCB 题）
-  - full.json          ：108 题（v2-core + plugin-stress 全量主测）
+  - permissive.json    ：85 题（从 full-trusted 剔除仅限研究的 LCB 题）
+  - full-trusted.json  ：108 题（v2-core + plugin-stress 正式配对）
+  - full.json          ：113 题（v1-core + plugin-stress 历史复核）
   - agent-hard.json    ：32 道固定题，包含 12 道 agent_v2、10 道插件压测和 10 道 v1 锚题
   - agent-pilot.json   ：8 道分层预跑题，全部来自 agent-hard
   - agent-v3-pilot / agent-v3 / agent-challenge 为 8、18、32 题的嵌套题单
@@ -51,7 +52,7 @@ def main(argv=None):
     v1_core = [r["task_id"] for r in rows if r["role"] in ("main", "diagnostic")]
     v2_core = [r["task_id"] for r in main_rows]
     plugin_stress = [r["task_id"] for r in plugin_rows]
-    full = v2_core + plugin_stress
+    trusted = v2_core + plugin_stress
     permissive = [r["task_id"] for r in main_rows + plugin_rows if "仅限" not in r["license"]]
 
     # 24 题快速回归套：覆盖原有 10 个能力轴且每题属于不同独立簇，避开 SSB 纯 VBA 题
@@ -218,19 +219,24 @@ def main(argv=None):
         },
         "permissive": {
             "name": "permissive",
-            "description": "商业友好核心套（85 题）：从 full 剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
+            "description": "商业友好核心套（85 题）：从 full-trusted 剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
             "task_ids": permissive,
+        },
+        "full-trusted": {
+            "name": "full-trusted",
+            "description": "开跑前从 full 固定排除 5 道低信任单测题，108 题，适用于预先登记的配对比较。",
+            "task_ids": trusted,
         },
         "full": {
             "name": "full",
-            "description": "完整主测套（108 题 = v2-core 98 + plugin-stress 10），适合发版前全量非劣效检验。",
-            "task_ids": full,
+            "description": "原完整题单（113 题 = v1-core 103 + plugin-stress 10）。",
+            "task_ids": v1_core + plugin_stress,
         },
     }
     sdir = os.path.join(ROOT, "suites")
     stale = []
     for name, payload in defs.items():
-        if name != "v1-core" and diagnostic.intersection(payload["task_ids"]):
+        if name not in ("v1-core", "full") and diagnostic.intersection(payload["task_ids"]):
             ap.error(f"{name} 含仅供诊断的题目")
         text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
         path = os.path.join(sdir, f"{name}.json")

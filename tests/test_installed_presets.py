@@ -125,6 +125,29 @@ def test_installed_bundle_exact_rows_only(installed, host, key):
         assert mismatches(list(changed.values())) == {rid}
 
 
+def test_rc2_bundle_is_version_pinned_and_cannot_replace_alpha2(installed, monkeypatch):
+    cfg, package, _ = installed
+    key = "lean-v3-5"
+    arm = cfg["arms"][key]
+    manifest = package / "package.json"
+    data = json.loads(manifest.read_bytes())
+    data["version"] = pf.RC2_FLASH_VERSION
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(ValueError, match="版本"):
+        pf.flash_bundle_rows(cfg, key, HOST)  # 配置要求 alpha2，安装的却是 alpha1。
+    arm["plugins"] = [f"{pf.FLASH_PACKAGE}@{pf.RC2_FLASH_VERSION}"]
+    with pytest.raises(ValueError, match="补丁"):
+        pf.flash_bundle_rows(cfg, key, HOST)
+    monkeypatch.setattr(pf, "RC2_FLASH_PATCH_SHA256", pf.FLASH_PATCH_SHA256)
+    verified = pf.flash_bundle_rows(cfg, key, HOST)
+    assert verified["tool-skill"]["config"] == {"catalogDescriptionMaxLength": 60}
+    with pytest.raises(ValueError, match="alpha1"):
+        pf.flash_bundle_rows(cfg, key, "0.4.1-alpha.2")
+    arm["preset"] = BALANCE
+    with pytest.raises(ValueError, match="alpha1"):
+        pf.flash_bundle_rows(cfg, key, HOST)
+
+
 def test_verify_installed_source_profile_and_host(installed):
     cfg, package, _ = installed
     arm = cfg["arms"]["lean-v3-5"]

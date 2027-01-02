@@ -1,0 +1,147 @@
+{
+  "base_arm": "ptc",
+  "model": "deepseek-v4.1-flash",
+  "llm_provider": "openai",
+  "model_version_expected": "deepseek-v4.1-flash",
+  "reasoning_effort": "off",
+  "reasoning_efforts": [
+    "off",
+    "low",
+    "high",
+    "max"
+  ],
+  "dsh_version_pin": "0.4.0-rc.2",
+  "dsh_command": null,
+  "permission_mode": "danger-full-access",
+  "isolation": "env",
+  "docker_home_mount": "profile-ro",
+  "_docker_home_mount说明": "docker 模式下 DSH_HOME 怎么挂进容器（审计 R-14 / M2-02）。profile-ro（默认）= 只把这一臂的 profile 只读挂进去，DSH_HOME 使用 tmpfs，别的臂的 profile 与 .credentials.yaml/.env 不进容器；rw = 诊断模式，仅允许当前 profile 可写，setup 和作答均需显式添加 --unverified 且不发通行证。挂载方式计入实验标识",
+  "work_root": null,
+  "state_root": null,
+  "dsh_home": null,
+  "block_network_env": true,
+  "upstream": "https://opencode.ai/inference/go/openai",
+  "provider_config": {
+    "provider_id": "opencodego",
+    "display_name": "Opencode-GO",
+    "api_key_env": "OPENCODEGO_API_KEY",
+    "api_base_path": "/v1",
+    "context_window": 1000000,
+    "max_tokens": 384000,
+    "inject_usage": true,
+    "extra_headers": {
+      "User-Agent": "DSH-Bench/1.5.0 (DSH/0.4.0-rc.2)",
+      "x-opencode-session": "{attempt}"
+    }
+  },
+  "common_patches": [
+    "overlays/common.patch.yml"
+  ],
+  "arms": {
+    "ptc": {
+      "profile": null,
+      "plugins": [],
+      "patches": [
+        "overlays/native-ptc-rc2.patch.yml"
+      ],
+      "proxy_port": 8702,
+      "preset": "ptc",
+      "expect": {
+        "rules": 0,
+        "ptc": true,
+        "mustHave": {
+          "tool-subagent": "modelSelection: true",
+          "tool-registry-native": "disabled: true",
+          "tool-registry-ptc": "disabled: false"
+        },
+        "mustNot": {
+          "compaction-basic": "thresholdRatio"
+        },
+        "toolsAny": [
+          "run_code"
+        ],
+        "toolsNone": [
+          "read"
+        ],
+        "ptcShell": "pwsh"
+      },
+      "enabled": true
+    },
+    "lean-v3-5": {
+      "profile": null,
+      "plugins": [
+        "dsh-flash-presets@0.4.6-alpha1"
+      ],
+      "patches": [
+        "overlays/lean-v3-5-rc2.patch.yml"
+      ],
+      "proxy_port": 8703,
+      "preset": "flash-lean-ptc-v3-5",
+      "expect": {
+        "rules": 13,
+        "marker": "FLASH OPERATING RULES",
+        "ptc": true,
+        "mustHave": {
+          "compaction-basic": "thresholdRatio: 0.25",
+          "tool-result-pruner": "thresholdChars: 8192",
+          "tool-subagent": "modelSelection: true",
+          "fl-bash": "dsh-flash-presets/fl-bash",
+          "tool-registry-native": "disabled: true",
+          "tool-registry-ptc": "disabled: false",
+          "tool-pwsh": "disabled: true"
+        },
+        "toolsAny": [
+          "run_code"
+        ],
+        "toolsNone": [
+          "read"
+        ],
+        "ptcShell": "fl_bash"
+      },
+      "enabled": true
+    }
+  },
+  "smoke_tasks": [
+    "know-mmlupro-8263",
+    "long-needle-single-S-0"
+  ],
+  "pre_repeats": 2,
+  "final_stage": "stage1",
+  "stages": {
+    "stage1": {
+      "arms": [
+        "ptc",
+        "lean-v3-5"
+      ],
+      "rep_from": 0,
+      "rep_to": 3,
+      "slots_per_arm": 3
+    }
+  },
+  "margin": 5,
+  "seed": 20270101,
+  "stagger_arms": 3,
+  "grading": "after",
+  "keep_workdirs": "move",
+  "currency": "USD",
+  "pricing_usd_per_mtok": {
+    "cache_hit": 0.003,
+    "cache_miss": 0.15,
+    "output": 0.6
+  },
+  "fx_usd_cny": 1.0,
+  "platform_label": null,
+  "env": {},
+  "provider_retry": 3,
+  "provider_health_probes": 3,
+  "provider_probe_s": 30,
+  "provider_fail_threshold": 3,
+  "adaptive_slots": true,
+  "host_memory_guard": true,
+  "host_commit_free_min_mb": 4096,
+  "host_physical_free_min_mb": 1024,
+  "max_parallel": 12,
+  "grade_time_scale": null,
+  "failure_rate_warn_pp": 10,
+  "slot_shards": 2
+}

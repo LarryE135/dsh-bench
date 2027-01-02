@@ -23,7 +23,7 @@
 - **关键测试数据归档**：[2026-12-21 完整归档索引](mem-lab/reports/2026-12-21/README.md) · [P0 20 款跨会话主表 CSV](mem-lab/reports/2026-12-21/p0-baseline/xs_rankings.csv) · [P1 撤回配对明细 CSV](mem-lab/reports/2026-12-21/p1-focus/withdrawal.csv) · [离线交叉复算主数据 verified.json](mem-lab/reports/2026-12-21/final-report/verified.json)
 - **口径与边界**：上图为 **P0 同协议跨会话直查 65 题（256 / 1024 Token 双档）** 全景基线；**P1 102 组定向复验**（撤回配对、Meow/Dot 接入与 60 轮长历史、MemU/ROFM/Suzu 去干预直查、灵枢同库探针）独立呈现、不跨轮拼接总排名。全部 80 个撤回目标的物理删除回执均为 `0/80`（仅 OpenViking 唯一实现 4/4 有对照未再返回）；详见 [评测结论汇总](mem-lab/RESULTS.zh-CN.md)。
 
-- **题库规模 + 外部套件挂载**：228 道随包题（候选池 155 = 98 主测 + 57 候补，另 5 道仅供诊断的编程题 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7），另 8 道 C-Eval 可本地抓回，完整题单 236 道，分 17 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v7` 4 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v2-core` 98 题 / `v1-core` 103 题仅作历史复核 / `plugin-stress` 10 题 / `permissive` 85 题商业友好 / `full` 108 题）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
+- **题库规模 + 外部套件挂载**：228 道随包题（候选池 155 = 98 主测 + 57 候补，另 5 道仅供诊断的编程题 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7），另 8 道 C-Eval 可本地抓回，完整题单 236 道，分 18 套预置分级套件（`agent-mini` 4 题 / `agent-focus` 8 题 / `agent-v7` 4 题 / `agent-v6` 8 题 / `agent-v5` 8 题 / `agent-v4` 8 题 / `agent-v3-pilot` 8 题 / `agent-v3` 18 题 / `agent-challenge` 32 题 / `agent-pilot` 8 题 / `agent-hard` 32 题 / `quick` 24 题 / `v2-core` 98 题 / `v1-core` 103 题仅作历史复核 / `plugin-stress` 10 题 / `permissive` 85 题商业友好 / `full-trusted` 108 题 / `full` 113 题仅作历史复核）；另支持通过 `--suite-dir` 直接挂载仓库外测试集（如公开题面 / 私有真值办公套件）及自定义外部判分器；8 道 C-Eval 题按上游许可只披露题号（§10 有抓回命令）。
 - **跨模型通用 Provider**：原生支持 `deepseek`、`wb`、`openai`（OpenAI 兼容网关）与 `anthropic`（Messages API）四类路由，便于跨模型验证插件泛化效果。
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
@@ -37,7 +37,9 @@
 | 臂 | 对齐的 preset | 相对基线多/少了什么 |
 |---|---|---|
 | `std` | 出厂 `standard` | 基线：原生执行器 + 官方 read/glob/grep/pwsh/write/edit |
-| `ptc` | 出厂 `ptc`（原生 PTC） | 只换工具面：模型只看到 `run_code`，原生文件工具与 shell 工具都不挂了；无规则、压缩/裁剪参数不动、停用 workflow 两行 |
+| `ptc` | 出厂 `ptc`（原生 PTC） | 模型通过外层 `run_code` 调用内层文件与 Shell 工具，使用出厂提示与压缩策略 |
+
+**Windows x64 · DSH 0.4.0-rc.2**　[原生 PTC 与 Flash Lean v3.5 实测流程](docs/flash-rc2.md)使用[双臂模板](configs/flash-rc2.example.json)，通过启动探针核对内层 `pwsh` / `fl_bash`。正式配对可在开跑前选 `full-trusted` 108 题（3 遍共 648 份），用 `report --suite full` 复核原 113 题的实验（678 份）。
 
 想加别的臂（例如你自己的 DSH 插件或精简预设），照 `config.example.json` 里 `arms` 的写法新增一条配置即可：
 
@@ -152,7 +154,7 @@ python bench/bench.py stage1 --suite v2-core --plan
 - 若只想快速诊断，在另一份干净副本运行 `python bench/bench.py stage1 --suite quick --plan`（默认 240 份）。不要在同一实验内先跑 `quick` 再切到 `v2-core`。换题单要用独立副本。固定套件无需校准。若自行选题，`pre --plan` 默认预跑 155 题 × 基准臂 × 2 遍 = **310 份**。校准后正式作答和报告都省略 `--suite`。
 - 默认 `grading: after` 会自动评分。若选 `manual` 或需补评，执行 `python bench/bench.py grade --runs runs`。完成预定阶段后运行 `python bench/bench.py report --suite v2-core`（快速诊断改用 `quick`）。需要冻结基线时用 `python bench/bench.py snapshot --suite v2-core --arm std --out baselines/std.json`。
 
-**复核旧数据。** `v1-core` 保留原 103 题。JavaScript 的 promises 和 Python 的 dot-dsl、grep、paasio、pov 缺少充分的判分隔离，仅供诊断。包含这些题的计划会在预跑或正式作答前停止，即使 `--only` 只选合格题也一样。复核原计划请用 `report --suite v1-core`，不能把旧账本换成新题单来取得正式结论。`full` 和 `permissive` 已移除这 5 题，`quick` 用同组的 grade-school 替换 dot-dsl。复核这些套件的旧记录时，给 `--suite` 传入原版 JSON 的路径。
+**复核旧数据。** `v1-core` 保留原 103 题。JavaScript 的 promises 和 Python 的 dot-dsl、grep、paasio、pov 缺少充分的判分隔离，仅供诊断。包含这些题的计划会在预跑或正式作答前停止，即使 `--only` 只选合格题也一样。复核原计划请用 `report --suite v1-core`，不能把旧账本换成新题单来取得正式结论。`full` 保留原 113 题供历史复核。`full-trusted` 和 `permissive` 已移除这 5 题，`quick` 用同组的 grade-school 替换 dot-dsl。复核旧版 `quick` 或 `permissive` 时，给 `--suite` 传入原版 JSON 的路径。
 
 `--plan` 不探测上游、不作答、不评分；`--max-new` 超限会**整批拒绝**，不是只跑前 N 份。`--max-new 0` 只复用或补评。一次作答可能有工具往返、辅助请求与重试，健康探测也可能计费；**份数不是 API 请求或金额上限**。`--no-gate` 仍会真实作答。恢复步骤见[流程与校准](docs/calibration-workflow.md)。
 
@@ -283,7 +285,7 @@ dsh-bench/
 ├─ VERSION                当前版本号（唯一来源，README/Release 都以它为准）
 ├─ config.example.json    配置模板（首次运行复制成 config.json）
 ├─ configs/               场景配置模板（官方 API / 插件对照 / OpenAI / Anthropic / WB 网关）
-├─ suites/                分级套件定义（agent-mini / agent-focus / agent-v7 / agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v2-core / v1-core / plugin-stress / permissive / full）
+├─ suites/                分级套件定义（agent-mini / agent-focus / agent-v7 / agent-v6 / agent-v5 / agent-v4 / agent-v3-pilot / agent-v3 / agent-challenge / agent-pilot / agent-hard / quick / v2-core / v1-core / plugin-stress / permissive / full-trusted / full）
 ├─ run.sh / run.bat       入口，等价于 python bench/bench.py <命令>
 ├─ mem-bench/             独立记忆基准（cli.py / lab.cmd）；指南见 mem-bench/docs/README.md
 ├─ mem-lab/               记忆插件实验桥、离线盲标工具及脱敏汇总

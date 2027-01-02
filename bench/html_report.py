@@ -877,11 +877,11 @@ footer { margin-block-start: 28px; color: var(--muted); font-size: 0.82rem; text
   hlHost.appendChild(buildTable(
     "health-tbl",
     "运行健康度核查",
-    ["臂", "正常结束", "超时", "非零退出", "判分报错", "待评", "疑似偷看", "缺记账", "其他排除"],
+    ["臂", "正常结束", "超时", "非零退出", "判分报错", "待评", "疑似偷看", "缺记账", "其他排除", "其中低信任"],
     (DATA.health || []).map(h => [
       h.arm, h.ok, h.timeout, h.exit_nonzero, h.grader_error, h.pending ?? "-",
       h.leak_suspect ? el("span", { class: "badge bad", text: String(h.leak_suspect) }) : "0",
-      h.usage_missing, h.blocked
+      h.usage_missing, h.blocked, h.low_trust ?? "-"
     ])
   ));
 

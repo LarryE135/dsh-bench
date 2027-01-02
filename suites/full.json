@@ -1,6 +1,6 @@
 {
  "name": "full",
- "description": "完整主测套（108 题 = v2-core 98 + plugin-stress 10），适合发版前全量非劣效检验。",
+ "description": "原完整题单（113 题 = v1-core 103 + plugin-stress 10）。",
  "task_ids": [
   "code-lcb-3708",
   "code-lcb-3733",
@@ -27,10 +27,15 @@
   "code-lcb-arc195_b",
   "code-poly-javascript-connect",
   "code-poly-javascript-food-chain",
+  "code-poly-javascript-promises",
   "code-poly-javascript-resistor-color-trio",
   "code-poly-javascript-tournament",
   "code-poly-python-bottle-song",
+  "code-poly-python-dot-dsl",
   "code-poly-python-grade-school",
+  "code-poly-python-grep",
+  "code-poly-python-paasio",
+  "code-poly-python-pov",
   "code-poly-python-react",
   "code-poly-python-rest-api",
   "code-poly-python-scale-generator",
