@@ -30,7 +30,7 @@
     "max_tokens": 384000,
     "inject_usage": true,
     "extra_headers": {
-      "User-Agent": "DSH-Bench/1.5.0 (DSH/0.4.0-rc.2)",
+      "User-Agent": "DSH-Bench/1.6.0 (DSH/0.4.0-rc.2)",
       "x-opencode-session": "{attempt}"
     }
   },

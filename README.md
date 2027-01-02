@@ -1,4 +1,4 @@
-# DSH-Bench v1.5
+# DSH-Bench v1.6
 
 **用一套能自动判分的题，检验 DSH（DeepSeek Harness）「换工具面 / 换预设 / 装插件」到底省不省钱、省多少本地耗时、掉不掉正确率。**
 
@@ -28,7 +28,7 @@
 - **事件级工具耗时与裁切返工归因**：本机记账代理抓取真 token 与 API 耗时，事件解析器深度解析 `events.jsonl` 与 `session/**/*.jsonl[.zstd]`，给出分工具耗时（`fl_bash`/`pwsh`/`run_code`/`read`）、裁切后立即重读返工率与真实压缩事件统计。
 - **全客观判分 + 交互式离线报告**：报告同时给出题级与簇级配对 Bootstrap 置信区间，自动导出 `report.md`、`disagreements.md`、`scorecard.png` 以及**单文件零依赖交互式 `report.html`**（Pareto 前沿、多维能力轴、工具归因、可筛选分歧题浏览器）。
 
-版本：`1.5.0`（见 [VERSION](VERSION)；CI 的 `check_package.py` 会核对本行、下载示例与 VERSION 一致）。变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本：`1.6.0`（见 [VERSION](VERSION)）。变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -96,10 +96,11 @@ python tools/preset_to_overlay.py \
 
 #### 完整包
 
-下文的 `v2-core`、`full-trusted` 和 Flash RC2 配置需要当前源码或包含这些变更的后续发行版。首次使用这些功能请按方式二安装。复现 v1.5.0 请配合 [v1.5.0 操作说明](https://github.com/LarryE135/dsh-bench/blob/v1.5.0/README.md)，下载该版 ZIP 与 `SHA256SUMS.txt`，校验后解压：
+从 [v1.6.0 发布页](https://github.com/LarryE135/dsh-bench/releases/tag/v1.6.0) 下载完整包和 `SHA256SUMS.txt`。完整包包含 `v2-core`、`full-trusted` 和 [Flash RC2 双臂配置](docs/flash-rc2.md)。在 Windows 上可用 `Get-FileHash dsh-bench-v1.6.0.zip -Algorithm SHA256` 核对摘要。
 
 ```bash
-unzip dsh-bench-v1.5.0.zip && cd dsh-bench-v1.5.0
+sha256sum --ignore-missing -c SHA256SUMS.txt
+unzip dsh-bench-v1.6.0.zip && cd dsh-bench-v1.6.0
 pip install -r requirements.txt
 export DEEPSEEK_API_KEY="sk-..."   # 或按 configs/wb-proxy-desktop.example.json 走本地网关
 ./run.sh doctor                    # 自动生成 config.json 并自检环境
@@ -173,7 +174,7 @@ python bench/bench.py stage1 --suite v2-core --plan
 
 `stage1` 按实验、题目指纹、臂和重复号续跑。实验标识记录模型、上游、DSH 启动环境和臂配置。运行目录包含多个实验时，`report`、`interim` 和 `snapshot` 可用 `--experiment <标识>` 选择，历史记录用 `--experiment legacy`。配对成绩需来自同一评分标准。`--suite` 是固定清单，默认 `stage1` 用当前 `role=main`（校准后可不同）。按套件、批次或外部目录运行时，`report` 请带相同选择参数。
 
-**从 1.4.1 升级到 1.5.0** 请按[升级说明](#从-141-升级到-150)重新执行 `setup`。新题仅在选择 `agent-v7` 时运行。
+**从 1.5.0 升级到 1.6.0** 请按[升级说明](#从-150-升级到-160)重新执行 `setup`。仅复核旧实验时请保留当时的题单和配置。
 
 **1.3.2 的迁移**：从原始 1.3.1 升级时，首轮审计的 `grade.py` 更新会改变 `grading_id`。本轮相对 `20889f8` 没有改动判分器。备份运行目录后，使用同一份代码和原题库对各臂执行 `python bench/bench.py grade --runs runs --regrade`，再导出新快照；旧预跑要继续用于校准时也要对 `runs_pre` 重评。需要保留 `_logs/<rid>/work`；丢失的答卷不能凭旧分恢复。超时和非零退出按失败计，原交付物得分留在 `detail`。
 
@@ -205,6 +206,13 @@ Docker 作答支持 `grading: "after"` 或 `"manual"`。默认在禁用网络的
 - **运行目录锁**：设置、作答与评分共享启动锁。运行目录另有作答锁和评分锁，维护或生成报告时也会检查占用。同一副本不要并行启动这些命令，不要手工删除锁文件。
 - **中断和异常**：正常收尾的 `interrupted` 可按缺口补跑。强制中止可能留下登记无终态，归档失败可能记录 `archive_error`；先保留原件、日志与用量，按[异常恢复步骤](docs/calibration-workflow.md)核查。不要用重抽代替补评。
 - **记账字段**：上游流式中途断开的请求照样记账，带 `incomplete: true`；上游只给 `prompt_tokens` 与缓存命中数时，另写 `derived.prompt_cache_miss_tokens`（推导值，与上游原值分开）。`wall_s` 只算最后一次尝试，熔断排队与供应商退避分别记在 `queue_s` / `backoff_s`，报告里不会把供应商 503 多的那一臂算成“本地工具更慢”。
+
+### 从 1.5.0 升级到 1.6.0
+
+- 解压到新目录，保留原配置、账本和 `_logs/<rid>/work` 答卷。完整包请重新执行 `python bench/bench.py setup`。使用 DSH 0.4 的 Flash 预设时，先按 [RC2 操作说明](docs/flash-rc2.md)重新生成覆盖层，再用对应配置执行 `setup`。
+- 新实验请在首次作答前用 `stage1 --plan` 核对题单和预算。复核旧实验时沿用 `v1-core` 或 `full`，旧版 `quick` 和 `permissive` 请传入原版题单文件。事后筛选旧数据不能替代新实验。
+- 跨版本配对前，在账本副本上用原题库执行 `python bench/bench.py --config <原配置路径> grade --runs runs --regrade`。沿用预跑时对 `runs_pre` 同样重评。再从包含各臂用量的完整账本重新导出基线快照。离线重评无需调用模型。
+- 分机评测请使用同一提交的 [测试包和评分包](docs/split-release.md)。旧交卷包仍用对应版本的评分包复评。
 
 ### 从 1.4.1 升级到 1.5.0
 
