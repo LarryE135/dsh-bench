@@ -1038,6 +1038,18 @@ def test_recheck_adjacent_or_different_arms_are_schedulable(monkeypatch, second,
     assert plans == [(second, list(range(start, 5)))]
 
 
+@pytest.mark.parametrize("tag,accepted", [(None, False), ([], False), (" ", False), ("cur", False), ("past", True)])
+def test_stage_requires_attributable_recovered_usage(tmp_path, tag, accepted):
+    tasks = make_suite(tmp_path)
+    sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / 'T1')))
+    integrity.append_jsonl(str(tmp_path / 'attempts_std_r0.jsonl'), _rec('T1', 'ok', 'cur', sha=sha))
+    usage = str(tmp_path / 'usage_std.jsonl')
+    integrity.append_jsonl(usage, {'tag': 'cur', 'status': 200, 'resp_model': 'm'})
+    integrity.append_jsonl(usage, {'tag': tag, 'status': 200, 'resp_model': 'm', 'log_write_failed': 'disk full'})
+    assert bench.stage_summary({'model_version_expected': 'm'}, [('std', [0])], str(tmp_path),
+                               split='all', tasks_dir=str(tasks)) is accepted
+
+
 def test_recheck_pinned_stage_rejects_shared_tag_and_accepts_timeout_without_response(tmp_path):
     tasks = make_suite(tmp_path)
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / 'T1')))

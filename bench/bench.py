@@ -1931,7 +1931,7 @@ def cmd_calibrate(a):
 def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, ambiguous_tags=None, for_resume=False,
                    only_keys=None):
     """先筛选实验与题库，再按作答时间、重评时间取最新记录。"""
-    last, owners = {}, {}
+    last, owners, ties = {}, {}, {}
     planned_tasks = {k[:2] for k in only_keys} if only_keys is not None else None
     for r in outcomes.ledger_rows(out_dir, prefer_attempt=prefer_attempt):
         if ambiguous_tags is not None:
@@ -1949,8 +1949,20 @@ def latest_records(out_dir, arms=None, predicate=None, *, prefer_attempt=False, 
             continue
         if for_resume:
             last[k] = outcomes.resume_record(last.get(k), r)
-        elif k not in last or outcomes.stamp(r) >= outcomes.stamp(last[k]):
+        elif k not in last or outcomes.stamp(r) > outcomes.stamp(last[k]):
+            ties.pop(k, None)
             last[k] = r
+        elif outcomes.stamp(r) == outcomes.stamp(last[k]):
+            if ambiguous_tags is not None:
+                ties.setdefault(k, [last[k]]).append(r)
+            last[k] = r
+    for k, rows in ties.items():
+        disputed, conditions = outcomes.tied_evidence(rows)
+        disputed.extend(key for key, values in conditions.items() if len(values) > 1)
+        if len({outcomes.usage_tag(r) for r in rows}) > 1:
+            disputed.append("tag")
+        if disputed:
+            last[k] = dict(last[k], evidence_disputed=disputed)
     return last
 
 
@@ -2049,7 +2061,15 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
               "，".join(f"{arm} {v:.1f}%" for arm, v in sorted(rates.items())) +
               "。这是有效数据，不要用 retry 重抽这些样本（会系统性抬高正确率）；先看 _logs/<ID>/stderr.txt 找原因")
     # 上游错误率：按本轮计划项选定的运行 tag/rid 过滤计入门槛；目录历史累计单独展示，避免历史 503 误伤本轮
-    plan_tags = {outcomes.usage_tag(recs[k]) for k in want_keys if k in recs} - {None}
+    plan_tags = set()
+    for k in sorted(want_keys & recs.keys()):
+        disputed = recs[k].get("evidence_disputed", ())
+        if disputed:
+            print(f" {BAD} {k} 并列最新记录的证据冲突：{'、'.join(disputed)}，不能用于正式判定。")
+            ok = False
+        tag = outcomes.usage_tag(recs[k])
+        if tag and "tag" not in disputed:
+            plan_tags.add(tag)
     if plan_tags & ambiguous:
         print(f" {BAD} 本轮有 {len(plan_tags & ambiguous)} 个记账标签对应多个作答，无法逐格核对。")
         ok = False
@@ -2061,15 +2081,18 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
         if fp.endswith(".errors.jsonl"):
             continue  # 记账失败标记另行核对，不能计入上游状态码统计。
         for u in integrity.iter_jsonl(fp):
-            if "log_write_failed" in u and u.get("tag") in plan_tags:
+            tag = u.get("tag")
+            if not isinstance(tag, str) or not tag.strip():
+                tag = None
+            if "log_write_failed" in u and (tag is None or tag in plan_tags):
                 ok = False
-                print(f" {BAD} 本轮用量包含补写记录（{os.path.basename(fp)}），须先核对费用")
+                print(f" {BAD} 用量包含本轮或无法归属的补写记录（{os.path.basename(fp)}），须先核对费用")
             code = request_quality.response_status(u)
             st_all[code] += 1
-            if u.get("tag") in plan_tags:
+            if tag in plan_tags:
                 st_plan[code] += 1
                 if request_quality.successful(code):
-                    responded.add(u["tag"])
+                    responded.add(tag)
                     model = u.get("resp_model")
                     observed_models.add(model if isinstance(model, str) and model.strip() else None)
     err_markers = sorted(glob.glob(os.path.join(out_dir, "usage_*.errors.jsonl")))
@@ -2077,9 +2100,14 @@ def stage_summary(cfg, plan, out_dir, only=None, split="main", tasks_dir=None):
         n_err_lines = 0
         for _mp in err_markers:
             try:
-                n_err_lines += sum(1 for ln in open(_mp, encoding="utf-8", errors="replace") if ln.strip())
-            except OSError:
-                pass
+                # 只排除能明确指向其他批次的标记。损坏或无标签时仍须人工核对。
+                for _, marker in integrity.iter_jsonl_raw(_mp):
+                    tag = marker.get("tag") if isinstance(marker, dict) else None
+                    if not isinstance(tag, str) or not tag.strip() or tag in plan_tags:
+                        n_err_lines += 1
+            except OSError as ex:
+                print(f" {BAD} 无法核对记账错误标记：{ex}")
+                ok = False
         if n_err_lines:
             print(f" {BAD} 记账代理记录了 {n_err_lines} 次用量日志写入失败（{os.path.basename(err_markers[0])} 等）："
                   "有已转发请求未落账，本批用量/费用不可核实，不能进入结论")
