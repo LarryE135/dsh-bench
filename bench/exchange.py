@@ -21,6 +21,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = ("agent-mini", "agent-focus", "agent-v7")
 SCHEMA = "dsh-submission-1"
+QUALITY_FIELDS = frozenset(("unverified", "resampled"))
 MAX_FILE, MAX_TOTAL = 16 << 20, 128 << 20
 
 
@@ -223,11 +224,11 @@ def export(info, runs, suite, arm, experiment, repeats, output):
                     if data is not None:
                         payloads[f"{rid}/{name}"] = data
                 require(sum(map(len, payloads.values())) <= MAX_TOTAL, "答卷过大")
+                # 历史账本缺失的质量字段沿用缺失状态，不能据此声称已验证或从未重抽。
+                quality = {key: row[key] for key in QUALITY_FIELDS if key in row}
                 doc["entries"].append(dict(task_id=tid, task_sha=public_sha, rid=rid, rep=rep,
                                            status=row["status"], wall_s=row["wall_s"],
-                                           unverified=row.get("unverified", False),
-                                           resampled=row.get("resampled", 0),
-                                           sha256=delivery_digest(task, rid, payloads)))
+                                           sha256=delivery_digest(task, rid, payloads), **quality))
     validate(doc, info, tasks, payloads)
     with zipfile.ZipFile(output, "x") as z:
         payloads["submission.json"] = json.dumps(doc, ensure_ascii=False, sort_keys=True).encode()
@@ -249,8 +250,8 @@ def validate(doc, info, tasks, payloads):
     rids, names = set(), set()
     require(type(doc["entries"]) is list and len(doc["entries"]) == len(expected), "答卷总数不符")
     for row in doc["entries"]:
-        require(set(row) == {"task_id", "task_sha", "rid", "rep", "status", "wall_s", "unverified",
-                             "resampled", "sha256"}, "作答字段不符合约定")
+        require(set(row) - QUALITY_FIELDS == {"task_id", "task_sha", "rid", "rep", "status", "wall_s", "sha256"},
+                "作答字段不符合约定")
         tid, rep, rid = row["task_id"], row["rep"], row["rid"]
         require(type(rep) is int and (tid, rep) in expected, "题号或遍次重复或越界")
         expected.remove((tid, rep))
@@ -259,8 +260,10 @@ def validate(doc, info, tasks, payloads):
         task, public_sha = tasks[tid]
         require(row["task_sha"] == public_sha, f"{tid} 题目指纹不符")
         require(isinstance(row["status"], str) and outcomes.completed(row), "作答状态无效")
-        require(type(row["unverified"]) is bool and type(row["resampled"]) is int and row["resampled"] >= 0,
-                "复测标志无效")
+        if "unverified" in row:
+            require(type(row["unverified"]) is bool, "复测标志无效")
+        if "resampled" in row:
+            require(type(row["resampled"]) is int and row["resampled"] >= 0, "复测标志无效")
         require(type(row["wall_s"]) in (int, float) and math.isfinite(row["wall_s"]) and row["wall_s"] >= 0,
                 "用时无效")
         require(row["sha256"] is not None or not task.get("revision_prompt"), f"{tid} 缺少两轮交付记录")
@@ -325,16 +328,18 @@ def score(bundle, host, image_name):
                 f"{tid} 评分未完成，请检查评分环境后重试。{result.get('detail', {}).get('grader_error', '')}")
         result["dimension"] = dim
         result["public_task_sha"] = row["task_sha"]
+        # 成绩中用 null 明示旧账本未记录的状态，和已知的 false / 0 区分。
+        result.update(unverified=row.get("unverified"), resampled=row.get("resampled"))
         results.append({k: v for k, v in result.items() if k not in ("detail", "grader_node", "graded_at")})
         cells = dimensions.setdefault(dim, {"passed": 0, "total": 0})
         cells["passed"] += int(result["pass"])
         cells["total"] += 1
         print(f"{tid}  r{row['rep']}  {result['status']}  {'通过' if result['pass'] else '未通过'}")
     passed = sum(r["pass"] for r in results)
-    diagnostic = any(r["resampled"] or r["unverified"] for r in results)
-    print(f"合计 {passed}/{len(results)}" + ("，含未验证或重抽记录" if diagnostic else ""))
+    issues = outcomes.quality_issues(results)
+    print(f"合计 {passed}/{len(results)}" + ("，" + "，".join(issues) if issues else ""))
     return dict(doc, schema="dsh-scores-1", entries=results, dimensions=dimensions, passed=passed,
-                total=len(results), flagged=diagnostic, execution="host" if host else image)
+                total=len(results), flagged=bool(issues), quality_issues=issues, execution="host" if host else image)
 
 
 def main():

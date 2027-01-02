@@ -54,6 +54,15 @@ def stage_for(arm, row):
     return _stage(plan.get("schedule"), arm, row["rep"]) if isinstance(plan, dict) else None
 
 
+def model_unconfirmed(row, config):
+    expected = (row.get("experiment") or {}).get("model_version_expected") or config.get("model_version_expected")
+    observed = set(row.get("served_models", ()))
+    # 任何成功请求都应有模型名。没有成功响应的超时仍是有效失败样本。
+    return (bool((row.get("usage") or {}).get("model_missing_requests"))
+            or (row.get("status", "ok") == "ok" and not observed)
+            or len(observed) > 1 or (bool(expected and observed) and observed != {expected}))
+
+
 def evidence(arm, row):
     """供阶段对账和单臂快照共用的请求证据，不含其他臂的成绩或答卷。"""
     usage = row.get("usage") or {}
@@ -66,7 +75,6 @@ def evidence(arm, row):
     # 旧快照可能只存成功响应的模型名。正常作答必须有成功响应，超时则仍记为失败样本。
     confirmed = requests > errors if "requests" in usage else bool(row.get("served_models"))
     models = set(row.get("served_models", ()))
-    expected = plan.get("model_version_expected") if isinstance(plan, dict) else None
     return {
         "arm": arm, "task_id": row["task_id"], "task_sha": row.get("task_sha") or None, "rep": row["rep"],
         "host": row.get("host"), "ts": ts, "graded_at": graded_at,
@@ -77,8 +85,7 @@ def evidence(arm, row):
         "status_conflict": "status" in row.get("design_conflicts", ()),
         "response_missing": row.get("status", "ok") == "ok" and not confirmed,
         "served_model": next(iter(models)) if len(models) == 1 else None,
-        "model_unconfirmed": bool(usage.get("model_missing_requests") or len(models) > 1
-                                  or (confirmed and not models) or (expected and models and models != {expected})),
+        "model_unconfirmed": model_unconfirmed(row, plan if isinstance(plan, dict) else {}) or (confirmed and not models),
         "requests": requests, "errors": errors,
         "usage_log_error": bool(row.get("usage_log_error")),
         "usage_ambiguous": bool(row.get("usage_ambiguous") or row.get("usage_conflict")),
@@ -134,9 +141,13 @@ def stage_issues(records, compared_arms, *, peers=()):
                           usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"],
                           plan_conflict=latest.get("plan_conflict") or old.get("plan_conflict"),
                           status_conflict=latest.get("status_conflict") or old.get("status_conflict"),
-                          model_unconfirmed=latest.get("model_unconfirmed") or old.get("model_unconfirmed")
-                          or latest.get("served_model") != old.get("served_model"),
                           response_missing=latest.get("response_missing") or old.get("response_missing"))
+            # 旧快照的同一份请求可用现场证据核实。两侧都有模型时，补评不能消除矛盾。
+            known = [x for x in (latest, old) if "model_unconfirmed" in x]
+            if known:
+                latest["served_model"] = known[0]["served_model"]
+                latest["model_unconfirmed"] = (any(x["model_unconfirmed"] for x in known)
+                                                or len({x["served_model"] for x in known}) > 1)
         elif outcomes.stamp(latest) == outcomes.stamp(old):
             latest = dict(latest, usage_ambiguous=True)
         cells[cell] = latest
@@ -156,7 +167,7 @@ def stage_issues(records, compared_arms, *, peers=()):
             missing.add(key)
         if r["stage"]:
             model = r.get("served_model")
-            if r.get("model_unconfirmed") or (model and by_stage.setdefault(key, model) != model):
+            if r.get("model_unconfirmed", True) or (model and by_stage.setdefault(key, model) != model):
                 model_issues.add(key)
         if r["usage_log_error"]:
             write_failed.add(key)

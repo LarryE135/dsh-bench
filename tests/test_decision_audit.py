@@ -829,6 +829,7 @@ def test_status_does_not_count_stale_scores(tmp_path, monkeypatch, capsys):
     bench.cmd_status(None)
     status = capsys.readouterr().out
     assert '1 份答卷待评分' in status and 'std 已跑' not in status and 'B 已跑 1 次、对 1' in status
+    assert 'std 待评分 1 份，已评 0 次、对 0' in status
 
 
 @pytest.mark.parametrize('container', ['experiment', 'run_conditions', 'concurrency'])
@@ -872,11 +873,14 @@ def test_mixed_calibration_ids_use_the_configured_code_time_scale(tmp_path, monk
     pre = tmp_path / 'runs_pre'
     pre.mkdir()
     _ledger(pre / 'results_std_r0.jsonl', [rows[0], dict(rows[1], arm='std', rep=1)])
+    _ledger(pre / 'usage_std.jsonl', responses(rows[:2]))
     with answers.view(task) as view:
         shutil.copytree(view, tmp_path / 'tasks' / tid)
     monkeypatch.setattr(bench, 'ROOT', str(tmp_path))
     monkeypatch.setattr(bench, 'TASKS', str(tmp_path / 'tasks'))
-    monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
+    config = tmp_path / 'pre.json'
+    config.write_text(json.dumps(cfg))
+    monkeypatch.setattr(bench, 'CONFIG', str(config))
     assert bench.cmd_calibrate(SimpleNamespace(dry=False, experiment=None)) == 0
     assert json.loads((tmp_path / 'manifest/final_ids.json').read_bytes())['pilot_passes'] == {tid: [True, True]}
     args = [sys.executable, '-B', '-X', 'utf8', str(B / 'sample_size.py'), '--pre', str(pre), '--sims', '2']

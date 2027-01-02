@@ -25,7 +25,7 @@ def scored(tmp_path, delayed):
     (task / "hidden" / "answer.json").write_text('{"answer":1}', encoding="utf-8")
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(task))
     att = dict(arm="std", task_id="T", task_sha=sha, rep=0, rid="a", ts=1, status="ok", graded=True,
-               unverified=False, resampled=0, experiment={"id": "test"})
+               unverified=False, resampled=0, host="linux", model="m", experiment={"id": "test", "model": "m"})
     if delayed:
         (tmp_path / "attempts_std_r0.jsonl").write_text(json.dumps(att) + "\n", encoding="utf-8")
     answer = tmp_path / "answer"
@@ -38,9 +38,15 @@ def scored(tmp_path, delayed):
     return task, dest, result, tmp_path / "_logs" / "a" / "work"
 
 
+def record_usage(root, *rows):
+    usage = [dict(tag=r["rid"], status=200, resp_model=r["model"], input_tokens=10, output_tokens=1) for r in rows]
+    (root / "usage_std.jsonl").write_text("".join(json.dumps(u) + "\n" for u in usage), encoding="utf-8")
+
+
 @pytest.mark.parametrize("delayed", [False, True])
 def test_calibration_does_not_regrade_without_archive(tmp_path, monkeypatch, delayed):
     task, dest, result, _ = scored(tmp_path, delayed)
+    record_usage(tmp_path, result)
     before = dest.read_bytes()
     args = ("--tasks", task.parent, "--runs", tmp_path)
     for _ in range(2):
@@ -66,6 +72,7 @@ def v150_grade(monkeypatch, task, answer):
 @pytest.mark.parametrize("role", ["main", "reserve", "dropped"])
 def test_v150_grade_after_apply_survives_upgrade(tmp_path, monkeypatch, delayed, role):
     task, dest, result, work = scored(tmp_path, delayed)
+    record_usage(tmp_path, result)
     args = ("--tasks", task.parent, "--runs", tmp_path)
     assert command(monkeypatch, calibrate, *args, "--apply", "--repeats", 1, "--out", tmp_path / "ids.json") == 0
     meta = task / "task.json"
@@ -249,6 +256,7 @@ def test_regrade_reports_filtered_legacy_scores_once(tmp_path, monkeypatch, caps
 def test_calibration_checks_old_and_new_ids_against_the_selected_task(tmp_path, monkeypatch):
     task, dest, current, _ = scored(tmp_path, False)
     old = dict(current, rep=1, rid="old", grading_id=grade_runs._expected_grading_id(task, calibration_role="main"))
+    record_usage(tmp_path, current, old)
     dest.write_text("".join(json.dumps(r) + "\n" for r in [current, old]), encoding="utf-8")
     out = tmp_path / "calibration.json"
     args = ("--tasks", task.parent, "--runs", tmp_path, "--repeats", 2, "--out", out)
@@ -287,7 +295,7 @@ def test_filtered_grade_ignores_conflicts_outside_selected_answers(tmp_path, mon
 @pytest.mark.parametrize("source", ["attempts", "results", "both"])
 @pytest.mark.parametrize("container", [None, "experiment", "run_conditions", "concurrency"])
 @pytest.mark.parametrize("forced", [False, True])
-def test_regrading_keeps_only_known_conditions_in_either_order(tmp_path, monkeypatch, source, container, forced):
+def test_regrading_distinguishes_raw_conflicts_from_partial_scores(tmp_path, monkeypatch, source, container, forced):
     task, dest, old, work = scored(tmp_path, source != "results")
     shutil.copytree(tmp_path / "answer", work)
     if not forced:
@@ -303,7 +311,14 @@ def test_regrading_keeps_only_known_conditions_in_either_order(tmp_path, monkeyp
         if source == "attempts":
             dest.unlink(missing_ok=True)
             rows = [grade_runs._as_attempt(r) for r in order]
-            (tmp_path / "attempts_std_r0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            original = tmp_path / "attempts_std_r0.jsonl"
+            original.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            # 两份原件不一致须先核查。只有原件与历史成绩间或多份成绩间才可以补齐缺项。
+            before = original.read_bytes()
+            assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if forced else [])) == 2
+            assert not dest.exists() and original.read_bytes() == before
+            assert all(r.get("attempt_conflicts") for r in outcomes.ledger_rows(str(tmp_path)))
+            continue
         else:
             for path in tmp_path.glob("attempts_legacy_*.jsonl"):
                 path.unlink()

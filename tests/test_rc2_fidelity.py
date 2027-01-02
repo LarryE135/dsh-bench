@@ -154,11 +154,11 @@ def test_common_tool_switch_is_checked_on_the_effective_row_only(tmp_path):
     assert not all(ok for ok, _ in bench.canary(cfg, "a", base))
     cfg["common_patches"] = []
     assert all(ok for ok, _ in bench.canary(cfg, "a", base))
-    assert not pf.compare(preset, dump([{"id": "tool-web"}]), pf.DEFAULT_ALLOW, disabled_tools=set())["mismatch"]
+    assert pf.compare(preset, dump([{"id": "tool-web"}]), pf.DEFAULT_ALLOW, disabled_tools=set())["mismatch"]
     other = tmp_path / "shared.yml"
     other.write_text("- id: tool-web\n  disabled: false\n", encoding="utf-8")
     cfg["common_patches"] = ["overlays/common.patch.yml", str(other)]
-    assert all(ok for ok, _ in bench.canary(cfg, "a", base + other.read_text(encoding="utf-8")))
+    assert not all(ok for ok, _ in bench.canary(cfg, "a", base + other.read_text(encoding="utf-8")))
 
 
 @pytest.mark.parametrize("pin,actual", [(None, pf.RC2), (None, HOSTS[1]), (HOSTS[1], None)])

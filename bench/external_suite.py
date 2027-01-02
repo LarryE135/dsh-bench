@@ -91,6 +91,13 @@ def is_office_task_dir(tdir):
     return os.path.isfile(os.path.join(tdir, "task_manifest.json")) and os.path.isdir(os.path.join(tdir, "inputs"))
 
 
+def public_manifest_row(task):
+    """从原始 task.json 生成公开索引。题面不重复导出，角色复核备注可能引用答案。"""
+    row = {k: v for k, v in task.items() if k not in ("prompt", "revision_prompt", "role_note")}
+    row.setdefault("batch", "base")
+    return row
+
+
 def _find_prompt(tdir):
     for name in PROMPT_CANDIDATES:
         p = os.path.join(tdir, name)
@@ -118,9 +125,14 @@ def load_task_dir(tdir, suite_label=None, grader_cmd=None, *, include_calibratio
 
     if is_office_task_dir(tdir):
         mf = json.load(open(os.path.join(tdir, "task_manifest.json"), encoding="utf-8"))
-        pf = _find_prompt(tdir)
-        prompt = open(pf, encoding="utf-8").read().strip() if pf else ""
         tid = str(mf.get("task_id") or os.path.basename(tdir))
+        pf = _find_prompt(tdir)
+        if pf is None:
+            raise ValueError(f"{tid} 缺少任务说明文件（{'、'.join(PROMPT_CANDIDATES)}）")
+        with open(pf, encoding="utf-8-sig") as f:
+            prompt = f.read().strip()
+        if not prompt:
+            raise ValueError(f"{tid} 的任务说明为空（{os.path.basename(pf)}）")
         ver = str(mf.get("version") or "")
         # 审计 G-08：清单没写 pass_q_min 时按 100（满分才算通过）。以前默认 0，valid=true 且 Q=0 也判通过。
         threshold = mf.get("pass_q_min", 100)

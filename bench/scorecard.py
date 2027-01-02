@@ -261,19 +261,33 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
     for i, a in enumerate(arms):
         colors.setdefault(a, palette[i % len(palette)])
     fig = plt.figure(figsize=(14, 6.6), dpi=150)
-    ax = fig.add_subplot(1, 2, 1, polar=True)
-    ax.set_theta_offset(math.pi / 2); ax.set_theta_direction(-1)  # 第一个轴在正上方，顺时针排列
-    ang = [2 * math.pi * i / len(axes) for i in range(len(axes))] + [0]
-    for arm in arms:
-        v = [res["axes"][arm][a] for a in axes]; v += v[:1]
-        c = colors.get(arm); ls = "--" if arm == base else "-"
-        ax.plot(ang, v, ls, color=c, lw=2, label=f"{arm}  综合 {res['overall'][arm]:.1f}（描述性）")
-        ax.fill(ang, v, color=c, alpha=0.06 if arm == base else 0.10)
-    ax.set_xticks(ang[:-1]); ax.set_xticklabels([f"{a}\n(n={res['n_items'][a]})" for a in axes], fontsize=10)
-    ax.set_ylim(0, 100); ax.set_yticks([20, 40, 60, 80, 100]); ax.set_yticklabels(["20", "40", "60", "80", "100"], fontsize=7, color="#888")
-    ax.set_rlabel_position(360 / len(axes) / 2); ax.tick_params(axis="x", pad=14)
-    ax.set_title("各能力轴得分（0–100）", pad=22, fontsize=12)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2, fontsize=9, frameon=False)
+    if len(axes) == 1:
+        # 单轴闭合的两点完全重合，按臂分行显示，零分和并列分也能读。
+        axis = axes[0]
+        ax = fig.add_subplot(1, 2, 1)
+        for i, arm in enumerate(arms):
+            value = res["axes"][arm][axis]
+            ax.barh(i, value, color=colors[arm], height=.52)
+            ax.text(value - 2 if value >= 15 else value + 2, i, f"{value:.1f}", va="center",
+                    ha="right" if value >= 15 else "left", color="white" if value >= 15 else "#333")
+        ax.set_yticks(range(len(arms)), arms)
+        ax.set_ylim(len(arms) - .5, -.5)
+        ax.set_xlim(0, 100)
+        ax.set_title(f"{axis} 得分（n={res['n_items'][axis]}，描述性）", fontsize=12)
+    else:
+        ax = fig.add_subplot(1, 2, 1, polar=True)
+        ax.set_theta_offset(math.pi / 2); ax.set_theta_direction(-1)  # 第一个轴在正上方，顺时针排列
+        ang = [2 * math.pi * i / len(axes) for i in range(len(axes))] + [0]
+        for arm in arms:
+            v = [res["axes"][arm][a] for a in axes]; v += v[:1]
+            c = colors.get(arm); ls = "--" if arm == base else "-"
+            ax.plot(ang, v, ls, color=c, lw=2, label=f"{arm}  综合 {res['overall'][arm]:.1f}（描述性）")
+            ax.fill(ang, v, color=c, alpha=0.06 if arm == base else 0.10)
+        ax.set_xticks(ang[:-1]); ax.set_xticklabels([f"{a}\n(n={res['n_items'][a]})" for a in axes], fontsize=10)
+        ax.set_ylim(0, 100); ax.set_yticks([20, 40, 60, 80, 100]); ax.set_yticklabels(["20", "40", "60", "80", "100"], fontsize=7, color="#888")
+        ax.set_rlabel_position(360 / len(axes) / 2); ax.tick_params(axis="x", pad=14)
+        ax.set_title("各能力轴得分（0–100）", pad=22, fontsize=12)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2, fontsize=9, frameon=False)
     bx = fig.add_subplot(1, 2, 2)
     # 只有单臂数据时 res["delta"] 里没有该臂，原来会 KeyError 把整张评分卡画崩
     others = [a for a in arms if a != base and a in res["delta"]]; h = 0.8 / max(len(others), 1)
@@ -290,9 +304,11 @@ def plot(res, base, out_png, font=None, title="DSH-Bench 多维能力评分卡",
             labelled = True
     bx.axvline(0, color="#444", lw=1); bx.axvline(-margin, color="#d62728", lw=1, ls=":", label=f"非劣效界限 −{margin:g}（仅参考，主终点见报告）")
     bx.set_yticks(range(len(axes))); bx.set_yticklabels(axes); bx.set_ylim(len(axes) - 0.5, -0.5)
-    bx.set_xlabel(f"相对「{base}」的分差（分，点 = 估计值，横线 = {dconf:.1%} 区间；{ADJUST_LABEL.get(adj.get('method', 'none'))}）")
+    method = adj.get("method", "none")
+    caption = "p 值用 Holm 校正，区间取 Bonferroni 水平" if method == "holm" else ADJUST_LABEL[method]
+    bx.set_xlabel(f"分差（分）  点为估计值，横线为 {dconf:.1%} 区间\n{caption}", fontsize=9)
     bx.set_title(f"各轴相对 {base} 的变化", fontsize=12); bx.grid(axis="x", alpha=.3)
-    bx.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=4, fontsize=9, frameon=False)
+    bx.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=4, fontsize=9, frameon=False)
     if cost:
         try:
             import analyze as _an
@@ -450,19 +466,15 @@ def _report(ap, a, config):
         external = bool(a.suite_dir or config.get("suite_dir"))
         scope = analyze.report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
         integrity.require_intact(a.runs)
-        analyze.load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
+        snap_meta, snap_v = analyze.load_report(a, price, scope)
         # load() 的同戳冲突只在内存里标记；评分卡也必须读取并传递推断门槛，否则会悄悄给出精确 CI/p。
         score_conflicts = list(analyze.SCORE_CONFLICTS)
         evidence_conflicts = list(analyze.EVIDENCE_CONFLICTS)
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
         baseline_issues = []
         if a.baseline:
-            import snapshot as _snap
-            snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
-            baseline_issues = _snap.inference_issues(snap_meta)
-            snap_v = analyze.scope_records(snap_v, scope)
-            if not snap_v:
-                raise SystemExit("筛选后基线快照为空，请核对题库指纹、平台和批次")
+            import snapshot
+            baseline_issues = snapshot.inference_issues(snap_meta)
             analyze.check_baseline_environment(loaded, snap_v)
             snap_v, price_note, _ = analyze.reprice_snapshot(snap_meta, snap_v, price, analyze.CUR)
             if price_note:
@@ -652,21 +664,15 @@ def _report(ap, a, config):
         nonfinite_draws = info["positive_over_zero"] + info["zero_over_zero"]
         if info["zero_over_zero"]:
             ci_display = "不可估计（重抽含 0/0）"
-        elif info["positive_over_zero"]:
-            ci_display = "[" + (f"{lo:.2f}" if finite_num(lo) is not None else "+∞") + ", +∞]"
-        elif finite_num(lo) is not None and finite_num(hi) is not None:
-            ci_display = f"[{lo:.2f}, {hi:.2f}]"
         else:
-            ci_display = "不可估计"
+            ci_display = analyze._ratio_interval(lo, hi)
         if cr is None:
             ratio_display = "+∞" if info["positive_over_zero"] else "不可估计" if info["zero_over_zero"] else "-"
         else:
             ratio_display = f"{cr:.2f}"
         if nonfinite_draws:
-            notes.append(f"⚠ {arm} 对 {a.base} 的费用比值 bootstrap：{info['draws']} 次重抽中 "
-                         f"{info['positive_over_zero']} 次分母为 0 且分子为正（比值 +∞），"
-                         f"{info['zero_over_zero']} 次为 0/0 未定义；这些重抽没有被静默丢弃，区间按扩展分布计算"
-                         f"（{ci_display}），不能当作有限区间；性价比指数不作推断。")
+            notes.append(f"⚠ {arm} 对 {a.base} 的费用比值 bootstrap：{analyze.ratio_draw_warning(info, hi)}"
+                         "性价比指数不作推断。")
         value_index = (paired_scores[arm] / base_score / cr) if (
             arm not in suppressed_inference and base_score > 0 and cr is not None and cr > 0
             and not nonfinite_draws) else None
@@ -676,7 +682,7 @@ def _report(ap, a, config):
                      "n_items": len(covered_items[arm]) if arm in covered_items else sum(res["n_items"].values())}
         if value_index is None and arm not in suppressed_inference:
             if nonfinite_draws:
-                why = "费用比值的重抽区间包含 +∞ 或 0/0，不能作为有限证据"
+                why = "费用比值的重抽样本包含 +∞ 或 0/0"
             elif cr is None:
                 why = "基准费用合计为 0，费用比不可估计"
             elif cr == 0 or base_score <= 0:

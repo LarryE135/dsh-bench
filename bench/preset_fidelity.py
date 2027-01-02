@@ -59,6 +59,8 @@ FLASH_PRESETS = ("flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance")
 # Reviewed cordis.patch.yml from the published alpha2 package, UTF-8 with LF.
 # A new bundle needs a review of its insertions and changes to host rows.
 FLASH_PATCH_SHA256 = "c0bf4a70f47828f90b3b4b99317c2542702d4690c912db82b7daa0d886fb03bb"
+# 本地修复版只改变两个设置读取表达式。已发布的 npm 版本仍严格匹配原件。
+FLASH_BOM_PATCH_SHA256 = "4d8066eedad2edfa6919aa9cd9ae90b191593ee94f859d57a3e6c6140fee87d9"
 
 # 预设行 → headless 里的等价表达（不按同名行比）
 EQUIV = {
@@ -399,11 +401,11 @@ def find_preset_file(preset_id, cfg=None, arm=None):
 
 def flash_bundle_pins(arm):
     """按明确声明的包版本锁定注册补丁。本地归档另由安装后的元数据识别版本。"""
-    pins = {FLASH_VERSION: FLASH_PATCH_SHA256, RC2_FLASH_VERSION: RC2_FLASH_PATCH_SHA256}
     plugins = arm.get("plugins") or []
     if (arm.get("preset") not in FLASH_PRESETS or not isinstance(plugins, list)
             or len(plugins) != 1 or not isinstance(plugins[0], str)):
         return {}
+    pins = {FLASH_VERSION: list(flash_patch_digests(arm)), RC2_FLASH_VERSION: [RC2_FLASH_PATCH_SHA256]}
     if plugins[0].lower().endswith(".tgz"):
         return pins
     return {v: sha for v, sha in pins.items() if plugins[0] == f"{FLASH_PACKAGE}@{v}"}
@@ -416,6 +418,12 @@ def uses_flash_bundle(arm):
 def _same_config(a, b):
     # In Python, True == 1. YAML distinguishes these settings.
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def flash_patch_digests(spec):
+    if spec["plugins"][0].lower().endswith(".tgz"):
+        return (FLASH_PATCH_SHA256, FLASH_BOM_PATCH_SHA256)
+    return (FLASH_PATCH_SHA256,)
 
 
 def flash_bundle_rows(cfg, arm, version):
@@ -462,7 +470,7 @@ def flash_package_rows(source, selected, pins, host):
     if version == RC2_FLASH_VERSION and (version_of(host) != RC2 or selected != FLASH_PRESETS[0]):
         raise ValueError("Flash alpha1 组合包仅复核了 DSH 0.4.0-rc.2 上的 Lean v3.5")
     patch = _read_bundle_file(package / "cordis.patch.yml")
-    if hashlib.sha256(patch.encode("utf-8")).hexdigest() != pins[version]:
+    if hashlib.sha256(patch.encode("utf-8")).hexdigest() not in pins[version]:
         raise ValueError("Flash 组合包补丁与已核实版本不一致")
     expected = {}
     for block in yaml.load(patch, Loader=L):
@@ -557,7 +565,8 @@ def _flash_compaction(expr, dsh_version, observed):
     signature = hashlib.sha256(expr[3:].strip().encode("utf-8")).hexdigest()
     with open(FLASH_COMPACTION, encoding="utf-8") as f:
         policies = json.load(f)
-    policy = next((p for p in policies.values() if p["expressionSha256"] == signature), None)
+    policy = next((p for p in policies.values()
+                   if signature in (p["expressionSha256"], p.get("bomExpressionSha256"))), None)
     if policy is None:
         return None
     version = semver_key(version_of(dsh_version))
@@ -647,11 +656,11 @@ def config_diffs(pc, hc):
     diffs = []
     for k, v in pc.items():
         if isinstance(v, (dict, list)):
-            if hc.get(k) != v:
+            if not _same_config(hc.get(k), v):
                 diffs.append((k, f"config.{k} 与预设不一致"))
         elif k not in hc:
             diffs.append((k, f"缺 config.{k}（预设={v!r}）"))
-        elif hc.get(k) != v:
+        elif not _same_config(hc.get(k), v):
             diffs.append((k, f"config.{k} 预设={v!r} 实际={hc.get(k)!r}"))
     for k in hc:
         if k not in pc:
@@ -681,17 +690,20 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
     if disabled_tools is None:
         # 单独比对预设时，tool-web 整行放行的依据就是实验统一停用它。
         disabled_tools = {"tool-web"}.intersection(prows, allow)
-    rows = split_rows(dump_text, unique={"system-prompt", *disabled_tools, *bundle_rows})
+    rows = split_rows(dump_text, unique={"system-prompt", "tool-web", *disabled_tools, *bundle_rows})
     drows = {rid: parse_entry(lines) for rid, lines in rows.items()}
     control_rows = (_headless_control_rows(headless_control, dsh_version, factory)
                     if headless_control is not None else {})
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
+    # 公共控制条件独立于预设。恢复到预设原值亦不能重新开启联网。
+    if "tool-web" in drows:
+        disabled_tools = set(disabled_tools) | {"tool-web"}
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
     web_only = WEB_ONLY if web_only is None else set(web_only)
     persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
     failed_controls = {rid for rid in disabled_tools if drows.get(rid, {}).get("disabled") is not True}
     for rid in sorted(failed_controls):
-        buckets["mismatch"].append((rid, "公共覆盖层要求停用此工具，实际配置未确认 disabled: true"))
+        buckets["mismatch"].append((rid, "离线评测要求停用此工具，实际配置未确认 disabled: true"))
     # 审计 RT-06：工具面检查无条件执行——预设没有显式工具面行时按“原生执行器”期望值比对，不能跳过。
     want_ptc, got_ptc = preset_wants_ptc(prows), ptc_on(dump_text)
     if headless_control:
@@ -815,10 +827,13 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
     for rid, dr in drows.items():
         if rid in prows or rid in bundle_rows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS or rid in failed_controls:
             continue
+        base = (factory or {}).get(rid)
         if eff_disabled(dr.get("disabled"), is_win) is True:
+            if rid != "tool-web" and base is not None and eff_disabled(base.get("disabled"), is_win) is not True:
+                buckets["mismatch"].append((rid, "覆盖层停用了同版出厂 headless 已启用的行"))
+                continue
             buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
             continue
-        base = (factory or {}).get(rid)
         if base is not None and "__parse_error__" not in base:
             reason = "与同版出厂 headless 配置一致"
             if rid == "session-log-deepseek":

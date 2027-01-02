@@ -448,9 +448,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
     atts = []
     for rid, rows in copies.items():
         if len(rows) > 1 and any(in_scope(row) for row in rows):
-            conflicts = outcomes.attempt_conflicts(rows)
+            conflicts = outcomes.attempt_conflicts(rows).get(outcomes.attempt_key(rows[0]))
             if conflicts:
-                print(f"✘ 同一 rid={rid} 的作答记录冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
+                print(f"✘ 同一 rid={rid} 的原始作答冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
                 return 2
         if in_scope(rows[0], count_skip=True):
             atts.append(rows[0])
@@ -470,16 +470,16 @@ def grade_directory(a, cfg, runs, grader_cmd):
             paths.setdefault(rid, set()).add(fp)
             results.setdefault(rid, []).append(row)
             # 低信任诊断也有判分可保留。正式统计和选题另由 outcomes.usable 把关。
-            if outcomes.scored(row):
+            if outcomes.has_grade(row):
                 prior.setdefault(rid, []).append(row)
 
     # 修改成绩前核对关联的作答事实。避免一次重评把不同的验证状态或并发设置抹掉。
     latest = {rid: outcomes.latest_scores(scores) for rid, scores in results.items()}
     for rid, current in latest.items():
         if rid in copies:
-            conflicts = outcomes.attempt_conflicts(copies[rid], current)
+            conflicts = outcomes.linked_conflicts(copies[rid], current)
         elif len(current) > 1:
-            conflicts = outcomes.attempt_conflicts(current)
+            conflicts = outcomes.linked_conflicts(current)
         else:
             continue
         if conflicts:
@@ -527,7 +527,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     if missing_work_keep:
         for rid in missing_work_keep:
             record_failure(rid, "work_missing")
-        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
+        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧成绩已保留，详见 _regrade_failures.jsonl。")
     if outdated & prior.keys():
         print(f"评分规则、判分环境或隐藏真值已变化（grading_id 等）：{len(outdated & prior.keys())} 份旧结果将按当前规则重评")
 
@@ -569,7 +569,10 @@ def grade_directory(a, cfg, runs, grader_cmd):
                       and (r.get("graded") is False or r.get("status") == "work_missing")))
         if rid in prior:
             current = _expected_grading_id(catalog[x["task_id"]]["tdir"], grader_cmd, cfg.get("external_grader_version"))
-        if rid in prior and (is_err or not outcomes.scored(r) or not current or r.get("grading_id") != current):
+        # 保留原件，也不允许以结构校验或不同口径的成绩覆盖已判分答卷。
+        if rid in prior and (is_err or not outcomes.has_grade(r) or not current or r.get("grading_id") != current
+                             or (outcomes.structural(r) and any(not outcomes.structural(p) for p in prior[rid]))
+                             or (any(map(outcomes.usable, prior[rid])) and not outcomes.usable(r))):
             record_failure(rid, "work_missing" if r.get("status") == "work_missing" else "grader_error")
             print(f"  ✘ {x['task_id']}（rid={rid}）重评失败，原成绩保留，详见 _regrade_failures.jsonl。")
             n_err += 1

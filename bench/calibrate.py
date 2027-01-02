@@ -2,7 +2,7 @@
 """预跑校准：用“标准臂”在候选池上预跑 2 次的结果，定下正式题单。
 
 规则（用户 2026-11-03 决定：简单题保留，当“防退化”底座）：
-  1. 判分器报错（grader_error）或 agent 每次都超时/崩溃的题 → 记为“坏题”，剔除并人工复查；
+  1. 判分器报错先补评；agent 每次都超时/异常退出的题 → 记为“坏题”，剔除并人工复查；
   2. 两次预跑全错的题 → 剔除（对比两臂时它们几乎不提供信息，还白花钱）；
   3. 全对的题 → 保留，标记为 easy 层；部分对的 → medium 层；
   4. 被剔除的正式题，由同来源同分层的候补题按候补顺序补位（候补本身也要有预跑结果且不是全错）。
@@ -10,10 +10,11 @@
 
 用法：python calibrate.py --tasks ../tasks --runs runs_pre --arm std --out ../manifest/final_ids.json --apply
 """
-import argparse, json, os, sys
+import argparse, json, os, shutil, stat, sys, tempfile
 from collections import Counter, defaultdict
+from pathlib import Path
 
-import external_suite, integrity, outcomes, provenance, suites
+import analyze, external_suite, integrity, outcomes, pilot, provenance, run_bench, suites
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -26,25 +27,91 @@ for _s in (sys.stdout, sys.stderr):
 CALIBRATED_ROLES = ("main", "reserve", "dropped")
 
 
+def _stage_json(path, value, target):
+    mode = target.stat().st_mode if target.exists() else None
+    # POSIX 目录可写时 replace 也能覆盖只读文件，不能绕过题库的只读设置。
+    if mode is not None and not mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
+        raise PermissionError(f"文件只读：{target}")
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        json.dump(value, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    if mode is not None:
+        path.chmod(stat.S_IMODE(mode))
+
+
+def _publish(tasks_dir, out, manifest, changes):
+    """先预写全套变更，题库重新装载与计划一致后，最后一步才替换清单。"""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".calibrate-") as tmp:
+        staged_manifest = Path(tmp) / "selection.json"
+        _stage_json(staged_manifest, manifest, out)
+        if not changes:
+            os.replace(staged_manifest, out)
+            return
+        pending = Path(tasks_dir) / run_bench.CALIBRATION_PENDING
+        pending.mkdir()  # 异常退出或回滚不完整时保留目录，阻止使用半套角色启动。
+        staged, installed = [], []
+        try:
+            for target, doc in changes.items():
+                new = pending / (target.parent.name + ".new")
+                backup = pending / (target.parent.name + ".before")
+                _stage_json(new, doc, target)
+                shutil.copy2(target, backup)
+                staged.append((target, new, backup))
+            for target, new, backup in staged:
+                os.replace(new, target)
+                installed.append((target, backup))
+            actual = {t["task_id"] for t in external_suite.load_tasks_from_dir(tasks_dir, split="main")}
+            expected = {item["task_id"] for item in manifest["final"]}
+            if actual != expected:
+                raise ValueError(f"写回后主测题与清单不符：{sorted(actual ^ expected)}")
+            os.replace(staged_manifest, out)
+        except BaseException:
+            failed = []
+            for target, backup in reversed(installed):
+                try:
+                    os.replace(backup, target)
+                except OSError:
+                    failed.append(str(target))
+            if failed:
+                raise OSError(f"校准回滚未完成，已暂停选题。请核对 {pending} 中的备份与 {failed}")
+            shutil.rmtree(pending)
+            raise
+        shutil.rmtree(pending)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", required=True); ap.add_argument("--runs", required=True)
-    ap.add_argument("--arm", default="std"); ap.add_argument("--out", required=True)
+    ap.add_argument("--arm"); ap.add_argument("--out", required=True)
+    ap.add_argument("--config", help="核对当前预跑计划、模型和评分配置")
     ap.add_argument("--apply", action="store_true", help="把结果写回各题 task.json：入选=main，其余=dropped")
     ap.add_argument("--dry", action="store_true", help="试运行：只打印结果，不写 final_ids.json 也不改 task.json")
     ap.add_argument("--experiment", help="选择预跑实验，旧记录可用 legacy")
-    ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--repeats", type=int)
     ap.add_argument("--time-scale", type=float, help="复核编程题评分标识时采用的判分时限系数")
     a = ap.parse_args()
     integrity.require_intact(a.runs)
-    if a.repeats < 1:
+    run_bench.check_calibration(a.tasks)
+    cfg = run_bench.load_cfg(a.config) if a.config else {}
+    base, repeats = cfg.get("base_arm") or "std", cfg.get("pre_repeats", 2)
+    if a.config and (a.arm not in (None, base) or a.repeats not in (None, repeats)):
+        ap.error("基准臂或预跑遍次与配置不符")
+    a.arm = a.arm or base
+    a.repeats = repeats if a.repeats is None else a.repeats
+    if type(a.repeats) is not int or a.repeats < 1:
         ap.error("--repeats must be positive")
     tasks = {}
     hashes = {}
     diagnostic = set()
+    output = Path(a.out).resolve() if not a.dry else None
     for entry in sorted(os.listdir(a.tasks)):
         tdir = os.path.join(a.tasks, entry)
         if os.path.isfile(os.path.join(tdir, "task.json")):
+            if output is not None and (Path(tdir) / "task.json").resolve() == output:
+                ap.error("--out 不能覆盖题目文件")
             t = external_suite.load_task_dir(tdir, include_calibration=True)
             tid = t["task_id"]
             if tid in tasks or tid in diagnostic:
@@ -57,66 +124,57 @@ def main():
             hashes[tid] = external_suite.task_fingerprint(t, tdir)
     candidates = []
     skipped = Counter()
-    for r in outcomes.ledger_rows(a.runs, arm=a.arm):
-        tid, rep = r.get("task_id"), r.get("rep")
+    observed = defaultdict(set)
+
+    def match(r):
+        if r.get("arm") != a.arm:
+            return None
+        tid = r.get("task_id")
         if tid in diagnostic:
             skipped["仅供诊断，不参与校准，无需补跑"] += 1
-            continue
-        if tid not in tasks or (type(rep) is int and rep not in range(a.repeats)):
-            continue
+            return None
+        if tid not in tasks or tasks[tid].get("role") not in CALIBRATED_ROLES:
+            return None
+        observed[provenance.experiment_id(r)].add(tid)
         if r.get("task_sha") != hashes[tid]:
             skipped["题目指纹不同或缺失"] += 1
-            continue
+            return None
         candidates.append(r)
-    experiment = provenance.select_experiment([r for r in candidates if r.get("status") != "dry"] or candidates,
-                                              a.experiment)
-    issues = outcomes.pilot_issues(r for r in candidates if provenance.experiment_id(r) == experiment)
-    if issues:
-        ap.error("预跑质量未通过，未写入题单或角色。" + "；".join(issues[:8]))
-    runs = defaultdict(dict)
-    for r in candidates:
-        if provenance.experiment_id(r) != experiment:
-            skipped["另一实验"] += 1
-            continue
-        by_rep = runs[r["task_id"]]
-        rep = outcomes.checked_rep(r)
-        if rep not in by_rep or outcomes.stamp(r) >= outcomes.stamp(by_rep[rep]):
-            by_rep[rep] = outcomes.normalize(r)
-    for tid, rs in runs.items():
-        # grader_error 保留给 broken 分支；其余失效记录要补跑，不能复活较旧成绩。
-        for rep, r in list(rs.items()):
-            if not outcomes.usable(r) and "grader_error" not in (r.get("detail") or {}):
-                del rs[rep]
-    # 归档缺失/未评分不是坏题：无法判断它会不会做，不能据此把正式题标成 broken 或让候补顶位。
-    # 先要求恢复答卷并补评；真正的 grader_error 仍按坏题处理。
-    missing_work = sorted(tid for tid, rs in runs.items()
-                          if any(r.get("status") == "work_missing"
-                                 or (r.get("detail") or {}).get("grader_error") == "work_missing"
-                                 for r in rs.values()))
-    if missing_work:
-        print(f"预跑答卷归档缺失或尚未评分：{missing_work}。请先恢复归档并补评，题集与角色保持不变；"
-              "不能把缺归档当作坏题剔除，也不能据此让候补补位。")
-        return 0 if a.dry else 2
+        return r
+
+    # 使用与 pilot-report 相同的最新答卷、用量归属和排除规则。计划外遍次也要经过核查。
+    result = analyze.load(a.runs, analyze.PRICE_DEFAULT, scope=match, experiment=a.experiment)
+    rows = list(result.get(a.arm, {}).values())
+    measured = rows + analyze.EXCLUDED
+    experiment = provenance.select_experiment(measured, a.experiment)
+    selected = [r for r in candidates if provenance.experiment_id(r) == experiment]
+    if len(candidates) != len(selected):
+        skipped["另一实验"] = len(candidates) - len(selected)
     for reason, count in skipped.items():
         print(f"忽略预跑记录 {count} 条（{reason}）")
-    incomplete = {tid: sorted(set(range(a.repeats)) - set(rs)) for tid, rs in runs.items()
-                  if len(rs) < a.repeats}
-    if not runs or incomplete:
-        print(f"预跑数据不足，需补跑：{incomplete or a.arm}")
+    if not measured:
+        print(f"预跑数据不足，需补跑：{a.arm}")
         return 0 if a.dry else 2
-    inconsistent = []
-    with outcomes.grading_scale(a.time_scale):
-        for tid, rs in sorted(runs.items()):
-            keys = {provenance.grading_key(r) for r in rs.values() if "grader_error" not in (r.get("detail") or {})}
-            if not outcomes.same_grading(tid, hashes[tid], keys, task=tasks[tid]):
-                inconsistent.append(tid)
-    if inconsistent:
-        print(f"预跑评分标准不一致，需要重新判分：{inconsistent}")
-        return 0 if a.dry else 2
+    if not a.config:
+        # 独立入口没有现场配置，仍要求所有答卷符合该实验声明的同一模型、版本和推理档位。
+        exp = measured[0].get("experiment") or {}
+        cfg = {key: exp.get(key) for key in ("model", "model_version_expected", "reasoning_effort")}
+        cfg.update(base_arm=a.arm, pre_repeats=a.repeats)
+    # 预跑之后新增、完全没有记录的主测题仍按 unpiloted 处理。只有旧指纹或无效记录的题要补跑。
+    sampled = {tid: tasks[tid] for tid in sorted(observed[experiment])}
+    if a.time_scale is not None:
+        if cfg.get("grade_time_scale") is not None and a.time_scale != cfg["grade_time_scale"]:
+            ap.error("--time-scale 与配置中的 grade_time_scale 不符")
+        cfg["grade_time_scale"] = a.time_scale
+    runs, problems, _, issues = pilot.assess(cfg, sampled, rows, analyze.EXCLUDED)
+    issues.extend(outcomes.pilot_issues(selected))
+    issues.extend(f"{tid}：" + "，".join(sorted(notes)) for tid, notes in problems.items() if notes)
+    if issues:
+        ap.error("预跑质量未通过，未写入题单或角色。请核对预跑、归档和评分。" + "；".join(issues[:8]))
     verdict = {}
     for tid, repeats in runs.items():
         rs = repeats.values()
-        if any("grader_error" in (r.get("detail") or {}) for r in rs) or all(r.get("status", "ok") != "ok" for r in rs):
+        if all(r.get("status", "ok") != "ok" for r in rs):
             verdict[tid] = "broken"
         elif not any(r["pass"] for r in rs):
             verdict[tid] = "all_wrong"
@@ -158,7 +216,6 @@ def main():
     if not a.dry and not final:
         ap.error("校准后正式题单为空，拒绝覆盖原题单和题目角色；请先核对预跑和判分环境")
     if not a.dry:
-        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         selected_ids = {item["task_id"] for item in final}
         pilot_passes = {tid: [r["pass"] for _, r in sorted(rs.items())]
                         for tid, rs in runs.items() if tid in selected_ids}
@@ -176,19 +233,21 @@ def main():
                 sorted((tid, passes) for tid, passes in pilot_passes.items()),
             ]),
         }
-        json.dump({"schema_version": 2, "final": final, "log": log, "experiment": experiment,
-                   "pilot_passes": pilot_passes, "quality": quality},
-                  open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    if a.apply and not a.dry:
-        chosen = {f["task_id"]: f["layer"] for f in final}
-        for tid, t in tasks.items():
-            if t.get("role", "main") not in CALIBRATED_ROLES:
-                continue  # 审计 R-10：suite 等角色的题不归校准管，role/layer 原样保留，也不重写文件
-            t.setdefault("calibration_role", t.get("role", "main"))
-            t["role"] = "main" if tid in chosen else "dropped"; t["layer"] = chosen.get(tid, verdict.get(tid))
-            dst = os.path.join(t["_task_dir"], "task.json")
-            json.dump({k: v for k, v in t.items() if k not in ("_task_dir", "_orig_grader", "_layout")},
-                      open(dst, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        manifest = {"schema_version": 2, "final": final, "log": log, "experiment": experiment,
+                    "pilot_passes": pilot_passes, "quality": quality}
+        changes = {}
+        if a.apply:
+            for tid, t in tasks.items():
+                if t.get("role", "main") not in CALIBRATED_ROLES:
+                    continue
+                doc = {k: v for k, v in t.items() if k not in ("_task_dir", "_orig_grader", "_layout")}
+                doc.setdefault("calibration_role", t.get("role", "main"))
+                doc.update(role="main" if tid in selected_ids else "dropped", layer=verdict.get(tid))
+                changes[Path(t["_task_dir"]) / "task.json"] = doc
+        try:
+            _publish(a.tasks, a.out, manifest, changes)
+        except (OSError, ValueError) as exc:
+            ap.error(f"校准写回失败：{exc}")
     lay = defaultdict(int)
     for f in final:
         lay[f["layer"]] += 1

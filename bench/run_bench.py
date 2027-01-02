@@ -238,9 +238,8 @@ def run_proc(cmd, cwd, env, timeout, out_path, err_path, on_timeout=None, stop=N
             kill_tree(p, interrupted=True)
         rc = p.wait(timeout=timeout)
         # 中断收尾杀掉的进程不是模型的错：既不能判「答错」，也不能让续跑跳过它（审计 P1-1）。
-        # POSIX 上 rc 为负（-9/-15）；Windows 上 taskkill /F 给的是 1（审计 R-02），所以不靠退出码，
-        # 看 stop 有没有置位、这个进程是不是被中断收尾登记过。
-        if rc in (-9, -15) or p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
+        # SIGKILL/SIGTERM 也可能来自系统或外部进程，只有主动收尾或显式停止才允许按中断补跑。
+        if p.pid in INTERRUPTED or (stop is not None and stop.is_set()):
             return "interrupted"
         return "ok" if rc == 0 else f"exit{rc}"
     except subprocess.TimeoutExpired:
@@ -282,7 +281,18 @@ def tag(port, value, route=None):
         print("  ! 记账代理未确认清除标签：", ex)
 
 
+CALIBRATION_PENDING = ".calibration-pending"
+
+
+def check_calibration(tdir):
+    pending = os.path.join(tdir, CALIBRATION_PENDING)
+    if os.path.lexists(pending):
+        raise SystemExit(f"题单校准尚未完成，请等待写回结束。若进程已退出，请核对 {pending} 中的备份、"
+                         "各题角色与正式题单，恢复一致后再移走该目录。")
+
+
 def load_tasks(tdir, split, grader_cmd=None):
+    check_calibration(tdir)
     return external_suite.load_tasks_from_dir(tdir, split=split, grader_cmd=grader_cmd)
 
 
@@ -436,7 +446,7 @@ def forgotten_counts(out_dir, arm_name, experiment_id, want_sha):
             continue
         if r.get("task_sha") and r["task_sha"] != want_sha[tid]:
             continue
-        if r.get("status") in outcomes.NO_ANSWER:
+        if outcomes.no_answer(r):
             continue  # 没有形成有效作答，补跑不是重抽。
         c.setdefault((tid, outcomes.checked_rep(r)), set()).add(r["rid"])
     return {k: len(v) for k, v in c.items()}
@@ -784,7 +794,7 @@ def run_slot(cfg, arm_name, reps, split, tasks_dir, out_dir, proxy_port, only=No
                 failure = "archive_error" if submitted else "crash"
                 rec = {"model": experiment["model"], "experiment": experiment, "cluster": t.get("cluster"), "arm": arm_name, "task_id": tid, "task_sha": want_sha.get(tid), "rep": rep, "rid": rid, "dimension": t.get("dimension"),
                        "source": t.get("source"), "stratum": t.get("stratum"), "role": t.get("role"),
-                       "status": failure, "wall_s": None, "graded": False, "pass": False, "frac": 0.0,
+                       "status": failure, "submitted": submitted, "wall_s": None, "graded": False, "pass": False, "frac": 0.0,
                        "detail": {"error": repr(ex)[:300], "traceback": traceback.format_exc()[-1500:],
                                   "original_status": status},
                        "tag": rid, "ts": time.time(), "isolation": mode, "host": isolation.host_platform(cfg), "events": {}, "leak_suspect": False,

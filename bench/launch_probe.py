@@ -10,22 +10,27 @@ from urllib.parse import urlsplit
 import isolation
 
 
-def exposes_web_tools(req):
-    """识别直接工具及 PTC 方法。逐段读取解码后的声明，保留换行，不扫描用户题面。"""
-    tools = req.get("tools")
-    parts = [req.get("system")]
-    for tool in tools if isinstance(tools, list) else ():
-        if isinstance(tool, dict):
-            fn = tool.get("function") or tool
-            if isinstance(fn, dict):
-                if fn.get("name") in ("web_search", "web_fetch"):
-                    return True
-                parts.append(fn.get("description"))
-    parts.extend(msg.get("content") for msg in req.get("messages", ())
-                 if isinstance(msg, dict) and msg.get("role") in ("system", "developer"))
-    for part in parts:
-        texts = [p.get("text") for p in part if isinstance(p, dict)] if isinstance(part, list) else [part]
-        if any(isinstance(s, str) and re.search(r"\btools\.web_(?:search|fetch)\s*:?\s*\(", s) for s in texts):
+def exposes_web_tools(request):
+    """核对直接工具和 PTC 的工具说明。用户输入不是能力声明。"""
+    for tool in request.get("tools") or ():
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") or tool
+        if isinstance(fn, dict) and fn.get("name") in ("web_fetch", "web_search"):
+            return True
+    text = [request.get("tools"), request.get("system")]
+    text.extend(m.get("content") for m in request.get("messages", ())
+                if isinstance(m, dict) and m.get("role") in ("system", "developer"))
+    # DSH 在新行行首声明 PTC 方法。序列化后换行会变成字面量 \n，
+    # 使行首 tools 前面紧邻字母 n，丢失单词边界。直接检查解码后的字段。
+    while text:
+        part = text.pop()
+        if isinstance(part, dict):
+            text.extend(part.keys())
+            text.extend(part.values())
+        elif isinstance(part, list):
+            text.extend(part)
+        elif isinstance(part, str) and re.search(r"\btools\.web_(?:search|fetch)\b", part):
             return True
     return False
 
@@ -66,10 +71,7 @@ def endpoint(cfg, shell=None):
     marker = "local-check-" + secrets.token_hex(12)
     received = threading.Event()
     received.web_exposed = False
-    prefix = spec["proxy_path_prefix"].rstrip("/")
-    if spec["dsh_adapter"] == "llm-pi-ai":
-        prefix += spec["api_base_path"].rstrip("/")
-    path = prefix + ("/chat/completions" if spec["protocol"] == "openai" else "/v1/messages")
+    path = isolation.model_path(spec)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

@@ -422,15 +422,18 @@ def test_common_web_ban_applies_to_main_model_request(trial, monkeypatch, declar
     ok, message = bench.boot_probe(trial.cfg, "std", str(trial.root))
     assert not ok and "tool-web" in message
     trial.cfg["common_patches"] = []
-    assert bench.boot_probe(trial.cfg, "std", str(trial.root))[0]
+    # 没有公共覆盖层时也不得从主请求向模型提供联网工具。
+    ok, message = bench.boot_probe(trial.cfg, "std", str(trial.root))
+    assert not ok and "tool-web" in message
 
 
 def test_user_examples_and_similarly_named_tools_do_not_count():
     import launch_probe
     assert not launch_probe.exposes_web_tools({
         "messages": [{"role": "user", "content": "tools.web_search: (args)"}],
-        "system": "tools.web_fetcher(url)\nmytools.web_search(args)\n切勿使用 tools.web_fetch。",
+        "system": "tools.web_fetcher(url)\nmytools.web_search(args)",
     })
+    assert launch_probe.exposes_web_tools({"system": "tools.web_fetch"})
 
 
 def test_smoke_only_counts_structured_tool_events(trial):

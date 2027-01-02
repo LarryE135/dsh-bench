@@ -36,11 +36,12 @@ def tied_evidence(rows):
     disputed = {key for key in ("experiment", "model", "plan", "host", "unverified", "resampled", "cluster", "status")
                 if len({field(r, key) for r in rows}) > 1}
     disputed.update(key for r in rows for key in r.get("design_conflicts", ()))
+    disputed.update(key for r in rows for key in r.get("attempt_conflicts", ()))
     conditions = {k: sorted({str(v) for r in rows for v in condition_values(r, k)}) for k in CONCURRENCY_KEYS}
     return sorted(disputed), conditions
 
 
-def attempt_conflicts(rows, results=()):
+def linked_conflicts(rows, results=()):
     """同一 RID 的作答事实不可在评分时改变。允许规范化题目指纹、记录缺档和更新评分。"""
     linked = list(rows)
     for result in results:
@@ -135,13 +136,17 @@ def low_trust(row):
     return suites.diagnostic_only(row) or (row.get("detail") or {}).get("high_trust") is False
 
 
-def scored(row):
+def has_grade(row):
+    """已有判分原件需要保留，诊断题和待核查成绩也包括在内。"""
     # 早期独立预跑文件只有 task_id + pass，没有 status、graded。
     status = row.get("status", "ok")
     return bool((status == "ok" or FAILURE.fullmatch(str(status)))
-                and row.get("graded", True) is True and isinstance(row.get("pass"), bool)
-                and not row.get("leak_suspect") and not structural(row)
+                and (structural(row) or (row.get("graded", True) is True and isinstance(row.get("pass"), bool)))
                 and "grader_error" not in (row.get("detail") or {}))
+
+
+def scored(row):
+    return has_grade(row) and not row.get("leak_suspect") and not structural(row)
 
 
 def usable(row):
@@ -248,22 +253,30 @@ def completed(row, *, inline=False):
 
 
 # 只有这些状态能确定没有形成有效答卷。未知状态、归档失败或评分标志矛盾时先核查。
-NO_ANSWER = frozenset({"provider_error", "dry", "interrupted", "leak_blocked", "crash"})
+NO_ANSWER = frozenset({"provider_error", "dry", "interrupted", "leak_blocked"})
+
+
+def no_answer(row):
+    """旧版 crash 未区分派发前失败与归档故障，缺少明确证据时先核查。"""
+    status = row.get("status")
+    return status in NO_ANSWER or (status == "crash" and row.get("submitted") is False)
 
 
 def resume_record(previous, row):
     """仅用于决定是否重新调用模型，不改变报告的先取最新再排除规则。"""
     status = row.get("status")
     cell = (row.get("arm"), row.get("task_id"), row.get("rep"))
+    if row.get("attempt_conflicts"):
+        raise SystemExit(f"{cell} 原始作答冲突（rid={row.get('rid')}），请核实账本，不会自动重抽。")
     if row.get("design_conflicts"):
         raise SystemExit(f"{cell} 存在作答证据冲突（{'、'.join(row['design_conflicts'])}），请核查原件和账本，不会自动重抽。")
-    if not completed(row) and status != "work_missing" and status not in NO_ANSWER:
+    if not completed(row) and status != "work_missing" and not no_answer(row):
         raise SystemExit(f"{cell} 已有状态不明确的记录（{status}，rid={row.get('rid')}），"
                          "请核查原件与账本，不会自动重抽。")
     if previous is None:
         return row
-    if (previous.get("status") in NO_ANSWER) != (status in NO_ANSWER):
-        fault, answer = (row, previous) if status in NO_ANSWER else (previous, row)
+    if no_answer(previous) != no_answer(row):
+        fault, answer = (row, previous) if no_answer(row) else (previous, row)
         if stamp(fault)[0] >= stamp(answer)[0]:
             raise SystemExit(f"{cell} 已有答卷与未完成记录的时间冲突。请检查时钟、原件和账本，"
                              "确认后再处理故障记录，不会自动重抽。")
@@ -302,6 +315,27 @@ def attempt_key(row):
     return (provenance.experiment_id(row), row.get("arm"), row.get("task_id"), rep_key, row.get("rid"))
 
 
+def attempt_conflicts(rows):
+    """原始作答不可重评。同一作答的副本须保留相同证据，比较时区分 false 和 0。"""
+    first, conflicts = {}, {}
+    for row in rows:
+        if not row.get("rid"):
+            continue
+        key = attempt_key(row)
+        previous = first.setdefault(key, row)
+        if previous is row:
+            continue
+        for field in previous.keys() | row.keys():
+            if field == "tag":
+                equal = usage_tag(previous) == usage_tag(row)
+            else:
+                equal = (field in previous and field in row
+                         and json.dumps(previous[field], sort_keys=True) == json.dumps(row[field], sort_keys=True))
+            if not equal:
+                conflicts.setdefault(key, set()).add(field)
+    return {key: sorted(fields) for key, fields in conflicts.items()}
+
+
 def stale_scores(runs):
     """失败账只挂起重评时已失效的原行。补评成功后的新评分不受旧故障影响。"""
     return {r["stale_score"] for r in integrity.iter_jsonl(os.path.join(runs, "_regrade_failures.jsonl"))
@@ -322,6 +356,7 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
 
     仅有 results 的即时评分和旧账本也能读取。仅有 attempts 的新作答必须遮住旧成绩，不能参与计分。
     """
+    integrity.require_reviewed(runs)
     stale = stale_scores(runs)
 
     def read(kind):
@@ -341,13 +376,16 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
     for copies, scores in grouped.values():
         is_attempt = bool(copies) and (prefer_attempt or not scores)
         current = latest_scores(scores) if copies or len(scores) > 1 else []
-        fields = attempt_conflicts(copies, current) if copies and (current or len(copies) > 1) else []
+        fields = linked_conflicts(copies, current) if copies and current else []
+        if len(copies) > 1:
+            raw_fields = attempt_conflicts(copies).get(attempt_key(copies[0]), ())
+            fields = sorted(set(fields).union(raw_fields))
         evidence = execution_evidence(copies, current)
         for row in copies if is_attempt else scores:
             if evidence and (is_attempt or (current and stamp(row) == stamp(current[0]))):
                 row = {**row, **evidence}
             if fields:
-                row = dict(row, design_conflicts=fields,
+                row = dict(row, design_conflicts=fields, attempt_conflicts=fields, evidence_disputed=fields,
                            evidence_conflict={"n_records": len(copies), "kinds": fields, "source": "attempts"})
                 if "tag" in fields:
                     row["usage_conflict"] = True

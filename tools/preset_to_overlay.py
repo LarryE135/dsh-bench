@@ -185,7 +185,7 @@ def main():
         if a.ptc_shell:
             if pf.version_of(a.dsh_version) != pf.RC2 or a.preset != pf.FLASH_PRESETS[0]:
                 raise ValueError("--ptc-shell fl_bash 需要 RC2 的 Flash Lean v3.5 组合包")
-            pins = {pf.RC2_FLASH_VERSION: pf.RC2_FLASH_PATCH_SHA256}
+            pins = {pf.RC2_FLASH_VERSION: [pf.RC2_FLASH_PATCH_SHA256]}
             bundle = pf.flash_package_rows(a.preset_file, a.preset, pins, a.dsh_version)
             pf.check_rc2_shell(bundle)
             plugins = bundle["preset-" + a.preset]["config"]["plugins"]

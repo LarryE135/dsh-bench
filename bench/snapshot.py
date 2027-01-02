@@ -229,6 +229,8 @@ def load_snapshot_versioned(path, expected_arm=None):
     seen = set(ver_map)
     for r in omitted:
         if (not isinstance(r, dict) or r.get("arm") != arm or not isinstance(r.get("task_id"), str)
+                or not isinstance(r.get("served_models", []), list)
+                or not all(isinstance(m, str) for m in r.get("served_models", []))
                 or not r["task_id"].strip() or type(r.get("rep")) is not int or r["rep"] < 0):
             raise SystemExit("基线快照含无效排除记录")
         key = (r["task_id"], analyze.task_version(r), r["rep"])
@@ -245,9 +247,11 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not all(k in peer and (peer[k] is None or isinstance(peer[k], str)) for k in ("task_sha", "tag"))
                 or not all(peer.get(k) is None or analyze._nonnegative_number(peer[k]) for k in ("ts", "graded_at"))
                 or type(peer.get("rep")) is not int or peer["rep"] < 0
+                or ("served_model" in peer) != ("model_unconfirmed" in peer)
+                or (peer.get("served_model") is not None
+                    and (not isinstance(peer["served_model"], str) or not peer["served_model"].strip()))
                 or not all(type(peer.get(k)) is bool for k in ("usage_log_error", "usage_ambiguous"))
                 or not all(type(peer.get(k, False)) is bool for k in ("response_missing", "plan_conflict", "status_conflict", "model_unconfirmed"))
-                or (peer.get("served_model") is not None and not isinstance(peer["served_model"], str))
                 or not all(analyze._nonnegative_number(peer.get(k)) and int(peer[k]) == peer[k]
                            for k in ("requests", "errors")) or peer["errors"] > peer["requests"]):
             raise SystemExit("基线快照含无效阶段请求记录")
