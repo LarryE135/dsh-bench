@@ -407,14 +407,18 @@ def grade_directory(a, cfg, runs, grader_cmd):
         all_atts += list(_lines(fp))
     # 归档只有 _logs/<rid>/work。合并目录若令不同作答共用 rid，不能猜测该判哪份，尤其不能先删旧成绩。
     res_files = sorted(glob.glob(os.path.join(runs, "results_*.jsonl")))
-    owners, ambiguous, selected_rids = {}, set(), set()
+    owners, ambiguous = {}, set()
+    selected_rids, scoped_rids = set(), set()
     for row in itertools.chain(all_atts, *(_lines(fp) for fp in res_files)):
         rid = row.get("rid")
         if not rid:
             continue
-        # 每份原件和成绩独立判断。不要让文件顺序靠前的原件给另一份无指纹原件补值。
-        if selected(row) and _record_scope_status(row, catalog, is_ext, a.legacy_unhashed)[0]:
+        # 归档归属只按实验和题号筛选，不能因本机缺题就忽略跨实验共用的归档。
+        if selected(row):
             selected_rids.add(rid)
+            # 题库匹配单独计算。不要让首份原件给其他无指纹原件补值。
+            if _record_scope_status(row, catalog, is_ext, a.legacy_unhashed)[0]:
+                scoped_rids.add(rid)
         key = outcomes.attempt_key(row)
         if owners.setdefault(rid, key) != key:
             ambiguous.add(rid)
@@ -447,14 +451,14 @@ def grade_directory(a, cfg, runs, grader_cmd):
         return matched
 
     for rid, rows in copies.items():
-        if len(rows) > 1 and rid in selected_rids:
+        if len(rows) > 1 and rid in scoped_rids:
             conflicts = outcomes.attempt_conflicts(rows).get(outcomes.attempt_key(rows[0]))
             if conflicts:
                 print(f"✘ 同一 rid={rid} 的原始作答冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
                 return 2
         if in_scope(rows[0], count_skip=True):
             att_by_rid[rid] = rows[0]
-        elif rid in selected_rids:
+        elif rid in scoped_rids:
             print(f"✘ rid={rid} 的成绩属于目标题库，原始作答指纹不符或缺失。请核查原件，未写入评分。")
             return 2
 
@@ -463,7 +467,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     for fp in res_files:
         for row in _lines(fp):
             if not in_scope(row, count_skip=a.regrade):
-                if row.get("rid") in selected_rids and row.get("task_sha"):
+                if row.get("rid") in scoped_rids and row.get("task_sha"):
                     print(f"✘ rid={row['rid']} 含其他题目版本的成绩。请核查指纹，未写入评分。")
                     return 2
                 continue
