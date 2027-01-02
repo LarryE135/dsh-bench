@@ -253,6 +253,47 @@ def test_known_concurrency_drift_blocks_inference_and_wall(tmp_path, monkeypatch
     assert pair['cost_n_items'] == 32 and pair['delta_pp'] == 0
 
 
+@pytest.mark.parametrize('conflict', ['concurrency', 'timing'])
+def test_regrade_preserves_inference_and_timing_exclusions(tmp_path, monkeypatch, conflict):
+    import grade_runs
+
+    cfg, rows = dataset(tmp_path)
+    task = tmp_path / 'tasks' / 'T0'
+    (task / 'hidden').mkdir(parents=True)
+    (task / 'task.json').write_text(json.dumps(dict(task_id='T0', source='test', role='main', stratum='test',
+                                                    grader='exact_int', prompt='one')), encoding='utf-8')
+    (task / 'hidden' / 'answer.json').write_text('{"answer":1}', encoding='utf-8')
+    for r in rows:
+        r['max_parallel'] = 6
+    for r in rows[:2]:
+        r.update(task_sha=external_suite.task_fingerprint(external_suite.load_task_dir(task)),
+                 grading_id=grade_runs._expected_grading_id(task))
+        work = tmp_path / '_logs' / r['rid'] / 'work'
+        work.mkdir(parents=True)
+        (work / 'ANSWER.txt').write_text('1', encoding='utf-8')
+    usage = responses(rows)
+    if conflict == 'concurrency':
+        del rows[0]['max_parallel']
+        _ledger(tmp_path / 'attempts_x.jsonl', [grade_runs._as_attempt(rows[0])])
+        rows[0]['run_conditions'] = {'max_parallel': 2}
+    else:
+        rows.append(dict(rows[0], wall_s=222))
+    before = report(tmp_path, cfg, rows, usage=usage)
+    expected = 0 if conflict == 'concurrency' else 31
+    assert before['wall_n_items'] == expected
+    monkeypatch.setattr(sys, 'argv', ['grade_runs', '--tasks', str(task.parent), '--runs', str(tmp_path),
+                                     '--host', '--prefix', 'T0', '--regrade'])
+    assert grade_runs.main() == 0
+    # T0 的两臂已由重评写入各自的结果文件。其余题保留在原合并文件中。
+    rest = [json.loads(line) for line in (tmp_path / 'results_x.jsonl').read_bytes().splitlines()]
+    assert len(rest) == 62
+    for frozen in (False, True):
+        pair = report(tmp_path, cfg, rest, frozen=frozen, usage=usage)
+        assert pair['wall_n_items'] == expected and pair['cost_n_items'] == pair['n_items'] == 32
+        assert pair['non_inferior'] == before['non_inferior']
+        check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), conflict == 'timing')
+
+
 def test_unknown_concurrency_and_partial_shards_are_not_conflicts(tmp_path, monkeypatch):
     cfg, rows = dataset(tmp_path)
     cfg.update(max_parallel=99, slot_shards=99)

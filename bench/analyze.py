@@ -730,16 +730,6 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             _SEEN[vkey] = r
     conflict_keys = set()
     canonical_row = lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
-    def timing_signature(row):
-        vals = []
-        for field in ("wall_s", "attempts_wall_s", "attempt_windows", "queue_s", "backoff_s"):
-            v = row.get(field)
-            if isinstance(v, (list, tuple)):
-                v = [float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x for x in v]
-            elif isinstance(v, (int, float)) and not isinstance(v, bool):
-                v = float(v)
-            vals.append(v)
-        return json.dumps(vals, ensure_ascii=False, sort_keys=True)
     # 平台筛选可以排除另一份答卷，不能把同一 RID 同戳副本的平台矛盾筛掉。
     for vkey, row in _SEEN.items():
         rs = tied.get(vkey, [row])
@@ -762,10 +752,10 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             SCORE_CONFLICTS.append({"arm": vkey[0], "task_id": vkey[1], "task_sha": vkey[2], "rep": vkey[3],
                                     "n_records": len(rs), "scores": sorted({str((row.get("pass"), row.get("frac"))) for row in rs})})
         tags = {outcomes.usage_tag(row) for row in rs}
-        for flag in ("usage_ambiguous", "usage_log_error", "usage_conflict", "multiple_answers", "score_conflict"):
+        for flag in ("usage_ambiguous", "usage_log_error", "usage_conflict", "timing_conflict", "multiple_answers", "score_conflict"):
             if any(row.get(flag) for row in rs):
                 display[flag] = True
-        walls = sorted({timing_signature(row) for row in rs})
+        walls = sorted({outcomes.timing_signature(row) for row in rs})
         kinds = []
         if len(tags) > 1:
             display["usage_conflict"] = True
@@ -1402,7 +1392,7 @@ def summarize(recs):
     correct_with_usage = 0
     for r in recs.values():
         u = r.get("usage") or {}
-        if _nonnegative_number(r.get("wall_s")):
+        if not r.get("timing_conflict") and _nonnegative_number(r.get("wall_s")):
             tot["wall"] += r["wall_s"]
             tot["wall_ok"] += 1
         tot["requests"] += float(u.get("requests") or 0.0)

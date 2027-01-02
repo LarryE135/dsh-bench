@@ -394,7 +394,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
                                      cfg.get("external_grader_version"), cache=gid_cache)
 
     def selected(row):
-        return not a.experiment or provenance.experiment_id(row) == a.experiment
+        return ((not a.experiment or provenance.experiment_id(row) == a.experiment)
+                and (not a.prefix or any(row.get("task_id", "").startswith(p) for p in a.prefix)))
 
     def incompatible(rows):
         return any(r.get("graded") is not False and docker_for(r)
@@ -406,13 +407,21 @@ def grade_directory(a, cfg, runs, grader_cmd):
         all_atts += list(_lines(fp))
     # 归档只有 _logs/<rid>/work。合并目录若令不同作答共用 rid，不能猜测该判哪份，尤其不能先删旧成绩。
     res_files = sorted(glob.glob(os.path.join(runs, "results_*.jsonl")))
-    owners = {}
+    owners, ambiguous, selected_rids = {}, set(), set()
     for row in itertools.chain(all_atts, *(_lines(fp) for fp in res_files)):
         rid = row.get("rid")
+        if not rid:
+            continue
+        if selected(row):
+            selected_rids.add(rid)
         key = outcomes.attempt_key(row)
-        if rid and owners.setdefault(rid, key) != key:
-            print(f"✘ 同一 rid={rid} 对应不同作答，请先分离运行目录，再评分。")
-            return 2
+        if owners.setdefault(rid, key) != key:
+            ambiguous.add(rid)
+    # 无关的历史批次不阻止局部评分。入选 RID 仍须在整个目录唯一，包括范围外的另一份原件。
+    if ambiguous & selected_rids:
+        rid = min(ambiguous & selected_rids)
+        print(f"✘ 同一 rid={rid} 对应不同作答，请先分离运行目录，再评分。")
+        return 2
     # 原件先按 RID 分组。限定实验或题号时，无关 RID 的重复副本不能阻挡当前批次。
     copies = {}
     for row in all_atts:
@@ -426,7 +435,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     skipped = set()
 
     def in_scope(row, *, count_skip=False):
-        if not selected(row) or (a.prefix and not any(row.get("task_id", "").startswith(p) for p in a.prefix)):
+        if not selected(row):
             return False
         matched, reason = _record_scope_status(row, catalog, is_ext, a.legacy_unhashed, att_by_rid)
         # 旧版即时判分可能只有 results。同一作答的原行与结果行只提示一次。
@@ -447,7 +456,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
             atts.append(rows[0])
 
     # 普通补评和显式重评共用一条写入路径。成功拿到新成绩之前不改原结果。
-    latest, prior, paths, results = {}, {}, {}, {}
+    prior, paths, results = {}, {}, {}
     for fp in res_files:
         for row in _lines(fp):
             if not in_scope(row, count_skip=a.regrade):
@@ -463,12 +472,10 @@ def grade_directory(a, cfg, runs, grader_cmd):
             # 低信任诊断也有判分可保留。正式统计和选题另由 outcomes.usable 把关。
             if outcomes.scored(row):
                 prior.setdefault(rid, []).append(row)
-            if rid not in latest or outcomes.stamp(row) >= outcomes.stamp(latest[rid]):
-                latest[rid] = row
 
     # 修改成绩前核对关联的作答事实。避免一次重评把不同的验证状态或并发设置抹掉。
-    for rid, scores in results.items():
-        current = outcomes.latest_scores(scores)
+    latest = {rid: outcomes.latest_scores(scores) for rid, scores in results.items()}
+    for rid, current in latest.items():
         if rid in copies:
             conflicts = outcomes.attempt_conflicts(copies[rid], current)
         elif len(current) > 1:
@@ -479,13 +486,13 @@ def grade_directory(a, cfg, runs, grader_cmd):
             print(f"✘ 同一 rid={rid} 的作答记录冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
             return 2
     stale = outcomes.stale_scores(runs)
-    outdated = {rid for rid, row in latest.items()
-                if needs_grade(row) or (stale and provenance.digest(row) in stale)}
+    outdated = {rid for rid, current in latest.items()
+                if any(needs_grade(row) or (stale and provenance.digest(row) in stale) for row in current)}
     done = set() if a.regrade else latest.keys() - outdated
     todo = {x["rid"]: x for x in atts if x["rid"] not in done}
-    pending_legacy = []
+    legacy_ids = []
     missing_work_keep = []
-    for rid, row in latest.items():
+    for rid, current in latest.items():
         if rid in done:
             continue
         if rid not in outdated and rid in prior and not os.path.isdir(os.path.join(runs, "_logs", rid, "work")):
@@ -495,17 +502,22 @@ def grade_directory(a, cfg, runs, grader_cmd):
             continue
         if rid in todo:
             continue
+        # 仅有旧成绩时也选取稳定的展示行。判分和耗时证据仍核对所有并列副本。
+        row = min(current, key=outcomes.timing_signature)
         if row.get("status") == "work_missing":
             print(f"✘ {row.get('task_id')} 缺少原始作答状态，请从备份恢复作答记录后再评分。")
             return 2
         todo[rid] = _as_attempt(row)
-        pending_legacy.append(todo[rid])
+        legacy_ids.append(rid)
+    for rid, row in todo.items():
+        evidence = outcomes.execution_evidence(copies.get(rid, []), latest.get(rid, []))
+        todo[rid] = {**row, **evidence}
     if incompatible(todo.values()):
         print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
         return 2
 
     def record_failure(rid, reason):
-        failed = {"rid": rid, "task_id": latest[rid]["task_id"], "reason": reason, "at": time.time()}
+        failed = {"rid": rid, "task_id": latest[rid][0]["task_id"], "reason": reason, "at": time.time()}
         # 旧口径不可继续计分。失效标记精确绑定旧结果，不能挡住恢复归档后的新评分。
         for old in prior[rid]:
             if rid in outdated:
@@ -525,8 +537,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
         for fp in sorted(backup_paths):
             shutil.copy(fp, bak)
         print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/")
-    if pending_legacy:
-        _save_legacy_attempts(runs, pending_legacy)
+    if legacy_ids:
+        _save_legacy_attempts(runs, [todo[rid] for rid in legacy_ids])
 
     if skip_counts["sha_mismatch"] or skip_counts["unhashed_skipped"]:
         parts = []

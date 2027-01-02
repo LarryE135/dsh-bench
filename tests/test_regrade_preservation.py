@@ -261,17 +261,75 @@ def test_calibration_checks_old_and_new_ids_against_the_selected_task(tmp_path, 
 
 
 @pytest.mark.parametrize("extra", [{"experiment": {"id": "other"}}, {"task_id": "other"}])
-def test_filtered_grade_ignores_conflicts_outside_selected_answers(tmp_path, monkeypatch, extra):
+@pytest.mark.parametrize("source", ["results", "attempts"])
+@pytest.mark.parametrize("forced", [False, True])
+def test_filtered_grade_ignores_conflicts_outside_selected_answers(tmp_path, monkeypatch, extra, source, forced):
     task, dest, _, work = scored(tmp_path, True)
     dest.unlink()
     shutil.copytree(tmp_path / "answer", work)
     original = json.loads((tmp_path / "attempts_std_r0.jsonl").read_bytes())
     other = dict(original, rid="other", **extra)
-    (tmp_path / "attempts_other.jsonl").write_text(
-        "".join(json.dumps(r) + "\n" for r in (other, dict(other, unverified=True))), encoding="utf-8")
-    assert command(monkeypatch, grade_runs, "--tasks", task.parent, "--runs", tmp_path, "--host",
-                   "--experiment", "test", "--prefix", "T") == 0
+    path = tmp_path / f"{source}_other.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in (other, dict(other, unverified=True),
+                                                            dict(other, rep=1))), encoding="utf-8")
+    before = path.read_bytes()
+    args = ("--tasks", task.parent, "--runs", tmp_path, "--host", "--experiment", "test", "--prefix", "T")
+    assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if forced else [])) == 0
     assert json.loads(dest.read_bytes())["pass"]
+    assert path.read_bytes() == before
+    # 与目标共用归档时必须仍能发现另一实验或题号的冲突。
+    path.write_text(json.dumps(dict(other, rid="a")) + "\n", encoding="utf-8")
+    old = dest.read_bytes()
+    assert command(monkeypatch, grade_runs, *args, "--regrade") == 2
+    assert dest.read_bytes() == old
+
+
+@pytest.mark.parametrize("source", ["attempts", "results", "both"])
+@pytest.mark.parametrize("container", [None, "experiment", "run_conditions", "concurrency"])
+@pytest.mark.parametrize("forced", [False, True])
+def test_regrading_keeps_only_known_conditions_in_either_order(tmp_path, monkeypatch, source, container, forced):
+    task, dest, old, work = scored(tmp_path, source != "results")
+    shutil.copytree(tmp_path / "answer", work)
+    if not forced:
+        old["grading_id"] = "obsolete"
+    conditions = dict(max_parallel=2, slots_per_arm=3, slot_shards=4)
+    known = dict(old)
+    if container:
+        known[container] = {**old.get(container, {}), **conditions}
+    else:
+        known.update(conditions)
+    args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
+    for order in ([old, known], [known, old]):
+        if source == "attempts":
+            dest.unlink(missing_ok=True)
+            rows = [grade_runs._as_attempt(r) for r in order]
+            (tmp_path / "attempts_std_r0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        else:
+            for path in tmp_path.glob("attempts_legacy_*.jsonl"):
+                path.unlink()
+            dest.write_text("".join(json.dumps(r) + "\n" for r in (order if source == "results" else [known])))
+        assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if forced else [])) == 0
+        for r in [json.loads(dest.read_bytes()), *outcomes.ledger_rows(str(tmp_path), prefer_attempt=True)]:
+            for key, v in conditions.items():
+                assert set(outcomes.condition_values(r, key)) == {v}
+
+
+@pytest.mark.parametrize("forced", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_tied_wall_time_survives_multiple_regrades(tmp_path, monkeypatch, forced, reverse):
+    task, dest, old, work = scored(tmp_path, False)
+    shutil.copytree(tmp_path / "answer", work)
+    if not forced:
+        old["grading_id"] = "obsolete"
+    times = [222, 2] if reverse else [2, 222]
+    dest.write_text("".join(json.dumps(dict(old, wall_s=t)) + "\n" for t in times))
+    args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
+    for regrade in (forced, True):
+        assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if regrade else [])) == 0
+        row = json.loads(dest.read_bytes())
+        assert row["pass"] and row["timing_conflict"] and row["wall_s"] == 2
+        assert {json.loads(s)[0] for s in row["evidence_conflict"]["timing_evidence"]} == {2, 222}
+        assert analyze.summarize({"T": row})[2]["wall_ok"] == 0
 
 
 def test_regrade_cannot_overwrite_different_validation_evidence(tmp_path, monkeypatch):

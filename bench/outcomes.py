@@ -13,6 +13,7 @@ import suites
 
 FAILURE = re.compile(r"(?:timeout|exit-?\d+)\Z")
 CONCURRENCY_KEYS = ("max_parallel", "slots_per_arm", "slot_shards")
+TIMING_KEYS = ("wall_s", "attempts_wall_s", "attempt_windows", "queue_s", "backoff_s")
 
 
 condition_values = provenance.condition_values
@@ -68,6 +69,44 @@ def latest_scores(results):
         return []
     newest = max(map(stamp, results))
     return [row for row in results if stamp(row) == newest]
+
+
+def timing_signature(row):
+    """用相同口径比较并列记录的耗时，整数与等值浮点数视为相同。"""
+    def number(x):
+        return float(x) if type(x) in (int, float) else x
+
+    values = [row.get(key) for key in TIMING_KEYS]
+    return json.dumps([[number(x) for x in v] if isinstance(v, (list, tuple)) else number(v)
+                       for v in values], ensure_ascii=False, sort_keys=True)
+
+
+def execution_evidence(copies, current):
+    """读取和重评使用相同的原件与最新判分证据。并发缺项可补，耗时冲突只排除计时。"""
+    records = copies + current
+    if len(records) < 2:
+        return {}
+    evidence = {}
+    for key in CONCURRENCY_KEYS:
+        values = {str(v): v for row in records for v in condition_values(row, key)}
+        if len(values) > 1:
+            evidence.setdefault("concurrency_conflicts", {})[key] = sorted(values)
+        elif values:
+            evidence[key] = next(iter(values.values()))
+    # 旧原件或旧成绩可能整组缺少计时字段。只在同类并列副本中把缺失与有值视为分歧。
+    timed = [r for group in (copies, current) for r in group
+             if len(group) > 1 or any(r.get(k) is not None for k in TIMING_KEYS)]
+    walls = {timing_signature(r) for r in timed}
+    for r in records:
+        if r.get("timing_conflict"):
+            evidence["timing_conflict"] = True
+            walls.update((r.get("evidence_conflict") or {}).get("timing_evidence", ()))
+    if len(walls) > 1:
+        evidence.update(timing_conflict=True, evidence_conflict={
+            "n_records": max(len(timed), len(walls)), "kinds": ["耗时证据"], "timing_evidence": sorted(walls)})
+    elif timed:
+        evidence.update({key: timed[0][key] for key in TIMING_KEYS if key in timed[0]})
+    return evidence
 
 
 def structural(row):
@@ -299,26 +338,15 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
             (copies if is_attempt else scores).append(row)
     for copies, scores in grouped.values():
         is_attempt = bool(copies) and (prefer_attempt or not scores)
-        current = latest_scores(scores) if copies else []
+        current = latest_scores(scores) if copies or len(scores) > 1 else []
         fields = attempt_conflicts(copies, current) if copies and (current or len(copies) > 1) else []
-        # 缺字段的旧评分行不能丢掉原作答中已知的并发条件。活跃分片数不属于配置。
-        conditions, known = {}, {}
-        if copies and (current or len(copies) > 1):
-            for key in CONCURRENCY_KEYS:
-                values = {str(v): v for r in copies + current for v in condition_values(r, key)}
-                if len(values) > 1:
-                    conditions[key] = sorted(values)
-                elif values:
-                    known[key] = next(iter(values.values()))
+        evidence = execution_evidence(copies, current)
         for row in copies if is_attempt else scores:
-            missing = {k: v for k, v in known.items() if next(condition_values(row, k), None) is None}
-            if missing:
-                row = {**row, **missing}
+            if evidence and (is_attempt or (current and stamp(row) == stamp(current[0]))):
+                row = {**row, **evidence}
             if fields:
                 row = dict(row, design_conflicts=fields,
                            evidence_conflict={"n_records": len(copies), "kinds": fields, "source": "attempts"})
-                if conditions:
-                    row["concurrency_conflicts"] = conditions
                 if "tag" in fields:
                     row["usage_conflict"] = True
             if is_attempt and not prefer_attempt:
