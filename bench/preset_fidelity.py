@@ -174,18 +174,19 @@ def split_rows(text, *, unique=()):
     out, cur, buf = {}, None, []
     for ln in text.splitlines():
         m = re.match(r"^- id: (\S+)$", ln)
-        if m:
+        if m or ln.strip().startswith("--- stderr"):
             if cur is not None:
-                out[cur] = buf
+                # parse_entry 会用换行拼回文本。下一行已开始，故前一块末尾确有换行。
+                out[cur] = buf + [""] if buf else []
+            if not m:
+                return out
             cur, buf = m.group(1), []
             if cur in unique and cur in out:
                 raise ValueError(f"合成配置中 {cur} 出现多次，无法确定生效行")
-        elif ln.strip().startswith("--- stderr"):
-            break
         elif cur is not None:
             buf.append(ln)
     if cur is not None:
-        out[cur] = buf
+        out[cur] = buf + [""] if buf and text.endswith(("\n", "\r")) else buf
     return out
 
 

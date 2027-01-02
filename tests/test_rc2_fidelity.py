@@ -83,6 +83,17 @@ def test_default_prefix_with_trailing_newline_roundtrips(host):
         assert pf.compare(preset, dump(rows), {}, dsh_version=host)["mismatch"]
 
 
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n", "\n- id: llm-pi-ai\n", "\n--- stderr ---\n"])
+@pytest.mark.parametrize("style", ["|", "|-", "|+"])
+def test_yaml_block_prefix_retains_exact_line_endings(ending, style):
+    raw = f"- id: system-prompt\n  config:\n    personaPrefix: {style}\n      Custom prefix" + ending
+    expected = yaml.safe_load(raw.split("--- stderr")[0])[0]["config"]["personaPrefix"]
+    parsed = pf.parse_entry(pf.split_rows(raw)["system-prompt"])
+    assert parsed["config"]["personaPrefix"] == expected
+    preset = {"persona": {"config": {"prefix": expected}}}
+    assert not pf.compare(preset, raw, {}, dsh_version=pf.RC2)["mismatch"]
+
+
 @pytest.mark.parametrize("host", HOSTS)
 def test_persona_allows_only_declared_or_factory_instructions(host):
     preset = {"persona": {"config": {"prefix": pf.FACTORY_PERSONA_PREFIX}}}
