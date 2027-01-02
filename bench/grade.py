@@ -179,27 +179,31 @@ def g_mcq(task, tdir, rdir):
     return result(got == gold, got=got, gold=gold, ambiguous=amb)
 
 
-# 独立的数：前面不是字母数字下划线或小数点、后面不是字母数字下划线（文件名 account_user_33 里的 33 不算）
-_NUM_RX = re.compile(r"(?<![A-Za-z0-9_.])-?[0-9]+(?:\.[0-9]+)?(?![A-Za-z0-9_])(?!\.[0-9])")
+# 先取整段数字，再检查语法。错误分组、非整值小数、科学记数法都不能拆出局部整数。
+_NUM_SIGNS = str.maketrans("−－﹣＋", "---+")
+_NUM_RX = re.compile(
+    r"(?<![A-Za-z\d_.,+/-])[+-]?\d+(?:[.,+/-]+\d+)*(?:[eE][+-]?\d+)?"
+    r"(?![A-Za-z\d_]|[.,+/-]+\d)"
+)
+_INT_RX = re.compile(r"([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+))(?:\.0+)?")
 
 
 def _ints(s):
-    """独立整数（“1789.0” 这类整值小数也算 1789）；非整值小数记 None（占位，不当答案）。"""
+    """只接受小数部分全零的整值写法，直接解析整数位，避免浮点舍入。"""
     out = []
     for m in _NUM_RX.finditer(s):
-        t = m.group(0)
-        if "." in t:
-            f = float(t)
-            out.append(int(f) if f.is_integer() else None)
-        else:
-            out.append(int(t))
+        token = _INT_RX.fullmatch(m.group())
+        try:
+            out.append(int(token[1].replace(",", "")) if token else None)
+        except ValueError:  # 超出解释器的整数位数上限
+            out.append(None)
     return out
 
 
 def pick_int(raw):
     """整数答案抽取（审计 G-16）：① 作答标志之后的第一个独立整数；② 全文唯一的独立整数；
     ③ 最后一个非空行里唯一的独立整数。路径、文件名里的数字不算。"""
-    raw = raw.replace(',', '')
+    raw = re.sub(r"([+-])\s+(?=\d)", r"\1", raw.translate(_NUM_SIGNS))
     low = raw.lower()
     pos, span = -1, 0
     for mk in _MARK:
@@ -207,15 +211,15 @@ def pick_int(raw):
         if k >= 0 and (pos < 0 or k < pos or (k == pos and len(mk) > span)):
             pos, span = k, len(mk)
     if pos >= 0:
-        after = [x for x in _ints(raw[pos + span:]) if x is not None]
+        after = _ints(raw[pos + span:])
         if after:
-            return after[0]
-    nums = {x for x in _ints(raw) if x is not None}
+            return after[0]  # 明示的答案无效时，不能再从后面的解题过程取数。
+    nums = set(_ints(raw))
     if len(nums) == 1:
         return nums.pop()
     lines = [l for l in raw.splitlines() if l.strip()]
     if lines:
-        last = {x for x in _ints(lines[-1]) if x is not None}
+        last = set(_ints(lines[-1]))
         if len(last) == 1:
             return last.pop()
     return None
@@ -764,9 +768,10 @@ def _run_with_rerun(sess, argv, cwd, stdin, limit, **kw):
     r = run(limit)
     if not r.get("timeout"):
         return r, None
-    info = {"first_wall_s": r.get("wall"), "first_cpu_s": r.get("cpu"), "limit_s": limit,
+    info = {"first_timeout": True, "first_wall_s": r.get("wall"), "first_cpu_s": r.get("cpu"), "limit_s": limit,
+            "rerun_limit_s": round(limit * RERUN_WALL_FACTOR, 3),
             "first_cpu_unreliable": bool(r.get("cpu_unreliable"))}
-    r2 = run(round(limit * RERUN_WALL_FACTOR, 3))
+    r2 = run(info["rerun_limit_s"])
     info.update(rerun_wall_s=r2.get("wall"), rerun_cpu_s=r2.get("cpu"), rerun_timeout=bool(r2.get("timeout")),
                 rerun_cpu_unreliable=bool(r2.get("cpu_unreliable")))
     # 审计 G-F03：只有能可靠统计整棵进程树（含后代）的 CPU 且未超限才放行；cpu=None / 不可靠 / 有残留后代
@@ -3258,10 +3263,14 @@ def g_polyglot_javascript(task, tdir, rdir):
                             reruns.append({"case": title, **info})
                     finally:
                         _rmtree(hdir)
+                    if r.get("timeout"):
+                        failed += 1
+                        last_tail = f"{title}: 重跑后判超时（时限 {per_case:g} 秒）"
+                        continue
                     out = r.get("out") or ""
                     lines = [ln for ln in out.splitlines() if ln.startswith(_JS_CASE_MARK)]
-                    if r.get("timeout") or r.get("rc") != 0 or len(lines) != 1:
-                        proto_errors.append(f"{title}: runner 协议异常（timeout={r.get('timeout')} rc={r.get('rc')} lines={len(lines)}）")
+                    if r.get("rc") != 0 or len(lines) != 1:
+                        proto_errors.append(f"{title}: runner 协议异常（rc={r.get('rc')} lines={len(lines)}）")
                         failed += 1
                         last_tail = (r.get("err") or out)[-300:]
                         continue
@@ -3295,13 +3304,19 @@ def g_polyglot_javascript(task, tdir, rdir):
                         last_tail = (str(er.get("name", "")) + ": " + str(er.get("message", er)))[:300]
     finally:
         _rmtree(base)
-    tmo = {"timeout_reruns": reruns[-8:]} if reruns else {}
+    tmo = {}
+    if reruns:
+        # 顶层定位首个最终超时的用例。后续用例重跑成功也不能覆盖它。
+        timeouts = [info for info in reruns if info["verdict"] == "timeout"]
+        if timeouts:
+            tmo = _timeout_fields(timeouts[0], case=timeouts[0]["case"])
+        tmo.update(timeout_reruns=reruns, timeout_rerun_count=len(reruns), timeout_count=len(timeouts))
     isolation = "in-process-hardened" if any(_js_mode(sp["source"]) == "inproc" for sp in specs) else "rpc-worker"
     ok = (not proto_errors and not tampered and total > 0 and passed == total and failed == 0 and skipped == 0)
     extra = {"tampered": True, "canary_problems": tampered[:6]} if tampered else {}
     perrs = {"protocol_errors": proto_errors[:6]} if proto_errors else {}
     return result(ok, tail=(last_tail or "; ".join(proto_errors))[:400], neutralized=moved, total=total,
-                  passed=passed, failed=failed, skipped=skipped, rc=(0 if not proto_errors else -1),
+                  passed=passed, failed=failed, skipped=skipped, rc=(-1 if proto_errors or tmo.get("timeout") else 0),
                   sandbox=runner.kind, isolation=isolation, high_trust=(isolation != "in-process-hardened"),
                   **extra, **perrs, **tmo)
 
@@ -3389,16 +3404,27 @@ def _cell_eq(g, o):
     return str(g).strip() == str(o).strip()
 
 
-def _formula_without_cache(path_or_bytes, wb_values):
-    import openpyxl
-    src = io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, (bytes, bytearray)) else path_or_bytes
-    wf = openpyxl.load_workbook(src)
-    for ws in wf.worksheets:
-        for row in ws.iter_rows():
-            for c in row:
-                if isinstance(c.value, str) and c.value.startswith("=") and wb_values[ws.title][c.coordinate].value is None:
-                    return True
-    return False
+def _string_cache_cells(raw, sheet_name):
+    """Excel 的空字符串缓存与缺失的缓存都读作 None，检查原文件是否明确写入了 <v>。"""
+    from openpyxl.reader.excel import ExcelReader
+    from openpyxl.xml.constants import SHEET_MAIN_NS
+    from openpyxl.xml.functions import iterparse
+    ns = "{" + SHEET_MAIN_NS + "}"
+    cached = set()
+    reader = ExcelReader(io.BytesIO(raw))
+    with reader.archive:
+        reader.read_manifest()
+        reader.read_workbook()
+        path = next(rel.Target for sheet, rel in reader.parser.find_sheets() if sheet.name == sheet_name)
+        with reader.archive.open(path) as src:
+            for _, element in iterparse(src):
+                if element.tag == ns + "c":
+                    if element.get("t") == "str" and element.find(ns + "v") is not None:
+                        cached.add(element.get("r"))
+                    element.clear()
+                elif element.tag == ns + "row":
+                    element.clear()
+    return cached
 
 
 def _region_cells(wb, sh, rng):
@@ -3412,7 +3438,7 @@ def g_ssb_cells(task, tdir, rdir):
     """表格题：比答案区每个单元格。
 
     - 不再用 LibreOffice 重算（审计 G-12）：装没装 soffice 会让同一份答卷在不同机器上判出不同结果，
-      Docker 判分镜像也没装。题面要求保存数值；只写公式没缓存值的格按空值判，detail 标 uncomputed_formula。
+      Docker 判分镜像也没装。答案区内未缓存计算值的公式一律判错，包括本应留空的格。
     - frac 只在“金标准与原始输入不同的格”（再加上答卷改坏了的原样格）上算（审计 G-22）：原样交回输入不再得 0.99。
       是否通过（pass）仍要求答案区每格都对。"""
     import openpyxl
@@ -3447,10 +3473,12 @@ def g_ssb_cells(task, tdir, rdir):
     # 仅把答卷解析失败算作答错。题库或金标准损坏仍须报判分器故障。
     try:
         wo = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
-        uncomputed = _formula_without_cache(raw, wo)
+        formulas = openpyxl.load_workbook(io.BytesIO(raw), data_only=False)
     except Exception as ex:
         return result(False, reason=f"invalid output workbook: {type(ex).__name__}")
     bad, total, changed, relevant = [], 0, 0, 0
+    uncomputed = []
+    string_caches = {}
     seen = set()
     if not wg.sheetnames:
         return result(False, grader_error="金标准工作簿没有工作表")
@@ -3460,6 +3488,7 @@ def g_ssb_cells(task, tdir, rdir):
             return result(False, grader_error=f"题目 answer_sheet 不存在：{sh}")
         if sh not in wo.sheetnames:
             return result(False, reason=f"missing sheet {sh}")
+        formula_sheet = formulas[sh]
         gcells, ocells = _region_cells(wg, sh, rng), _region_cells(wo, sh, rng)
         icells = _region_cells(wi, sh, rng) if wi is not None else None
         if not gcells or len(gcells) != len(ocells):
@@ -3471,22 +3500,34 @@ def g_ssb_cells(task, tdir, rdir):
                 continue
             seen.add(coord)
             total += 1
-            ok = _cell_eq(cg.value, co.value)
+            # data_only 会把没有缓存的公式读成 None，必须按同一工作表、同一格核对公式视图。
+            uncached = co.value is None and formula_sheet[co.coordinate].data_type == "f"
+            if uncached and co.data_type == "str":
+                if sh not in string_caches:
+                    try:
+                        string_caches[sh] = _string_cache_cells(raw, sh)
+                    except Exception as ex:
+                        return result(False, reason=f"invalid output workbook: {type(ex).__name__}")
+                uncached = co.coordinate not in string_caches[sh]
+            if uncached:
+                uncomputed.append(f"{sh}!{co.coordinate}")
+            ok = not uncached and _cell_eq(cg.value, co.value)
             was_changed = icells is None or k >= len(icells) or not _cell_eq(cg.value, icells[k].value)
             changed += was_changed
             if was_changed or not ok:
                 relevant += 1
             if not ok:
-                bad.append((sh, cg.coordinate, str(cg.value)[:30], str(co.value)[:30]))
+                actual = "未缓存公式" if uncached else str(co.value)[:30]
+                bad.append((sh, cg.coordinate, str(cg.value)[:30], actual))
     if total == 0:
         return result(False, grader_error="answer_position 未覆盖任何单元格")
     # 只比答案区时，「交一个空工作簿」也能对上「应该有空格」的区域（审计 P0-2）：再要求非空格数没被整体清掉
     g_n = sum(1 for sh in wg.sheetnames for row in wg[sh].iter_rows() for c in row if not _is_empty(c.value))
     o_n = sum(1 for sh in wo.sheetnames for row in wo[sh].iter_rows() for c in row if not _is_empty(c.value))
+    extra = {"uncomputed_formula": True, "uncomputed_cells": uncomputed} if uncomputed else {}
     if g_n and o_n < g_n * 0.5:
         return result(False, reason=f"整表内容被清空（非空格 {o_n} / 应有 {g_n}）", cells=total, mismatches=bad[:5],
-                      uncomputed_formula=uncomputed)
-    extra = {"uncomputed_formula": True} if (bad and uncomputed) else {}
+                      **extra)
     basis = relevant if (wi is not None and changed) else total
     frac = 1 - len(bad) / max(basis, 1)
     return result(not bad, frac, mismatches=bad[:5], cells=total, changed_cells=changed,
@@ -4099,7 +4140,7 @@ def external_score(obj, task, returncode):
 
 
 def g_office_structural(task, tdir, rdir):
-    """公开结构契约校验器（未挂私有真值库时的内置兜底）：校验交付文件名、表头顺序、非空数据行、主键唯一与无多余文件。"""
+    """公开结构契约校验器，校验交付文件、表头顺序、数据行宽度、主键存在且唯一与无多余文件。"""
     outputs = task.get("outputs") or {}
     if not outputs:
         return result(False, grader_error="task_manifest 缺少 outputs 结构契约")
@@ -4112,7 +4153,8 @@ def g_office_structural(task, tdir, rdir):
 
     for fname, spec in outputs.items():
         want_hdr = list((spec or {}).get("headers") or [])
-        is_csv = bool(want_hdr) or fname.lower().endswith(".csv")
+        key_col = (spec or {}).get("key")
+        is_csv = bool(want_hdr or key_col) or fname.lower().endswith(".csv")
         checks_total += 3 if is_csv else 2
         fp = os.path.join(search_root, fname)
         if not os.path.isfile(fp) and search_root != rdir:
@@ -4134,25 +4176,37 @@ def g_office_structural(task, tdir, rdir):
                 issues.append(f"{fname} 内容为空")
             files_info[fname] = {"exists": True, "non_empty": non_empty}
             continue
-        rows = list(csv.reader(io.StringIO(txt)))
+        try:
+            rows = list(csv.reader(io.StringIO(txt, newline=""), strict=True))
+        except csv.Error as ex:
+            issues.append(f"{fname} CSV 无法解析（{ex}）")
+            files_info[fname] = {"exists": True, "header_ok": False}
+            continue
         got_hdr = [c.strip() for c in rows[0]] if rows else []
         hdr_ok = (got_hdr == want_hdr) if want_hdr else bool(got_hdr)
+        if not hdr_ok:
+            issues.append(f"{fname} 表头不匹配：got={got_hdr} want={want_hdr}")
+        if key_col and got_hdr.count(key_col) != 1:
+            hdr_ok = False
+            issues.append(f"{fname} 主键列 {key_col} 必须在表头出现一次")
         if hdr_ok:
             checks_passed += 1
-        else:
-            issues.append(f"{fname} 表头不匹配：got={got_hdr} want={want_hdr}")
-        data_rows = [r for r in rows[1:] if any(c.strip() for c in r)]
-        key_col = (spec or {}).get("key")
-        key_ok = bool(data_rows)
+        # 空行可以忽略，但含分隔符的记录即使每列都为空也要检查列数和主键。
+        data_rows = [r for r in rows[1:] if len(r) > 1 or (r and r[0].strip())]
+        has_data = any(c.strip() for r in data_rows for c in r)
+        bad_width = sum(len(r) != len(got_hdr) for r in data_rows)
+        rows_ok = has_data and not bad_width
         dup_keys = 0
         empty_keys = 0
-        if not data_rows:
+        if not has_data:
             issues.append(f"{fname} 没有数据行")
-        elif key_col and key_col in got_hdr:
+        elif bad_width:
+            issues.append(f"{fname} 有 {bad_width} 行的列数与表头不一致")
+        elif key_col and hdr_ok:
             kidx = got_hdr.index(key_col)
             seen = set()
             for r in data_rows:
-                kv = r[kidx].strip() if kidx < len(r) else ""
+                kv = r[kidx].strip()
                 if not kv:
                     empty_keys += 1
                 elif kv in seen:
@@ -4160,13 +4214,13 @@ def g_office_structural(task, tdir, rdir):
                 else:
                     seen.add(kv)
             if empty_keys or dup_keys:
-                key_ok = False
+                rows_ok = False
                 issues.append(f"{fname} 主键 {key_col} 异常（空 {empty_keys}，重复 {dup_keys}）")
-        if key_ok:
+        if rows_ok:
             checks_passed += 1
         files_info[fname] = {
             "exists": True, "header_ok": hdr_ok, "n_rows": len(data_rows),
-            "empty_keys": empty_keys, "dup_keys": dup_keys,
+            "bad_width": bad_width, "empty_keys": empty_keys, "dup_keys": dup_keys,
         }
 
     extra = []

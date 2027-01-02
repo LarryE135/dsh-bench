@@ -180,20 +180,20 @@ def execution_conflicts(records, experiment_id_, cfg, slot_counts, configured_sh
     record these values, so refuse before dispatch without requiring a new ledger
     schema.  Missing fields (legacy records) are unknown, not evidence of a mismatch.
     """
+    import outcomes
     want = {"max_parallel": max(1, int(cfg.get("max_parallel", 4))), "slot_shards": configured_shards}
     out = []
     for rec in records:
         if experiment_id(rec) != experiment_id_:
             continue
         arm = rec.get("arm")
-        for key, value in want.items():
-            got = rec.get(key)
-            if got is not None and got != value:
-                out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}")
+        expected = want.copy()
         if arm in slot_counts:
-            got = rec.get("slots_per_arm")
-            if got is not None and got != slot_counts[arm]:
-                out.append(f"{arm}: slots_per_arm 原为 {got!r}，本次为 {slot_counts[arm]!r}")
+            expected["slots_per_arm"] = slot_counts[arm]
+        for key, value in expected.items():
+            for got in outcomes.condition_values(rec, key):
+                if str(got) != str(value):
+                    out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}")
     return sorted(set(out))
 
 

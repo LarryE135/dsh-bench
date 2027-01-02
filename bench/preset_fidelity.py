@@ -55,6 +55,8 @@ FLASH_PRESETS = ("flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance")
 # Reviewed cordis.patch.yml from the published alpha2 package, UTF-8 with LF.
 # A new bundle needs a review of its insertions and changes to host rows.
 FLASH_PATCH_SHA256 = "c0bf4a70f47828f90b3b4b99317c2542702d4690c912db82b7daa0d886fb03bb"
+# 本地修复版只改变两个设置读取表达式。已发布的 npm 版本仍严格匹配原件。
+FLASH_BOM_PATCH_SHA256 = "4d8066eedad2edfa6919aa9cd9ae90b191593ee94f859d57a3e6c6140fee87d9"
 
 # 预设行 → headless 里的等价表达（不按同名行比）
 EQUIV = {
@@ -379,6 +381,12 @@ def _same_config(a, b):
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+def flash_patch_digests(spec):
+    if spec["plugins"][0].lower().endswith(".tgz"):
+        return (FLASH_PATCH_SHA256, FLASH_BOM_PATCH_SHA256)
+    return (FLASH_PATCH_SHA256,)
+
+
 def flash_bundle_rows(cfg, arm, version):
     """Read the reviewed bundle as YAML data. Never derive expected rows from the candidate dump."""
     import isolation, leakcheck
@@ -413,7 +421,7 @@ def flash_bundle_rows(cfg, arm, version):
             or obj(meta, "dsh", "bundle").get("patch") != "cordis.patch.yml"):
         raise ValueError(f"需要已核实的 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包")
     patch = read(package / "cordis.patch.yml")
-    if hashlib.sha256(patch.encode("utf-8")).hexdigest() != FLASH_PATCH_SHA256:
+    if hashlib.sha256(patch.encode("utf-8")).hexdigest() not in flash_patch_digests(spec):
         raise ValueError("Flash 组合包补丁与已核实版本不一致")
     expected = {}
     for block in yaml.load(patch, Loader=L):
@@ -508,7 +516,8 @@ def _flash_compaction(expr, dsh_version, observed):
     signature = hashlib.sha256(expr[3:].strip().encode("utf-8")).hexdigest()
     with open(FLASH_COMPACTION, encoding="utf-8") as f:
         policies = json.load(f)
-    policy = next((p for p in policies.values() if p["expressionSha256"] == signature), None)
+    policy = next((p for p in policies.values()
+                   if signature in (p["expressionSha256"], p.get("bomExpressionSha256"))), None)
     if policy is None:
         return None
     version = semver_key(version_of(dsh_version))
@@ -598,11 +607,11 @@ def config_diffs(pc, hc):
     diffs = []
     for k, v in pc.items():
         if isinstance(v, (dict, list)):
-            if hc.get(k) != v:
+            if not _same_config(hc.get(k), v):
                 diffs.append((k, f"config.{k} 与预设不一致"))
         elif k not in hc:
             diffs.append((k, f"缺 config.{k}（预设={v!r}）"))
-        elif hc.get(k) != v:
+        elif not _same_config(hc.get(k), v):
             diffs.append((k, f"config.{k} 预设={v!r} 实际={hc.get(k)!r}"))
     for k in hc:
         if k not in pc:
@@ -629,11 +638,14 @@ def _headless_control_rows(preset, dsh_version, factory):
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None,
             dsh_version=None, *, factory=None, headless_control=None, bundle_rows=None):
     bundle_rows = bundle_rows or {}
-    rows = split_rows(dump_text, unique={"system-prompt", *bundle_rows})
+    rows = split_rows(dump_text, unique={"system-prompt", "tool-web", *bundle_rows})
     drows = {rid: parse_entry(lines) for rid, lines in rows.items()}
     control_rows = (_headless_control_rows(headless_control, dsh_version, factory)
                     if headless_control is not None else {})
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
+    # 公共控制条件独立于预设。恢复到预设原值亦不能重新开启联网。
+    if "tool-web" in drows and drows["tool-web"].get("disabled") is not True:
+        buckets["mismatch"].append(("tool-web", "离线评测要求所有臂统一停用联网工具"))
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
     web_only = WEB_ONLY if web_only is None else set(web_only)
     persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
@@ -731,10 +743,13 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
     for rid, dr in drows.items():
         if rid in prows or rid in bundle_rows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
             continue
+        base = (factory or {}).get(rid)
         if eff_disabled(dr.get("disabled"), is_win) is True:
+            if rid != "tool-web" and base is not None and eff_disabled(base.get("disabled"), is_win) is not True:
+                buckets["mismatch"].append((rid, "覆盖层停用了同版出厂 headless 已启用的行"))
+                continue
             buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
             continue
-        base = (factory or {}).get(rid)
         if base is not None and "__parse_error__" not in base:
             reason = "与同版出厂 headless 配置一致"
             if rid == "session-log-deepseek":

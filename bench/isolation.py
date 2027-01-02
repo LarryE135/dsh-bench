@@ -109,6 +109,14 @@ _PROVIDER_DEFAULTS = {
 }
 
 
+def model_path(spec):
+    """DSH 请求在上游根地址后的路径，供本机启动和默认健康检查共用。"""
+    prefix = spec["proxy_path_prefix"].rstrip("/")
+    if spec["dsh_adapter"] == "llm-pi-ai":
+        prefix += spec["api_base_path"].rstrip("/")
+    return prefix + ("/chat/completions" if spec["protocol"] == "openai" else "/v1/messages")
+
+
 def provider_spec(cfg):
     """统一解析 config 中的 LLM provider 规格（支持 deepseek / wb / openai / anthropic 及 provider_config 覆盖）。"""
     raw = str((cfg or {}).get("llm_provider") or "deepseek").strip().lower()
@@ -131,9 +139,8 @@ def provider_spec(cfg):
             spec["inject_usage"] = bool(pconf["inject_usage"])
         if isinstance(pconf.get("extra_headers"), dict):
             spec["extra_headers"] = {str(hk): str(hv) for hk, hv in pconf["extra_headers"].items()}
-        # 若只覆盖了 api_base_path 而未覆盖 probe_path，OpenAI 兼容探针路径自动跟随
-        if pconf.get("api_base_path") is not None and pconf.get("probe_path") is None and spec["protocol"] == "openai":
-            spec["probe_path"] = spec["api_base_path"].rstrip("/") + "/chat/completions"
+    if not isinstance(pconf, dict) or pconf.get("probe_path") is None:
+        spec["probe_path"] = model_path(spec)
     return spec
 
 

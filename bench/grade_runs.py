@@ -374,7 +374,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
         return not want or row.get("grading_id") != want
 
     def selected(row):
-        return not a.experiment or provenance.experiment_id(row) == a.experiment
+        return ((not a.experiment or provenance.experiment_id(row) == a.experiment)
+                and (not a.prefix or any(row.get("task_id", "").startswith(p) for p in a.prefix)))
 
     def incompatible(rows):
         return any(r.get("graded") is not False and docker_for(r)
@@ -393,7 +394,18 @@ def grade_directory(a, cfg, runs, grader_cmd):
         if rid and owners.setdefault(rid, key) != key:
             print(f"✘ 同一 rid={rid} 对应不同作答，请先分离运行目录，再评分。")
             return 2
-    # 同一作答的复制行只评分一次，保留首次记录。
+    # 原始副本如有分歧，不能让文件顺序决定哪一条证据进入成绩与快照。
+    conflicts = outcomes.attempt_conflicts(all_atts)
+    if conflicts:
+        # 仅当至少一个副本落入本次评分范围时阻断。先比较所有副本，防止不同指纹被过滤掉。
+        included = {outcomes.attempt_key(row) for row in all_atts if selected(row)
+                    and _record_scope_status(row, catalog, is_ext, a.legacy_unhashed)[0]}
+        conflicts = {key: fields for key, fields in conflicts.items() if key in included}
+    if conflicts:
+        for key, fields in list(conflicts.items())[:6]:
+            print(f"✘ 同一 rid={key[-1]} 的原始作答冲突（{'、'.join(fields)}），请先核实所有副本；未改动成绩。")
+        return 2
+    # 证据相同的复制行只评分一次。
     unique = {}
     for row in all_atts:
         if row.get("rid"):
@@ -406,7 +418,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     atts = []
     skip_counts = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
     for x in all_atts:
-        if not selected(x) or (a.prefix and not any(x.get("task_id", "").startswith(p) for p in a.prefix)):
+        if not selected(x):
             continue
         matched, reason = _record_scope_status(x, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
         if matched:
@@ -415,7 +427,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
             skip_counts[reason] = skip_counts.get(reason, 0) + 1
 
     def in_scope(row):
-        if not selected(row) or (a.prefix and not any(row.get("task_id", "").startswith(p) for p in a.prefix)):
+        if not selected(row):
             return False
         return _record_scope_status(row, catalog, is_ext, a.legacy_unhashed, att_by_rid)[0]
 
@@ -432,7 +444,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
                     return 2
                 continue
             paths.setdefault(rid, set()).add(fp)
-            if outcomes.usable(row):
+            if outcomes.has_grade(row):
                 prior.setdefault(rid, []).append(row)
             if rid not in latest or outcomes.stamp(row) >= outcomes.stamp(latest[rid]):
                 latest[rid] = row
@@ -474,7 +486,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     if missing_work_keep:
         for rid in missing_work_keep:
             record_failure(rid, "work_missing")
-        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
+        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧成绩已保留，详见 _regrade_failures.jsonl。")
     if outdated & prior.keys():
         print(f"评分规则、判分环境或隐藏真值已变化（grading_id 等）：{len(outdated & prior.keys())} 份旧结果将按当前规则重评")
 
@@ -514,7 +526,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
         is_err = ("grader_error" in (r.get("detail") or {})
                   or (x.get("graded", True) is not False and r.get("grade_status") != "structural_only"
                       and (r.get("graded") is False or r.get("status") == "work_missing")))
-        if rid in prior and (is_err or not outcomes.usable(r)):
+        # 诊断题也可以成功重评；但不能以评分故障覆盖任何原件，或把正式成绩降为不可计分。
+        if rid in prior and (is_err or not outcomes.has_grade(r)
+                             or (any(map(outcomes.usable, prior[rid])) and not outcomes.usable(r))):
             record_failure(rid, "work_missing" if r.get("status") == "work_missing" else "grader_error")
             print(f"  ✘ {x['task_id']}（rid={rid}）重评失败，原成绩保留，详见 _regrade_failures.jsonl。")
             n_err += 1

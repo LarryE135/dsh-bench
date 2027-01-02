@@ -340,9 +340,11 @@ def test_failed_upstream_is_recorded_even_if_client_left(monkeypatch):
 
 
 def test_calibration_incomplete_and_external(tmp_path, monkeypatch):
+    import grade_runs
+
     td = tmp_path / "tasks" / "T"
     td.mkdir(parents=True)
-    write(td / "task.json", {"task_id": "T", "source": "audit", "role": "main"})
+    write(td / "task.json", {"task_id": "T", "source": "audit", "role": "main", "grader": "exact_int"})
     log = tmp_path / "results_std_r0.jsonl"
     one = row("std", "T")
     rows(log, [one, one])
@@ -353,7 +355,10 @@ def test_calibration_incomplete_and_external(tmp_path, monkeypatch):
     rows(log, [one, row("std", "T", 1)])
     cli("calibrate.py", *args, expected=2)
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(td)))
-    rows(log, [dict(r, task_sha=sha, unverified=False, resampled=0) for r in [one, row("std", "T", 1)]])
+    valid = [dict(r, task_sha=sha, unverified=False, resampled=0, grading_id=grade_runs._expected_grading_id(td),
+                  host="linux", model="m", experiment={"id": "pre", "model": "m"}) for r in [one, row("std", "T", 1)]]
+    rows(log, valid)
+    rows(tmp_path / "usage_std.jsonl", [dict(usage(r, 10), resp_model="m") for r in valid])
     cli("calibrate.py", *args)
     assert read(out)["final"] == [{"task_id": "T", "layer": "easy"}]
     monkeypatch.setattr(bench, "cfg_load", lambda: {"suite_dir": str(tmp_path / "external")})

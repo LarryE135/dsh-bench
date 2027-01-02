@@ -23,7 +23,7 @@ def scored(tmp_path, delayed):
     (task / "hidden" / "answer.json").write_text('{"answer":1}', encoding="utf-8")
     sha = external_suite.task_fingerprint(external_suite.load_task_dir(task))
     att = dict(arm="std", task_id="T", task_sha=sha, rep=0, rid="a", ts=1, status="ok", graded=True,
-               unverified=False, resampled=0, experiment={"id": "test"})
+               unverified=False, resampled=0, host="linux", model="m", experiment={"id": "test", "model": "m"})
     if delayed:
         (tmp_path / "attempts_std_r0.jsonl").write_text(json.dumps(att) + "\n", encoding="utf-8")
     answer = tmp_path / "answer"
@@ -39,6 +39,8 @@ def scored(tmp_path, delayed):
 @pytest.mark.parametrize("delayed", [False, True])
 def test_calibration_does_not_regrade_without_archive(tmp_path, monkeypatch, delayed):
     task, dest, result, _ = scored(tmp_path, delayed)
+    (tmp_path / "usage_std.jsonl").write_text(json.dumps(dict(tag="a", status=200, resp_model="m",
+                                                           input_tokens=10, output_tokens=1)) + "\n", encoding="utf-8")
     before = dest.read_bytes()
     args = ("--tasks", task.parent, "--runs", tmp_path)
     for _ in range(2):

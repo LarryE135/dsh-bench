@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import events as _events, external_suite, integrity, outcomes, provenance, request_quality, sample_size, suites  # noqa: E402
+from request_quality import model_unconfirmed  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 MIN_CLUSTERS = 2
@@ -119,11 +120,23 @@ def is_usable(r):
 
 
 def pre_pass_rates(paths, arm=None, experiment=None):
-    """只取一个实验、一个臂、每题最新版本；先去重，再排除无效成绩。"""
+    """估计功效和权重前核对预跑输入。显式文件列表保留底层抢救完整行的旧接口。"""
     if isinstance(paths, (str, os.PathLike)) and os.path.isdir(paths):
+        integrity.require_intact(paths)
         source = outcomes.ledger_rows(paths)
     else:
-        files = [paths] if isinstance(paths, (str, os.PathLike)) else paths
+        files = paths
+        if isinstance(paths, (str, os.PathLike)):
+            files = [paths] if os.path.isfile(paths) else sorted(glob.glob(os.fspath(paths)))
+            print("预跑只核查指定的成绩文件。要同时核对运行登记和未评分作答，请用 --pre 指定目录。", file=sys.stderr)
+            for fp in files:
+                if not os.path.isfile(fp):
+                    raise SystemExit(f"预跑输入不是成绩文件：{fp}")
+                integrity.require_reviewed(os.path.dirname(fp))
+                with open(fp, "rb") as f:
+                    for n, raw in enumerate(f, 1):
+                        if raw.strip() and not isinstance(integrity.parse_line(raw), dict):
+                            raise SystemExit(f"预跑成绩存在损坏行，请先核查：{fp}:{n}")
         source = (r for fp in files for r in outcomes.result_rows(fp))
     rows = [r for r in source if r.get("task_id") and (not arm or r.get("arm") in (None, arm))]
     selected = provenance.select_experiment([r for r in rows if r.get("status") != "dry"] or rows, experiment)
@@ -215,11 +228,11 @@ def usage_token_counts(u):
                   for kind, key in CACHE_WRITE_FIELDS}
         total_writes = u.get("cache_creation_input_tokens")
         if _nonnegative_number(total_writes):
-            # 早期 Messages 回包只有写入总数，按默认的 5 分钟 TTL 计价。
+            # 只给一种 TTL 时，差额属于另一种。早期只有总数的回包沿用默认 5 分钟。
             residual = total_writes - sum(writes.values())
             if residual < 0 or (residual and all(key in creation for _, key in CACHE_WRITE_FIELDS)):
                 return None
-            writes["write_5m"] += residual
+            writes["write_1h" if "ephemeral_5m_input_tokens" in creation else "write_5m"] += residual
         return {"hit": hit, "miss": float(u["input_tokens"]), "out": float(u["output_tokens"]), **writes}
     return None
 
@@ -341,6 +354,10 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
             rec_part = ""
         note = (f"⚠ 基线快照价表/币种与当前配置不一致（快照：{sc_lbl} [{sp_str}]；当前：{cur_cur} [{cp_str}]），"
                 f"已按当前统一价表重算基线费用以保证费用比可比{rec_part}")
+    disputed = sum(bool(r.get("usage_log_error") or r.get("usage_ambiguous")) for r in repriced.values())
+    if disputed:
+        warning = f"⚠ 基线快照有 {disputed} 份作答的请求记录存疑。请核对原始账本和补写记录后重新导出快照。"
+        note = f"{note}\n{warning}" if note else warning
     return repriced, note, (round(recorded_total, 4) if (has_recorded and (price_changed or cur_changed)) else None)
 
 
@@ -488,15 +505,6 @@ def requested_items(suite, batch, tasks_dir, config):
 
 def served_models(records):
     return {m for r in records.values() for m in r.get("served_models", ())}
-
-
-def model_unconfirmed(row, config):
-    expected = (row.get("experiment") or {}).get("model_version_expected") or config.get("model_version_expected")
-    observed = set(row.get("served_models", ()))
-    # 正常作答即使不锁版本，也应有可归属的服务端模型。单个超时无响应仍按失败计。
-    return (bool((row.get("usage") or {}).get("model_missing_requests"))
-            or (row.get("status", "ok") == "ok" and not observed)
-            or len(observed) > 1 or (bool(expected and observed) and observed != {expected}))
 
 
 def complete_repeats(common, A, B, config, arm, base, requested, baseline=None, excluded=None):
@@ -680,7 +688,26 @@ def conflict_info(row):
     return {**{key: row.get(key) for key in ("arm", "task_id", "task_sha", "rep")}, **row["evidence_conflict"]}
 
 
-def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=None, *, snapshot_arm=None):
+def load_report(args, price, scope):
+    """报告和评分卡共用冻结范围。冻结分数不被现场替换，但仍要核对同一份作答的补账。"""
+    meta, frozen = {}, {}
+    if args.baseline:
+        import snapshot
+        meta, records = snapshot.load_snapshot_versioned(args.baseline, expected_arm=args.base)
+        frozen = scope_records(records, scope)
+        if not frozen:
+            raise SystemExit("筛选后基线快照为空，请核对题库指纹、平台和批次")
+    load(args.runs, price, scope=scope, experiment=args.experiment,
+         baseline_arm=args.base if args.baseline else None, frozen_records=frozen)
+    return meta, frozen
+
+
+def _request_key(row):
+    return (outcomes.attempt_key(row), task_version(row), outcomes.usage_tag(row), provenance.digest(row.get("plan")))
+
+
+def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=None, *, snapshot_arm=None,
+         frozen_records=None):
     EXCLUDED.clear()
     BLOCKED.clear()
     _SEEN.clear()
@@ -956,18 +983,37 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         r["usage"] = reprice_usage(u, price) if u else {}
         r["usage_missing"] = (bool(r.get("usage_log_error")) or u is None or u.get("usage_ok_requests", 0) == 0
                               or u.get("usage_missing_requests", 0) > 0)
-    for vmap in VERSIONED.values():
-        for r in vmap.values():
-            # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
-            ev = r.get("events")
-            if (not isinstance(ev, dict) or "event_read_errors" not in ev or ev["event_read_errors"]) and r.get("rid"):
-                ldir = os.path.join(runs, "_logs", str(r["rid"]))
-                evp = os.path.join(ldir, "events.jsonl")
-                sdir = os.path.join(ldir, "session")
-                if os.path.isfile(evp) or os.path.isdir(sdir):
-                    merged = dict(ev) if isinstance(ev, dict) else {}
-                    merged.update(_events.summarize_run(evp, sdir))
-                    r["events"] = merged
+    if frozen_records:
+        # 仅关联相同实验、臂、题目版本、遍次、RID、tag 和计划。只有候选臂的目录直接使用快照。
+        local = {_request_key(row) for row in candidates if row.get("arm") == baseline_arm and row.get("rid")}
+        for row in frozen_records.values():
+            tag = outcomes.usage_tag(row)
+            if not tag or _request_key(row) not in local:
+                continue
+            if tag in ambiguous:
+                row["usage_ambiguous"] = True
+            if row.get("usage_ambiguous") or row.get("usage_conflict"):
+                continue
+            before = row.get("usage") or {}
+            now = use.get(tag, {})
+            if (unassigned_log_error or tag in accounting_errors
+                    or any(before.get(k, 0) != now.get(k, 0)
+                           for k in ("requests", "upstream_errors", "model_missing_requests"))
+                    or set(row.get("served_models", ())) != served.get(tag, set())):
+                row["usage_log_error"] = True
+    # 手动冒烟需要在评分前核对宿主事件，待评和仅有结构校验的作答也应从归档补算。
+    for r in _SEEN.values():
+        if not is_usable(r) and r.get("grade_status") not in ("pending", "structural_only"):
+            continue
+        ev = r.get("events")
+        if (not isinstance(ev, dict) or "event_read_errors" not in ev or ev["event_read_errors"]) and r.get("rid"):
+            ldir = os.path.join(runs, "_logs", str(r["rid"]))
+            evp = os.path.join(ldir, "events.jsonl")
+            sdir = os.path.join(ldir, "session")
+            if os.path.isfile(evp) or os.path.isdir(sdir):
+                merged = dict(ev) if isinstance(ev, dict) else {}
+                merged.update(_events.summarize_run(evp, sdir))
+                r["events"] = merged
     return res
 
 
@@ -1056,11 +1102,22 @@ def bootstrap_ratio(items, numerator, denominator, n=10000, seed=20261103, conf=
             zero_over_zero += 1
     info = {"draws": n, "finite": len(finite), "positive_over_zero": pos_over_zero,
             "zero_over_zero": zero_over_zero, "finite_support": sorted(set(finite))}
-    if zero_over_zero or not finite:
+    if zero_over_zero:
         return float("nan"), float("nan"), info
     vals = finite + [float("inf")] * pos_over_zero
     lo, hi = percentile_interval(vals, CONF if conf is None else conf)
     return lo, hi, info
+
+
+def ratio_draw_warning(info, upper):
+    """把无穷重抽的占比和实际分位区间分别报告。"""
+    draws, infinite = info["draws"], info["positive_over_zero"]
+    if info["zero_over_zero"]:
+        detail = "区间不可估计"
+    else:
+        detail = "按扩展分布取分位，区间有限" if math.isfinite(upper) else "上界为 +∞，不能当作有限区间"
+    return (f"{draws} 次重抽中 {infinite} 次分母为 0 且分子为正（比值 +∞，占 {infinite / draws:.2%}），"
+            f"{info['zero_over_zero']} 次为 0/0 未定义。{detail}。")
 
 
 def pct(vals, p):
@@ -1069,6 +1126,10 @@ def pct(vals, p):
     s = sorted(vals)
     idx = min(len(s) - 1, max(0, int(round((len(s) - 1) * p))))
     return s[idx]
+
+
+def wall_available(r):
+    return not r.get("timing_conflict") and _nonnegative_number(r.get("wall_s"))
 
 
 def active_wall(r):
@@ -1102,9 +1163,9 @@ def diagnostics(recs):
     first_p = [r["usage"].get("first_prompt", 0.0) for r in with_u if r["usage"].get("first_prompt", 0.0) > 0]
     peak_p = [r["usage"].get("peak_prompt", 0.0) for r in with_u if r["usage"].get("peak_prompt", 0.0) > 0]
     # 部分请求缺时长时不能把缺口算成本地耗时。零秒和未记录不同。
-    timed = [r for r in with_req if not r.get("timing_conflict")
+    timed = [r for r in with_req if wall_available(r)
              and not r["usage"].get("timing_missing_requests")
-             and _nonnegative_number(r["usage"].get("api_s")) and _nonnegative_number(r.get("wall_s"))]
+             and _nonnegative_number(r["usage"].get("api_s"))]
     api_list = [r["usage"]["api_s"] for r in timed]
     # 审计 R-03：wall_s 现在只含最后一次真正跑 DSH 的时间；同一记账 tag 下 API 耗时却含了供应商重试前几次尝试的请求。
     # 本地工具耗时 = 各次尝试的 DSH 运行时间之和（attempts_wall_s，旧记录退回 wall_s）− API 耗时；
@@ -1400,7 +1461,7 @@ def summarize(recs):
     correct_with_usage = 0
     for r in recs.values():
         u = r.get("usage") or {}
-        if _nonnegative_number(r.get("wall_s")):
+        if wall_available(r):
             tot["wall"] += r["wall_s"]
             tot["wall_ok"] += 1
         tot["requests"] += float(u.get("requests") or 0.0)
@@ -1604,7 +1665,7 @@ def main():
     integrity.require_intact(a.runs)
     price = load_price(a.config)
     scope = report_scope(a.config, a.suite_dir, a.suite, a.batch, a.platform)
-    load(a.runs, price, scope=scope, experiment=a.experiment, baseline_arm=a.base if a.baseline else None)
+    snap_meta, snap_v = load_report(a, price, scope)
     L = []
     res = {arm: dict(vmap) for arm, vmap in VERSIONED.items()}
     baseline_notes = []
@@ -1654,12 +1715,7 @@ def main():
         "disagreements": {},
     }
     if a.baseline:
-        import snapshot as _snap
-        snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
         b_arm = a.base
-        snap_v = scope_records(snap_v, scope)
-        if not snap_v:
-            raise SystemExit("筛选后基线快照为空，请核对题库指纹、平台和批次")
         check_baseline_environment(res, snap_v)
         snap_v, price_note, snap_rec_cost = reprice_snapshot(snap_meta, snap_v, price, CUR)
         baseline_notes.append(f"使用冻结基线快照 `{os.path.basename(a.baseline)}` 作为 `{b_arm}`（{len(snap_v)} 条配套记录，创建于 {snap_meta.get('created_at')}，sha={snap_meta.get('suite_sha256')}）")
@@ -2076,7 +2132,7 @@ def main():
             tb = per_item(Bok, tok)
             # 一道题任一遍墙钟缺失，整题不参与耗时比；不影响独立可核的费用或正确率。
             timed_items = aligned - {k[:2] for rows in (A, B) for k, r in rows.items()
-                                     if r.get("timing_conflict") or not _nonnegative_number(r.get("wall_s"))}
+                                     if not wall_available(r)}
             if wall_issues:
                 timed_items.clear()
             wa = per_item({k: v for k, v in A.items() if k[:2] in timed_items}, lambda r: r["wall_s"])
@@ -2155,13 +2211,10 @@ def main():
                 tlo, thi, tok_info = bootstrap_ratio(cost_items, lambda x: x[2], lambda x: x[3])
                 cr = ratio(sum(x[0] for x in cost_items), sum(x[1] for x in cost_items))
                 clo, chi, cost_info = bootstrap_ratio(cost_items, lambda x: x[0], lambda x: x[1])
-                for _label, _info in (("token", tok_info), ("费用", cost_info)):
+                for _label, _info, _upper in (("token", tok_info, thi), ("费用", cost_info, chi)):
                     if _info and (_info["positive_over_zero"] or _info["zero_over_zero"]):
-                        ratio_warn.append(
-                            f"{arm} 对 {a.base} 的{_label}比值 bootstrap：{_info['draws']} 次重抽中 "
-                            f"{_info['positive_over_zero']} 次分母为 0 且分子为正（比值 +∞），"
-                            f"{_info['zero_over_zero']} 次为 0/0 未定义；这些重抽没有被静默丢弃，"
-                            "区间按扩展分布计算（上界可能无界或不可估计），不能当作有限区间。")
+                        ratio_warn.append(f"{arm} 对 {a.base} 的{_label}比值 bootstrap："
+                                          f"{ratio_draw_warning(_info, _upper)}")
                 na = per_item(Aok, lambda r: r["usage"].get("cost_nocache", 0))
                 nb = per_item(Bok, lambda r: r["usage"].get("cost_nocache", 0))
                 nr = ratio(sum(na.values()), sum(nb.values()))  # 敏感性：缓存命中率可能受“谁先跑同一前缀”影响
@@ -2190,11 +2243,12 @@ def main():
                          mcnemar_p_display=_fmt_p(mp),
                          cost_nocache_display=f"{nr:.2f}" if math.isfinite(nr) else "-",
                          wall_display="不可比" if wall_issues else f"{wr:.2f}" if math.isfinite(wr) else "-")
-            for key, point, lower, upper in (("tok", tr, tlo, thi), ("cost", cr, clo, chi)):
+            for key, point, lower, upper, info in (("tok", tr, tlo, thi, tok_info), ("cost", cr, clo, chi, cost_info)):
                 interval = _ratio_interval(lower, upper)
-                cells[key + "_ratio_display"] = f"{point:.2f}" if math.isfinite(point) else "-"
+                shown = f"{point:.2f}" if math.isfinite(point) else "+∞" if info and info["positive_over_zero"] else "-"
+                cells[key + "_ratio_display"] = shown
                 cells[key + "_ci_display"] = interval
-                cells[key + "_display"] = f"{point:.2f} {interval}" if math.isfinite(point) else "-"
+                cells[key + "_display"] = f"{shown} {interval}" if shown != "-" else "-"
             L.append(f"| {arm} | {len(acc_items)} ({n_clusters}) | {cells['delta_display']} | "
                      f"{cells['item_ci_display']} | {cells['cluster_ci_display']} | {ni} | "
                      f"{b}/{c}, p={cells['mcnemar_p_display']} | {cells['tok_display']} | {cells['cost_display']} | "

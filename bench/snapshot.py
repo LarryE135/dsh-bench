@@ -38,9 +38,9 @@ def _suite_digest(records):
 def _omission(row):
     """排除项只保存重新筛选和健康统计需要的字段，不保存日志、错误正文或答案。"""
     info = {k: row.get(k) for k in ("arm", "task_id", "task_sha", "rep", "host", "status", "grade_status")}
-    info["usage"] = {k: row["usage"][k] for k in ("requests", "upstream_errors", "incomplete_requests")
+    info["usage"] = {k: row["usage"][k] for k in ("requests", "upstream_errors", "incomplete_requests", "model_missing_requests")
                      if k in (row.get("usage") or {})}
-    for key in ("usage_log_error", "usage_ambiguous", "usage_conflict", "plan", "tag", "rid", "ts", "graded_at"):
+    for key in ("usage_log_error", "usage_ambiguous", "usage_conflict", "plan", "tag", "rid", "ts", "graded_at", "served_models"):
         if key in row:
             info[key] = row[key]
     if row.get("experiment"):
@@ -208,6 +208,8 @@ def load_snapshot_versioned(path, expected_arm=None):
     seen = set(ver_map)
     for r in omitted:
         if (not isinstance(r, dict) or r.get("arm") != arm or not isinstance(r.get("task_id"), str)
+                or not isinstance(r.get("served_models", []), list)
+                or not all(isinstance(m, str) for m in r.get("served_models", []))
                 or not r["task_id"].strip() or type(r.get("rep")) is not int or r["rep"] < 0):
             raise SystemExit("基线快照含无效排除记录")
         key = (r["task_id"], analyze.task_version(r), r["rep"])
@@ -223,6 +225,10 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not all(k in peer and (peer[k] is None or isinstance(peer[k], str)) for k in ("task_sha", "tag"))
                 or not all(peer.get(k) is None or analyze._nonnegative_number(peer[k]) for k in ("ts", "graded_at"))
                 or type(peer.get("rep")) is not int or peer["rep"] < 0
+                or ("served_model" in peer) != ("model_unconfirmed" in peer)
+                or ("model_unconfirmed" in peer and type(peer["model_unconfirmed"]) is not bool)
+                or (peer.get("served_model") is not None
+                    and (not isinstance(peer["served_model"], str) or not peer["served_model"].strip()))
                 or not all(type(peer.get(k)) is bool for k in ("usage_log_error", "usage_ambiguous"))
                 or not all(analyze._nonnegative_number(peer.get(k)) and int(peer[k]) == peer[k]
                            for k in ("requests", "errors")) or peer["errors"] > peer["requests"]):

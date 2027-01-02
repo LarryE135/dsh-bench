@@ -117,13 +117,12 @@ if __name__ == "__main__":
             if chosen - set(d):
                 ap.error("正式题单含未预跑题，不能按残缺题单估计功效")
         else:
-            import glob, os
+            import os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import analyze
             # 审计 S-16：与报告同一口径过滤（自检拦下 / 判分器报错 / 未判分不算），同一道题只用最新指纹
             d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(
-                a.pre if os.path.isdir(a.pre) else sorted(glob.glob(a.pre)),
-                arm=a.arm, experiment=a.experiment).items() if passes}
+                a.pre, arm=a.arm, experiment=a.experiment).items() if passes}
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
         if any(not isinstance(v, list) or not v or any(not isinstance(p, bool) for p in v) for v in d.values()):

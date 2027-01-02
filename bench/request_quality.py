@@ -44,9 +44,20 @@ def _stage(row, arm):
     return None
 
 
+def model_unconfirmed(row, config):
+    expected = (row.get("experiment") or {}).get("model_version_expected") or config.get("model_version_expected")
+    observed = set(row.get("served_models", ()))
+    # 任何成功请求都应有模型名。没有成功响应的超时仍是有效失败样本。
+    return (bool((row.get("usage") or {}).get("model_missing_requests"))
+            or (row.get("status", "ok") == "ok" and not observed)
+            or len(observed) > 1 or (bool(expected and observed) and observed != {expected}))
+
+
 def evidence(arm, row):
     """供阶段对账和单臂快照共用的请求证据，不含其他臂的成绩或答卷。"""
     usage = row.get("usage") or {}
+    models = row.get("served_models", ())
+    plan = row.get("plan")
     ts, graded_at = outcomes.stamp(row)
     return {
         "arm": arm, "task_id": row["task_id"], "task_sha": row.get("task_sha") or None, "rep": row["rep"],
@@ -54,6 +65,8 @@ def evidence(arm, row):
         "experiment_id": provenance.experiment_id(row), "stage": _stage(row, arm),
         "plan_id": provenance.digest(row.get("plan")), "tag": outcomes.usage_tag(row),
         "requests": usage.get("requests") or 0,
+        "served_model": next(iter(models)) if len(models) == 1 else None,
+        "model_unconfirmed": model_unconfirmed(row, plan if isinstance(plan, dict) else {}),
         # 旧快照无错误时不写 upstream_errors，断开已包含在错误总数中。
         "errors": usage.get("upstream_errors") or usage.get("incomplete_requests") or 0,
         "usage_log_error": bool(row.get("usage_log_error")),
@@ -71,9 +84,8 @@ def _item(entry):
 
 def stage_peers(selected, context):
     """只纳入该对照涉及的实验、原计划、阶段和题目版本。"""
-    groups = {_group(r) for r in selected if r["stage"]}
-    items = {_item(r) for r in selected}
-    return [r for r in context if _group(r) in groups and _item(r) in items]
+    items = {(_group(r), _item(r)) for r in selected if r["stage"]}
+    return [r for r in context if (_group(r), _item(r)) in items]
 
 
 def stage_issues(records, compared_arms, *, peers=()):
@@ -96,12 +108,19 @@ def stage_issues(records, compared_arms, *, peers=()):
             mismatch = (latest["requests"], latest["errors"]) != (old["requests"], old["errors"])
             latest = dict(latest, usage_log_error=latest["usage_log_error"] or old["usage_log_error"] or mismatch,
                           usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"])
+            # 旧快照的同一份请求可用现场证据核实。两侧都有模型时，补评不能消除矛盾。
+            known = [x for x in (latest, old) if "model_unconfirmed" in x]
+            if known:
+                latest["served_model"] = known[0]["served_model"]
+                latest["model_unconfirmed"] = (any(x["model_unconfirmed"] for x in known)
+                                                or len({x["served_model"] for x in known}) > 1)
         elif outcomes.stamp(latest) == outcomes.stamp(old):
             latest = dict(latest, usage_ambiguous=True)
         cells[cell] = latest
 
     requests, errors = Counter(), Counter()
     write_failed, ambiguous = set(), set()
+    model_issues, models = set(), {}
     tag_counts = Counter((_group(r), r["tag"]) for r in cells.values() if r["tag"])
     for r in cells.values():
         key = _group(r)
@@ -113,6 +132,10 @@ def stage_issues(records, compared_arms, *, peers=()):
         if r["stage"]:
             requests[key] += r["requests"]
             errors[key] += r["errors"]
+            # 同一组请求既用于错误率分母，也用于核实服务端版本，包含待评臂和冻结的其他臂。
+            model = r.get("served_model")
+            if r.get("model_unconfirmed", True) or (model and models.setdefault(key, model) != model):
+                model_issues.add(key)
     issues = []
     for key in sorted(requests.keys() | write_failed | ambiguous, key=str):
         exp, stage, _ = key
@@ -121,6 +144,8 @@ def stage_issues(records, compared_arms, *, peers=()):
             issues.append(f"{label} 存在用量日志写入失败、补写或计数冲突，请求和费用尚未核实")
         if key in ambiguous:
             issues.append(f"{label} 存在用量标签冲突，无法确认请求归属")
+        if key in model_issues:
+            issues.append(f"{label} 服务端模型不一致或无法核实，请核对同阶段各臂的响应及快照")
         total, failed = requests[key], errors[key]
         if not rate_ok(total, failed):
             detail = f"{failed:g}/{total:g} 次（{failed / total:.2%}）" if total else f"{failed:g} 次（总数未知）"

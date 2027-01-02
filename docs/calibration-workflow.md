@@ -64,17 +64,20 @@ python bench/bench.py stage1 --suite v2-core --only know-mmlupro-10359 --plan
 
 ## 5 判分与重跑
 
+- 选用 `grading: manual` 时，`smoke` 核对作答状态、模型、用量与工具记录。它会显示待评分或结构检查结果，正式评分由操作者运行 `grade`。结构通过只说明提交格式合格。
 - `grading: after`：本次作答完成且对账通过后自动统一评分。归档缺失先恢复 `_logs/<rid>/work`，再 `grade` 补评。补评和重新作答不同，不应因判分故障重复付费。
 - `grading: inline`：判分报错时即使设置 `keep_workdirs: delete` 也会归档答卷。先排查 `detail.grader_error`，修复环境后用 `grade`，不要用 `retry`。
 - `grade --regrade --prefix <前缀>`：只重评某类题，旧结果自动备份。缺失归档会报告 `work_missing`，恢复后用普通 `grade`。如果仅剩 `work_missing` 且没有原始作答状态，须先从备份恢复作答记录，不能假设原来是正常退出。
-- `forget <前缀>` 会把匹配的作答和评分从原账本移至 `_forgotten.jsonl`，可能影响同一目录内的多个实验；不是预览命令。先备份，勿用它清理低分样本。
+- `forget <前缀>` 会立即把匹配的作答和评分移至 `_forgotten.jsonl`，可能影响同一目录内的多个实验。指定 `--batch` 或使用外部题库时，程序还会核对当前题目的指纹。先备份，勿用它清理低分样本。
+- 同一答卷的原始状态决定能否重抽。仅移走 `work_missing` 无法补回原答卷，请先恢复归档并补评。核实环境事故后，按原始状态执行的 `retry` 会一起移走关联评分，同一答卷只记一次重抽。状态不明的 `crash` 需要先核查。
 - 判分器改动后先跑 `selftest`，再 `grade --regrade`。若仅 `results_*.jsonl` 含损坏行，显式重评会警告、保留坏行并在改写前备份旧结果，可抢救其余可读记录。它不会修复坏行；普通评分、付费续跑与正式报告仍拒绝损坏账本，其他账本损坏或登记缺失终态也不允许强制重评。
 - 慢机 / 高负载机器：`python bench/grade.py --calibrate` 测本机系数，填 `grade_time_scale`（或 `DSHB_GRADE_TIME_SCALE`）；系数≠1 会写进 grading_id，报告把它当作不同评分标准。
 
 ### 发生中断或异常时
 
 1. 停止派发，保留原目录、运行时配置和题库。等进程退出后执行 `python bench/integrity.py --runs runs`（冒烟为 `runs_smoke`、预跑为 `runs_pre`）。不要靠删除锁文件解决占用。备份整个目录并核对后才考虑 `--fix`：它将损坏行追加到 `.bad` 后原子替换账本，不能还原缺失答案、请求或终态。
-2. `interrupted` 或明确的 `provider_error` 不占有效答卷。使用原命令的 `--plan` 看缺口，然后按核准上限续跑。即使没形成有效样本，前次请求也可能已计费。`timeout`、`exitN` 算已答错；评分问题用 `grade` 补评，不要为了补评分而重新作答。
+   如果修复留下 `_repair_pending.json`，续跑和正式报告会暂停。逐项核查清单、`.bad`、备份和原始日志，恢复缺失证据。只有全部核实后才运行 `python bench/integrity.py --runs runs --confirm-repair`。该命令会归档整份清单。无法核实时保留现场，另用独立目录开始新实验。
+2. `interrupted` 或明确的 `provider_error` 不占有效答卷。使用原命令的 `--plan` 查看缺口及已有样本对正式结论的限制，然后按核准上限续跑。即使没形成有效样本，前次请求也可能已计费。`timeout`、`exitN` 算已答错。评分问题用 `grade` 补评，不要为了补评分而重新作答。
 3. `archive_error`、登记无终态、同一格的作答与故障时间冲突：先核对 `_map.jsonl`、`_logs/<rid>/work`、原工作目录、请求和备份。不要伪造终态、删账或手填通过标志。确认只是较早的供应商故障时间倒序时，先用 `retry --dry-run` 看影响范围，再决定是否移出这些故障记录。无法核实的运行请保留现场，另开独立副本，不把它当作有效的正式对照。
 4. 新一轮 `setup` 更新共享批次后，即使中途失败也不能复用旧通行证。先前版本缺少正式计划、验证或重抽记录时，可以统一重评和描述，不能通过修改配置或快照追认有效。
 

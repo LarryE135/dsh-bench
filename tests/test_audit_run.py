@@ -628,6 +628,8 @@ def test_r20_cli_fails_closed_on_unknown_version(tmp_path):
 
 # ---------------------------------------------------------------- R-10 calibrate
 def test_r10_calibrate_keeps_suite_role(tmp_path):
+    import grade_runs
+
     tasks = tmp_path / "tasks"
     spec = {"A": "main", "B": "suite", "C": "reserve"}
     for tid, role in spec.items():
@@ -640,8 +642,14 @@ def test_r10_calibrate_keeps_suite_role(tmp_path):
     lines = []
     for tid in spec:
         sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tasks / tid)), str(tasks / tid))
+        gid = grade_runs._expected_grading_id(tasks / tid)
         for rep in (0, 1):
-            lines.append(dict(_rec(tid, "ok", f"{tid}{rep}", sha=sha, rep=rep), unverified=False, resampled=0, **{"pass": True, "detail": {}}))
+            lines.append(dict(_rec(tid, "ok", f"{tid}{rep}", sha=sha, rep=rep), unverified=False, resampled=0,
+                              host="linux", model="m", experiment={"id": "pre", "model": "m"}, grading_id=gid,
+                              **{"pass": True, "detail": {}}))
+    for r in lines:
+        integrity.append_jsonl(runs / "usage_std.jsonl", dict(tag=r["rid"], status=200, resp_model="m",
+                                                             input_tokens=10, output_tokens=1))
     (runs / "results_std_r0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
     before_b = (tasks / "B" / "task.json").read_text(encoding="utf-8")
     p = subprocess.run([sys.executable, str(BENCH / "calibrate.py"), "--tasks", str(tasks), "--runs", str(runs),

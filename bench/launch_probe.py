@@ -2,11 +2,26 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 import secrets
 import threading
 from urllib.parse import urlsplit
 
 import isolation
+
+
+def exposes_web_tools(request):
+    """核对直接工具和 PTC 的工具说明。用户输入不是能力声明。"""
+    for tool in request.get("tools") or ():
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") or tool
+        if isinstance(fn, dict) and fn.get("name") in ("web_fetch", "web_search"):
+            return True
+    text = [request.get("tools"), request.get("system")]
+    text.extend(m.get("content") for m in request.get("messages", ())
+                if isinstance(m, dict) and m.get("role") in ("system", "developer"))
+    return any(re.search(r"\btools\.web_(?:search|fetch)\b", json.dumps(part)) for part in text)
 
 
 @contextmanager
@@ -17,10 +32,8 @@ def endpoint(cfg):
     prompt = "ok-" + secrets.token_hex(12)
     marker = "local-check-" + secrets.token_hex(12)
     received = threading.Event()
-    prefix = spec["proxy_path_prefix"].rstrip("/")
-    if spec["dsh_adapter"] == "llm-pi-ai":
-        prefix += spec["api_base_path"].rstrip("/")
-    path = prefix + ("/chat/completions" if spec["protocol"] == "openai" else "/v1/messages")
+    received.web_exposed = False
+    path = isolation.model_path(spec)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -40,6 +53,8 @@ def endpoint(cfg):
             except (ValueError, OSError, RecursionError):
                 pass
             if valid:
+                if exposes_web_tools(req):
+                    received.web_exposed = True
                 received.set()
             # 不可重试的模拟错误，确认启动器收到了本机的响应，不依赖各 SDK 的连接失败文案。
             body = json.dumps({"type": "error", "error": {"type": "invalid_request_error",

@@ -4,7 +4,7 @@
 检查项（任一不符即 exit 1）：
   1. manifest.csv / manifest.jsonl / tasks/ 三方的 task_id 集合完全相同；
   2. 每道题都有 task.json，且必备字段齐全（task_id/dimension/source/source_id/license/role/grader/timeout_s/prompt）；
-  3. task.json 的 task_id 与目录名、manifest 行一致；license/source/grader/role 与 manifest 一致；
+  3. task.json 的 task_id 与目录名一致，全部公开字段与 manifest.jsonl 一致；
   4. task.json 里 grader 需要的附加字段存在（见 REQUIRED_BY_GRADER）；
 5. 答案桶 tasks/_answers.bin 覆盖所有带 hidden/ 的题（用 answers.unpack 前的只读检查）；
 6. manifest/workspace_files.json 与实际 workspace/ 文件清单一致。
@@ -52,6 +52,20 @@ def load_csv(path):
     import csv
     with open(path, encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
+
+
+def _manifest_differences(task, row):
+    """核对公开字段及类型，只报告字段名，避免输出题面和角色备注。"""
+    from external_suite import public_manifest_row
+    expected = public_manifest_row(task)
+    actual = public_manifest_row(row)
+    # 旧索引可能省略默认批次或原样带有题面。其余被生成器排除的字段不可进入公开索引。
+    extra = row.keys() - actual.keys()
+    if row.get("prompt") == task.get("prompt"):
+        extra.discard("prompt")
+    changed = {key for key in expected.keys() & actual.keys()
+               if json.dumps(expected[key], sort_keys=True) != json.dumps(actual[key], sort_keys=True)}
+    return sorted((expected.keys() ^ actual.keys()) | extra | changed)
 
 
 def answer_bucket(tasks_dir):
@@ -177,7 +191,22 @@ def main():
 
     csv_rows = load_csv(man_csv)
     csv_ids = [r["task_id"] for r in csv_rows]
-    jsonl_ids = [json.loads(l)["task_id"] for l in open(man_jsonl, encoding="utf-8") if l.strip()]
+    jsonl_ids = []
+    jrow = {}
+    with open(man_jsonl, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+                if not isinstance(entry, dict) or not isinstance(entry.get("task_id"), str):
+                    raise ValueError
+            except ValueError:
+                problems.append(f"manifest.jsonl 第 {lineno} 行无效")
+                continue
+            tid = entry["task_id"]
+            jsonl_ids.append(tid)
+            jrow[tid] = entry
     all_dir_ids = sorted(d for d in os.listdir(tasks_dir)
                          if os.path.isdir(os.path.join(tasks_dir, d)) and not d.startswith("_"))
 
@@ -198,18 +227,6 @@ def main():
     if dup:
         problems.append("manifest.csv 里 task_id 重复：" + ", ".join(sorted(dup)))
 
-    jrow = {}
-    _jl = os.path.join(root, "manifest", "manifest.jsonl")
-    if os.path.isfile(_jl):
-        for _line in open(_jl, encoding="utf-8"):
-            _line = _line.strip()
-            if not _line:
-                continue
-            try:
-                _o = json.loads(_line)
-                jrow[_o.get("task_id")] = _o
-            except Exception:
-                problems.append("manifest.jsonl 里有解析不了的行")
     by_id = {r["task_id"]: r for r in csv_rows}
     for tid in dir_ids:
         tdir = os.path.join(tasks_dir, tid)
@@ -235,10 +252,9 @@ def main():
                                     % (tid, f, task.get(f), row.get(f)))
         jr = jrow.get(tid)
         if jr:
-            for f in ("license", "source", "grader", "role", "dimension"):
-                if f in jr and str(jr.get(f, "")) != str(row.get(f, "")):
-                    problems.append("%s：manifest.jsonl 的 %s 与 csv 不一致（jsonl=%r / csv=%r）"
-                                    % (tid, f, jr.get(f), row.get(f)))
+            differences = _manifest_differences(task, jr)
+            if differences:
+                problems.append(f"{tid}：manifest.jsonl 与 task.json 的公开字段不一致（{'、'.join(differences)}）")
         g = task.get("grader")
         if g not in KNOWN_GRADERS:
             problems.append("%s：未知 grader %r（bench/grade.py 的 GRADERS 里没有）" % (tid, g))

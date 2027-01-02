@@ -19,7 +19,6 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import integrity
 
 MAX_USAGE_BODY = 8_000_000
-USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")
 
 
 def _token_count(value):
@@ -170,46 +169,101 @@ def decoded_chunks(chunks, encoding):
         raise ValueError("incomplete gzip response")
 
 
+def _response_lines(chunks):
+    """Accept CR, LF and CRLF, including a CRLF split across reads or gzip blocks."""
+    tail = bytearray()
+    after_cr = False
+    for chunk in chunks:
+        if not chunk:
+            continue
+        if after_cr and chunk.startswith(b"\n"):
+            chunk = chunk[1:]
+        after_cr = chunk.endswith(b"\r")
+        for index, part in enumerate(chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")):
+            if index:
+                yield bytes(tail)
+                tail.clear()
+            tail.extend(part[:MAX_USAGE_BODY + 1 - len(tail)])
+    if tail:
+        yield bytes(tail)
+
+
+def _usage_payloads(chunks, acc):
+    """Yield (event, data) once per SSE event, or (None, body) for plain JSON."""
+    payload = bytearray()
+    event = None
+    oversized = False
+    for line in _response_lines(chunks):
+        if event is None and not payload and not oversized:
+            line = line.removeprefix(b"\xef\xbb\xbf").lstrip()
+            if not line:
+                continue
+            if not line.startswith((b"{", b"[")):
+                event = b""
+        if event is not None and not line:
+            if payload and not oversized:
+                yield event, payload
+            payload = bytearray()
+            event = b""
+            oversized = False
+            continue
+        if oversized:
+            continue
+        if len(line) > MAX_USAGE_BODY:
+            acc["usage_decode_error"] = "response line too large"
+            oversized = True
+            continue
+        if event is not None:
+            field, _, value = line.partition(b":")
+            if field == b"event":
+                event = value.strip()
+                if event == b"error":
+                    acc["stream_error"] = True
+                continue
+            if field != b"data":  # comments, id, retry, extension fields
+                continue
+            line = value.removeprefix(b" ")
+        if len(payload) + len(line) > MAX_USAGE_BODY:
+            acc["usage_decode_error"] = "response payload too large"
+            oversized = True
+            continue
+        payload.extend(line)
+        payload.extend(b"\n")
+    if payload and not oversized:
+        yield event, payload
+
+
 def response_usage(chunks, encoding, acc=None):
-    """Inspect JSON and SSE while the original response is streamed to the client.
-
-    acc 由调用方传入时边读边写进去：上游中途断开（IncompleteRead / 连接重置 / 超时）时异常照常往上抛，
-    但已经解析到的 usage（message_start 里的 input_tokens 等）留在 acc 里，调用方照样能记账（审计 R-01）。"""
-    def parse(data):
-        try:
-            extract_usage(json.loads(data), acc)
-        except (ValueError, TypeError, AttributeError, RecursionError):
-            pass
-
+    """解析仅用于记账，原始响应仍逐块转发。连接中断前提取的用量留在调用方的 acc 里。"""
     if acc is None:
         acc = {}
-    full = bytearray()
-    tail = b""
     chunks = iter(chunks)
     try:
-        for chunk in decoded_chunks(chunks, encoding):
-            if len(full) <= MAX_USAGE_BODY:
-                full.extend(chunk[:MAX_USAGE_BODY + 1 - len(full)])
-            lines = (tail + chunk).split(b"\n")
-            tail = lines.pop()
-            if len(tail) > MAX_USAGE_BODY:
-                tail = b""
-            for line in lines:
-                line = line.lstrip()
-                if line.startswith(b"data:"):
-                    parse(line[5:])
+        for event, data in _usage_payloads(decoded_chunks(chunks, encoding), acc):
+            if event is not None and data.strip() in (b"", b"[DONE]"):
+                continue
+            try:
+                obj = json.loads(data)
+                if event is not None and isinstance(obj, dict):
+                    kind = obj.get("type")
+                    if kind == "error" or obj.get("error"):
+                        acc["stream_error"] = True
+                    if kind in ("message_start", "message_delta") or event in (b"message_start", b"message_delta"):
+                        acc["message_stop"] = False
+                    if kind == "message_stop" or event == b"message_stop":
+                        acc["message_stop"] = True
+                extract_usage(obj, acc)
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                acc["usage_decode_error"] = "invalid SSE data" if event is not None else "invalid JSON body"
     except (ValueError, zlib.error) as exc:
         # A decoding failure must not interrupt forwarding or look like zero usage.
+        acc["usage_decode_error"] = str(exc)
         for _ in chunks:
             pass
-        acc.clear()
-        acc["usage_decode_error"] = str(exc)
-        return acc
-    tail = tail.lstrip()
-    if tail.startswith(b"data:"):
-        parse(tail[5:])
-    elif 0 < len(full) <= MAX_USAGE_BODY and not any(k in acc for k in USAGE_FIELDS):
-        parse(full)
+    finally:
+        # 已读 token 是费用下限。流内错误和缺少终止帧都不能凭 HTTP 200 视为完整响应。
+        if acc.get("stream_error") or acc.get("message_stop") is False:
+            acc["incomplete"] = True
     return acc
 
 
