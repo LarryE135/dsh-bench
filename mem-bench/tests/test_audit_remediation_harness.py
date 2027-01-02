@@ -489,6 +489,17 @@ _FORGE_PLUGIN = "\n".join([
 class MH_F3_IsolationAttestation(unittest.TestCase):
     """MH-F3: canary evidence is harness-owned, nonce/hash bound, complete; pre-start attestation is cached."""
 
+    @staticmethod
+    def _read_fixture(path: Path) -> str:
+        # The fixture rewrites this file every 4 ms. A read between truncation
+        # and write can be empty. Check the first nonempty read exactly as-is.
+        deadline = time.monotonic() + 1.0
+        text = path.read_text(encoding="utf-8")
+        while not text and time.monotonic() < deadline:
+            time.sleep(0.01)
+            text = path.read_text(encoding="utf-8")
+        return text
+
     def test_canary_envelope_validation_rejects_forged_self_report(self) -> None:
         expected = list(_EXPECTED_CANARY_CHECKS)
         nonce, sha = "n" * 32, "a" * 64
@@ -558,7 +569,7 @@ class MH_F3_IsolationAttestation(unittest.TestCase):
                 self.assertTrue(any(r.startswith("no_os_isolation") for r in att["reasons"]), att["reasons"])
                 self.assertFalse(any(r.startswith("canary_failed:") for r in att["reasons"]), att["reasons"])
                 self.assertTrue(forged.exists())
-                self.assertIn("'isolated': True", forged.read_text(encoding="utf-8"))
+                self.assertIn("'isolated': True", self._read_fixture(forged))
             finally:
                 adapter.close()
 
@@ -608,7 +619,7 @@ class MH_F3_IsolationAttestation(unittest.TestCase):
                     self.assertNotIn("network_namespace", att["checks"])  # non-formal jail shares host network
                     self.assertTrue(att["verified"], att["reasons"])
                     self.assertTrue(forged.exists())  # the plugin did write its fake script; it was ignored
-                    self.assertIn("'isolated': True", forged.read_text(encoding="utf-8"))
+                    self.assertIn("'isolated': True", self._read_fixture(forged))
                 else:
                     # No OS isolation on this host: the pre-start probe must still report the real (unjailed)
                     # outcome with the complete check set - never the plugin's forged {"isolated": true}.
