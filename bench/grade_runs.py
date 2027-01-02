@@ -386,6 +386,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
             return True
         if row.get("graded") is False:
             return False
+        # 评分标识仍有效也不能跳过缺指纹的成绩。这里只用已核实归属和题库的原件触发补评。
+        if not row.get("task_sha") and att_by_rid.get(row.get("rid"), {}).get("task_sha"):
+            return True
         # 审计 G-F08：已评分结果必须与当前题目/判分器/隐藏真值算出的 grading_id 一致，否则视为待重评
         tid = row.get("task_id")
         if tid not in catalog:
@@ -547,7 +550,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
             record_failure(rid, "work_missing")
         print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧成绩已保留，详见 _regrade_failures.jsonl。")
     if outdated & prior.keys():
-        print(f"评分规则、判分环境或隐藏真值已变化（grading_id 等）：{len(outdated & prior.keys())} 份旧结果将按当前规则重评")
+        print(f"题目指纹缺失或原评分需要更新（grading_id 等）：{len(outdated & prior.keys())} 份旧结果将按当前规则重评")
 
     backup_paths = {fp for rid in todo if a.regrade or rid in prior for fp in paths.get(rid, ())}
     if backup_paths:

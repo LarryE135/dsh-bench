@@ -263,20 +263,45 @@ def test_grade_checks_all_originals_for_a_selected_rid(tmp_path, monkeypatch, ca
         assert not list(tmp_path.glob("_regrade*"))
 
 
-@pytest.mark.parametrize("forced", [False, True])
-def test_verified_original_can_restore_missing_result_fingerprint(tmp_path, monkeypatch, forced):
+@pytest.mark.parametrize("obsolete", [False, True])
+@pytest.mark.parametrize("options", [(), ("--legacy-unhashed", "include"), ("--regrade",),
+                                     ("--legacy-unhashed", "include", "--regrade")])
+def test_verified_original_can_restore_missing_result_fingerprint(tmp_path, monkeypatch, obsolete, options):
     task, dest, score, work = scored(tmp_path, True)
     shutil.copytree(tmp_path / "answer", work)
+    raw = tmp_path / "attempts_std_r0.jsonl"
+    original = raw.read_bytes()
     sha = score.pop("task_sha")
-    score["grading_id"] = "obsolete"
+    if obsolete:
+        score["grading_id"] = "obsolete"
     dest.write_text(json.dumps(score) + "\n", encoding="utf-8")
+    before = dest.read_bytes()
     args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
-    if forced:
-        args += ("--legacy-unhashed", "include", "--regrade")
-    assert command(monkeypatch, grade_runs, *args) == 0
+    assert command(monkeypatch, grade_runs, *args, *options) == 0
     result = json.loads(dest.read_bytes())
     assert result["task_sha"] == sha and result["pass"]
+    assert raw.read_bytes() == original
+    assert next(tmp_path.glob("_regrade_backup_*/results_*.jsonl")).read_bytes() == before
+    assert analyze.pre_pass_rates(tmp_path) == {"T": (sha, [True])}
     assert not outcomes.stale_scores(tmp_path)
+    restored = dest.read_bytes()
+    assert command(monkeypatch, grade_runs, *args) == 0
+    assert dest.read_bytes() == restored
+    assert len(list(tmp_path.glob("_regrade_backup_*"))) == 1
+
+
+def test_missing_score_fingerprint_waits_for_archive(tmp_path, monkeypatch):
+    task, dest, score, work = scored(tmp_path, True)
+    sha = score.pop("task_sha")
+    before = (json.dumps(score) + "\r\n").encode()
+    dest.write_bytes(before)
+    args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
+    assert command(monkeypatch, grade_runs, *args) == 1
+    assert dest.read_bytes() == before
+    assert provenance.digest(score) in outcomes.stale_scores(tmp_path)
+    shutil.copytree(tmp_path / "answer", work)
+    assert command(monkeypatch, grade_runs, *args) == 0
+    assert analyze.pre_pass_rates(tmp_path) == {"T": (sha, [True])}
 
 
 def test_identical_attempts_grade_once(tmp_path, monkeypatch):
