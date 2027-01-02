@@ -109,6 +109,14 @@ _PROVIDER_DEFAULTS = {
 }
 
 
+def checked_headers(headers):
+    """配置和独立代理共用同一项检查，避免同一 HTTP 头以不同大小写发送两次。"""
+    result = dict(headers or {})
+    if len({k.lower() for k in result}) != len(result):
+        raise ValueError("extra_headers 的请求头名称重复（忽略大小写），请只保留一个值")
+    return result
+
+
 def provider_spec(cfg):
     """统一解析 config 中的 LLM provider 规格（支持 deepseek / wb / openai / anthropic 及 provider_config 覆盖）。"""
     raw = str((cfg or {}).get("llm_provider") or "deepseek").strip().lower()
@@ -130,7 +138,10 @@ def provider_spec(cfg):
         if "inject_usage" in pconf:
             spec["inject_usage"] = bool(pconf["inject_usage"])
         if isinstance(pconf.get("extra_headers"), dict):
-            spec["extra_headers"] = {str(hk): str(hv) for hk, hv in pconf["extra_headers"].items()}
+            try:
+                spec["extra_headers"] = checked_headers({str(hk): str(hv) for hk, hv in pconf["extra_headers"].items()})
+            except ValueError as ex:
+                raise SystemExit(f"provider_config.{ex}") from ex
         # 若只覆盖了 api_base_path 而未覆盖 probe_path，OpenAI 兼容探针路径自动跟随
         if pconf.get("api_base_path") is not None and pconf.get("probe_path") is None and spec["protocol"] == "openai":
             spec["probe_path"] = spec["api_base_path"].rstrip("/") + "/chat/completions"
@@ -235,6 +246,14 @@ def patch_texts(paths):
 _EFFORT_RX = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
+def _uses_effort_map(cfg):
+    """作答取实测版本，setup 探针和独立生成覆盖层时取目标版本。"""
+    import preset_fidelity as pf
+    raw = (cfg.get("_experiment") or {}).get("dsh_version") or cfg.get("dsh_version_pin")
+    version = pf.semver_key(pf.version_of(raw))
+    return version is not None and version >= pf.semver_key(pf.RC2)
+
+
 def reasoning_spec(cfg):
     """审计 R-19（下游#6）：固定 reasoning effort。
 
@@ -259,7 +278,10 @@ def reasoning_spec(cfg):
         raise SystemExit("config.reasoning_efforts 必须是字符串列表，例如 [\"off\", \"high\", \"max\"]")
     if effort not in efforts:
         raise SystemExit(f"config.reasoning_effort={effort!r} 不在 reasoning_efforts={efforts} 里：模型条目没声明的档位 DSH 会拒绝")
-    return effort, list(dict.fromkeys(efforts))
+    efforts = list(dict.fromkeys(efforts))
+    if efforts == ["off"] and provider_spec(cfg)["dsh_adapter"] == "llm-pi-ai" and _uses_effort_map(cfg):
+        raise SystemExit("此版本的 llm-pi-ai 不接受仅含 off 的 reasoning_efforts，请同时声明模型支持的非 off 档位")
+    return effort, efforts
 
 
 def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
@@ -285,8 +307,8 @@ def materialize_patches(cfg, arm, sdir, base_url, sess_dir, store_dir):
         ymodel = _yval(model)
         efforts_line = ""
         if efforts:
-            if cfg.get("dsh_version_pin") == "0.4.0-rc.2":
-                # RC2 的 llm-pi-ai 按档位映射 wire 值，off 对应 null。
+            if _uses_effort_map(cfg):
+                # 从 RC2 起，llm-pi-ai 按档位映射 wire 值，off 对应 null。
                 declaration = json.dumps({level: None if level == "off" else level for level in efforts})
             else:
                 declaration = "[" + ", ".join(_yval(x) for x in efforts) + "]"
@@ -332,6 +354,9 @@ def clean_env(cfg, home, rx):
             continue  # 隔离非当前路由的 API Key、私有真值路径与评测自身变量，避免串路由或泄题
         if k == active_key:
             env[k] = v; continue
+        if k.upper().startswith("DSH_"):
+            # 宿主开关（如 DSH_FL_BASH / DSH_FLASH_SH）能覆盖插件配置。只接受下方固定值和计入实验的 cfg.env。
+            continue
         if k.upper() == "PATH":
             env[k] = os.pathsep.join(x for x in v.split(os.pathsep) if not rx.search(x)); continue
         if rx.search(k) or rx.search(v):

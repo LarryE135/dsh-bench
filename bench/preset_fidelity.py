@@ -214,6 +214,21 @@ def active_persona(rows):
     return config.get("personaSuffix", "")
 
 
+def common_disabled_tools(cfg):
+    """按公共覆盖层的顺序读取显式工具开关，不把某个模板的约束强加给其它实验。"""
+    import isolation
+    switches = {}
+    for text in isolation.patch_texts(cfg.get("common_patches") or []):
+        try:
+            rows = yaml.load(text, Loader=L) or []
+        except yaml.YAMLError as ex:
+            raise ValueError(f"无法解析公共覆盖层：{ex}") from ex
+        for row in rows:
+            if isinstance(row, dict) and str(row.get("id")).startswith("tool-") and "disabled" in row:
+                switches[row["id"]] = row["disabled"]
+    return {rid for rid, disabled in switches.items() if disabled is True}
+
+
 def eff_disabled(v, is_win=None):
     """预设里没写 disabled = 挂载（False）；写了 !!js 就按当前宿主平台（win32 与否）求值。
     审计 R-09：认不出的 !!js 表达式不再一律当“未停用”（两边可能同样被误判而互相掩盖），
@@ -242,6 +257,12 @@ def flat(items):
 def tool_pair(dsh_version):
     version = semver_key(version_of(dsh_version))
     return REGISTRIES if version and version[:3] >= (0, 4, 0) else EXECUTORS
+
+
+def omits_default_prefix(dsh_version):
+    """只有旧版允许省略默认前缀。0.4 的 system-prompt.config 整块替换，缺键就是没有前缀。"""
+    version = semver_key(version_of(dsh_version))
+    return version is not None and version[:2] < (0, 4)
 
 
 def ptc_on(dump_text):
@@ -340,7 +361,7 @@ def factory_headless_rows(cfg):
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
         except (OSError, subprocess.SubprocessError) as ex:
             raise ValueError(f"无法读取出厂 headless 配置：{ex}") from ex
-    rows = {rid: parse_entry(lines) for rid, lines in split_rows(p.stdout).items()}
+    rows = {rid: parse_entry(lines) for rid, lines in split_rows(p.stdout, unique=REGISTRIES).items()}
     if p.returncode or len(rows) < 5 or any("__parse_error__" in row for row in rows.values()):
         raise ValueError(f"出厂 headless 配置不可用（退出码 {p.returncode}，{len(rows)} 行）")
     return rows
@@ -654,9 +675,12 @@ def _headless_control_rows(preset, dsh_version, factory):
 
 
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None,
-            dsh_version=None, *, factory=None, headless_control=None, bundle_rows=None):
+            dsh_version=None, *, factory=None, headless_control=None, bundle_rows=None, disabled_tools=None):
     bundle_rows = bundle_rows or {}
-    rows = split_rows(dump_text, unique={"system-prompt", *bundle_rows})
+    if disabled_tools is None:
+        # 单独比对预设时，tool-web 整行放行的依据就是实验统一停用它。
+        disabled_tools = {"tool-web"}.intersection(prows, allow)
+    rows = split_rows(dump_text, unique={"system-prompt", *disabled_tools, *bundle_rows})
     drows = {rid: parse_entry(lines) for rid, lines in rows.items()}
     control_rows = (_headless_control_rows(headless_control, dsh_version, factory)
                     if headless_control is not None else {})
@@ -664,6 +688,9 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
     web_only = WEB_ONLY if web_only is None else set(web_only)
     persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
+    failed_controls = {rid for rid in disabled_tools if drows.get(rid, {}).get("disabled") is not True}
+    for rid in sorted(failed_controls):
+        buckets["mismatch"].append((rid, "公共覆盖层要求停用此工具，实际配置未确认 disabled: true"))
     # 审计 RT-06：工具面检查无条件执行——预设没有显式工具面行时按“原生执行器”期望值比对，不能跳过。
     want_ptc, got_ptc = preset_wants_ptc(prows), ptc_on(dump_text)
     if headless_control:
@@ -675,6 +702,24 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         buckets["aligned"].append(("tool-presentation", "工具面已切 PTC" if got_ptc else "工具面是原生执行器（与预设一致）"))
     else:
         buckets["mismatch"].append(("tool-presentation", "预设要求 PTC，实际不是" if want_ptc else "预设是原生执行器，实际切成了 PTC"))
+
+    # 两个 registry 都要核对。Web 预设可能只声明 tool-presentation，未写参数时应保留同版出厂配置。
+    rc2 = version_of(dsh_version) == RC2
+    for rid, disabled in zip(REGISTRIES, (want_ptc, not want_ptc)):
+        base = (factory or {}).get(rid)
+        actual = drows.get(rid)
+        declared = prows.get(rid, {})
+        if rc2 and rid not in prows:
+            declared = prows.get(rid.replace("tool-registry-", "tool-executor-"), {})
+        expected = _row_cfg(declared) or (base or {}).get("config", {})
+        if actual is None and base is None and not expected:
+            continue  # 旧版执行器或仅含局部配置的离线比对
+        if (actual is None or "__parse_error__" in actual
+                or (base and "name" in base and actual.get("name") != base["name"])
+                or actual.get("disabled", False) is not disabled):
+            buckets["mismatch"].append((rid, "工具入口缺失、模块名或启用状态不符"))
+        elif not _same_config(actual.get("config", {}), expected):
+            buckets["mismatch"].append((rid, "工具入口 config 与预设或同版出厂配置不一致"))
 
     def judge(rid, diffs):
         if not diffs:
@@ -696,22 +741,26 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             buckets["aligned"].append((rid, f"与已核实的 {FLASH_PACKAGE} 组合包一致"))
 
     for rid, pr in prows.items():
-        if rid in bundle_rows:
+        if rid in bundle_rows or rid in failed_controls:
             continue
         if rid in EQUIV:
             if rid == "persona":
                 suffix = (pr.get("config") or {}).get("suffix")
-                sp = (drows.get("system-prompt") or {}).get("config") or {}
-                ok = suffix is None or (sp.get("personaSuffix") or "").strip() == suffix.strip()
                 prefix = (pr.get("config") or {}).get("prefix")
-                ok_pre = prefix is None or (sp.get("personaPrefix") or persona_prefix).strip() == prefix.strip()
-                ok = ok and ok_pre
+                prompt = drows.get("system-prompt", {})
+                sp = prompt.get("config", {})
+                default = persona_prefix if omits_default_prefix(dsh_version) else None
+                ok = prompt.get("disabled", False) is False and isinstance(sp, dict)
+                if ok and suffix is not None:
+                    actual = sp.get("personaSuffix", "")
+                    ok = isinstance(actual, str) and isinstance(suffix, str) and actual.strip() == suffix.strip()
+                if ok and prefix is not None:
+                    ok = sp.get("personaPrefix", default) == prefix
                 buckets["translated" if ok else "mismatch"].append(
-                    ("persona", EQUIV["persona"] + ("（prefix 与出厂默认相同，dump 省略）" if ok and prefix else "")
-                     if ok else "personaSuffix/prefix 与预设不一致"))
+                    ("persona", EQUIV["persona"] if ok else "personaSuffix/personaPrefix 与预设不一致"))
                 continue
-            # PTC/原生执行器自己的参数（原来从来不比）
-            if rid in TOOL_ROWS and _row_cfg(pr):
+            # 旧版执行器参数。RC2 的转换器把 executor 参数写入上面已检查的 registry。
+            if rid in EXECUTORS and not rc2 and _row_cfg(pr):
                 dr = drows.get(rid)
                 if dr is None:
                     buckets["mismatch"].append((rid, "预设给了执行器参数，但合成配置里没有这一行"))
@@ -756,7 +805,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         if bad_persona:
             buckets["mismatch"].append(("persona", "；".join(bad_persona)))
     for rid, dr in drows.items():
-        if rid in prows or rid in bundle_rows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
+        if rid in prows or rid in bundle_rows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS or rid in failed_controls:
             continue
         if eff_disabled(dr.get("disabled"), is_win) is True:
             buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
@@ -856,7 +905,7 @@ def main():
         control = a.preset if expect.get("headlessControl") is True else None
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
                           policy["factory_persona_prefix"], dsh_version=ver, factory=factory, headless_control=control,
-                          bundle_rows=bundle)
+                          bundle_rows=bundle, disabled_tools=common_disabled_tools(cfg) if arm else None)
     except (ValueError, OSError, yaml.YAMLError) as ex:
         print(f"预设解析失败：{ex}")
         return 2

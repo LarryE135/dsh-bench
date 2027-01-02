@@ -121,6 +121,7 @@ def check_version(cfg, version):
         import preset_fidelity
         if not isinstance(pin, str) or not (pin == version or pin == preset_fidelity.version_of(version)):
             raise SystemExit(f"DSH 实测版本 {version!r} 与 dsh_version_pin={pin!r} 不符")
+    isolation.reasoning_spec(dict(cfg, dsh_version_pin=version))
 
 
 def validate_launch(cfg):
@@ -380,10 +381,14 @@ def canary(cfg, arm, text, profile_pkg=""):
     marker = ex.get("marker"); want_rules = ex.get("rules", 0)
     import preset_fidelity
     try:
-        rows = preset_fidelity.split_rows(text, unique={"system-prompt", *preset_fidelity.REGISTRIES})
+        disabled_tools = preset_fidelity.common_disabled_tools(cfg)
+        rows = preset_fidelity.split_rows(text, unique={"system-prompt", *preset_fidelity.REGISTRIES, *disabled_tools})
         suffix = preset_fidelity.active_persona(rows)
     except ValueError as exc:
         return [(False, str(exc))]
+    for rid in sorted(disabled_tools):
+        disabled = preset_fidelity.parse_entry(rows.get(rid, [])).get("disabled")
+        checks.append((disabled is True, f"公共覆盖层要求停用 {rid}"))
     markers = [m for m in preset_fidelity.RULE_MARKERS if m in suffix]
     numbers = preset_fidelity.rule_numbers(suffix)
     n_rules = len(numbers)
@@ -597,7 +602,7 @@ def setup_binding(cfg):
 
 
 def _policy_from_binding(b):
-    return provenance.digest(["local-probe-v2", b["expect"], {
+    return provenance.digest(["local-probe-v3", b["expect"], {
         "suite_digest": b["suite_digest"], "allow_sha256": b["allow_sha256"],
         "profile_content": b["profile_content"], "docker_home_mount": b["docker_home_mount"],
         "preset_source": b["preset_source"]}])
@@ -752,10 +757,12 @@ def cmd_setup(a):
     elif not has_js:
         print("== 题包里没有 JS 题，跳过 JS 测试工具预装")
     print("== 合成配置金丝雀")
+    # dump 和本机探针使用实测宿主的模型声明格式。签发通行证时仍使用原配置，保留未固定版本的实验标识。
+    launch_cfg = dict(cfg, dsh_version_pin=info["dsh_version"])
     allok = True; fid_skipped = writable
     for arm in active_arms(cfg):
         sdir = os.path.join(isolation.state_root(cfg), "setup-" + isolation.new_id())
-        rc, o, e = dump_config(cfg, arm, sdir); shutil.rmtree(sdir, ignore_errors=True)
+        rc, o, e = dump_config(launch_cfg, arm, sdir); shutil.rmtree(sdir, ignore_errors=True)
         open(os.path.join(out, f"{arm}.dump.txt"), "w", encoding="utf-8").write(o + "\n--- stderr ---\n" + e)
         if "patch: entry" in e:   # 静默丢弃 = 该臂其实没被测到，必须当场失败
             miss = sorted(set(re.findall(r'patch: entry "([^"]+)" not found', e)))
@@ -787,7 +794,7 @@ def cmd_setup(a):
             fid_skipped = True
         sdir2 = os.path.join(isolation.state_root(cfg), "probe-" + isolation.new_id())
         try:
-            pok, pmsg = boot_probe(cfg, arm, sdir2)
+            pok, pmsg = boot_probe(launch_cfg, arm, sdir2)
         finally:
             shutil.rmtree(sdir2, ignore_errors=True)
         res.append((pok, "启动探针：" + pmsg)); info["arms"][arm] = res

@@ -84,7 +84,7 @@ def translate_preset(prows, dsh_version=None):
                     if mk in suffix:
                         marker = mk
                         break
-            if prefix is not None and prefix.strip() != factory_persona_prefix:
+            if prefix is not None and (not pf.omits_default_prefix(dsh_version) or prefix.strip() != factory_persona_prefix):
                 sp_cfg["personaPrefix"] = prefix
             if sp_cfg:
                 out_rows.append({"id": "system-prompt", "config": sp_cfg})

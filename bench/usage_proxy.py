@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import integrity
+import isolation
 
 MAX_USAGE_BODY = 8_000_000
 USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens")
@@ -25,7 +26,7 @@ USAGE_FIELDS = ("input_tokens", "prompt_tokens", "output_tokens", "completion_to
 
 def attempt_headers(headers, route=None):
     """仅展开显式请求的 Go 会话头。探针独立，作答内复用，路由前缀留在本机。"""
-    result = dict(headers or {})
+    result = isolation.checked_headers(headers)
     for key, value in result.items():
         if key.lower() == "x-opencode-session" and value == "{attempt}":
             session = hashlib.sha256(route.encode()).hexdigest()[:32] if route else secrets.token_hex(16)
@@ -483,6 +484,7 @@ def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, ex
     """在后台线程里起一个代理（bench.py 用）。每个代理有自己的“当前题号”，互不串。返回 server，用完调 shutdown()。
     tag_token：/__tag 必须带 X-Tag-Token 头（None = 自动生成一个，放在 srv.tag_token 上给 runner 用）。
     审计 RT-07：启动前先验证用量日志可写，不可写直接抛 OSError 拒绝启动（在付费之前）。"""
+    extra_headers = isolation.checked_headers(extra_headers)
     check_log_writable(log)
     safe_upstream, upstream_auth = split_upstream(upstream, upstream_auth)
     srv = Server(("127.0.0.1", port), H)
@@ -491,7 +493,7 @@ def start(port, log, upstream="https://api.deepseek.com", inject_usage=False, ex
     srv.tag_token = tag_token or secrets.token_hex(16)
     if scoped:
         srv.binding = (None, None)  # runner 模式在第一份答卷之前也必须拒绝转发
-    srv.inject_usage = inject_usage; srv.extra_headers = dict(extra_headers or {})
+    srv.inject_usage = inject_usage; srv.extra_headers = extra_headers
     try:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     except BaseException:
@@ -524,6 +526,10 @@ if __name__ == "__main__":
         except (OSError, ValueError) as ex:
             print(f"usage proxy 读不了 secret 文件 {a.secrets_file!r}：{ex}", file=sys.stderr); raise SystemExit(2)
         headers.update(sec["headers"]); upstream_auth = sec["upstream_auth"]
+    try:
+        headers = isolation.checked_headers(headers)
+    except ValueError as ex:
+        ap.error(str(ex))
     safe_upstream, upstream_auth = split_upstream(a.upstream, upstream_auth)
     srv = Server((a.bind, a.port), H); _init_server(srv, a.log, error_marker=a.error_marker)
     srv.upstream = safe_upstream; srv.upstream_auth = upstream_auth

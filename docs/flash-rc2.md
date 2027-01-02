@@ -2,6 +2,8 @@
 
 使用完整仓库或完整包，在独立 headless profile 中运行。对照臂为出厂 PTC + pwsh，候选臂为 Flash Lean v3.5 + fl_bash。比较对象是整套预设，单独归因 Shell 性能需要另设对照。模板按实测组合锁定 DSH 0.4.0-rc.2、dsh-flash-presets 0.4.6-alpha1、OpenCode Go 的 deepseek-v4.1-flash，固定 reasoningEffort 为 `off`。这是 DSH 的请求档位，服务端仍可能返回 reasoning token。
 
+另一个[三臂模板](../configs/plugin-ab.example.json)使用 alpha2。在 Windows x64 上，DSH 0.4.0-rc.2 和 0.4.1-alpha.2 的 headless 请求都在该模板的 Lean 臂同时声明 `pwsh` 和 `fl_bash`。该模板保留双 Shell，结果应与这里的独占 Shell 实验分开报告。
+
 ## 准备
 
 先按根目录 README 安装 Python 依赖，在仓库根目录打开 PowerShell。使用 Node 24，实测为 24.24.0。在当前终端通过安全的环境变量设置 `OPENCODEGO_API_KEY`。请使用新的工作副本，避免和其他实验共用 runs 账本。以下命令把 CLI 和用于读取预设的包放在两个临时目录，设置独立的 DSH_HOME，并把本机路径写到临时目录中的配置副本。
@@ -24,6 +26,8 @@ python bench/bench.py --config "$lab/config.json" smoke --plan
 ```
 
 核对 `setup` 的预设保真、13 条活动规则和启动探针。RC2 的 headless 使用 tool-registry，缺少 Web 的 composedPreset，生成器在指定 `--ptc-shell fl_bash` 后核对 alpha1 组合包声明并显式停用 pwsh。启动探针在本机模型请求中检查唯一的外层工具 run_code 及 SDK 中的独占 Shell。该探针检查模型可见声明，实际调用可在会话的 `tool/ptc-dispatch` 事件核实。探针与作答代理都支持显式的 `x-opencode-session: {attempt}`，探针每次独立，作答按代理分配的本地路由生成稳定标识。
+
+升级后请重新生成覆盖层并执行 `setup`。DSH 0.4 会整块替换 `system-prompt.config`，预设中的 `personaPrefix` 和 `personaSuffix` 要一起保留。运行器会清除终端继承的 `DSH_FL_BASH`、`DSH_FLASH_SH` 等 DSH 开关。需要固定的开关写入配置的 `env`，修改后须重新验证。两版宿主的 `llm-pi-ai` 都要求 `reasoning_efforts` 至少包含一个模型支持的非 `off` 档位，实际使用的 `reasoning_effort` 仍可选 `off`。
 
 ## 选择计划，再作答
 
