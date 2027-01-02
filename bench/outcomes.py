@@ -23,7 +23,7 @@ def experiment_metadata(row):
     # 并发也可能由顶层或其他字段提供。实际活跃分片数随剩余工作量变化。
     value = row.get("experiment")
     if isinstance(value, dict):
-        return {k: v for k, v in value.items() if k not in CONCURRENCY_KEYS and k != "active_shards"}
+        return {k: v for k, v in value.items() if k not in CONCURRENCY_KEYS and k != "active_shards"} or None
     return value
 
 
@@ -41,7 +41,7 @@ def tied_evidence(rows):
     return sorted(disputed), conditions
 
 
-def linked_conflicts(rows, results=()):
+def linked_conflicts(rows, results=(), *, accepted_shas=()):
     """同一 RID 的作答事实不可在评分时改变。允许规范化题目指纹、记录缺档和更新评分。"""
     linked = list(rows)
     for result in results:
@@ -50,6 +50,10 @@ def linked_conflicts(rows, results=()):
         linked.append(result)
     disputed, conditions = tied_evidence(linked)
     fields = set(disputed)
+    # 旧办公题可能因更换判分器而规范化指纹。只允许题库实际复算出的别名。
+    versions = {r.get("task_sha") for r in linked}
+    if len(versions) > 1 and not versions.issubset(accepted_shas):
+        fields.add("task_sha")
     fields.update(k for k, values in conditions.items() if len(values) > 1)
     if len({usage_tag(r) for r in linked}) > 1:
         fields.add("tag")
@@ -351,7 +355,7 @@ def result_rows(path, stale=None):
         yield row
 
 
-def ledger_rows(runs, *, prefer_attempt=False, arm=None):
+def ledger_rows(runs, *, prefer_attempt=False, arm=None, accepted_shas=None):
     """同一作答：续跑以原始作答为准，汇总以评分为准。不同 rid 仍由调用者按题、遍和时间选最新。
 
     仅有 results 的即时评分和旧账本也能读取。仅有 attempts 的新作答必须遮住旧成绩，不能参与计分。
@@ -376,12 +380,18 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None):
     for copies, scores in grouped.values():
         is_attempt = bool(copies) and (prefer_attempt or not scores)
         current = latest_scores(scores) if copies or len(scores) > 1 else []
-        fields = linked_conflicts(copies, current) if copies and current else []
+        fields = []
+        if copies and current:
+            accepted = (accepted_shas or {}).get(copies[0].get("task_id"), ())
+            fields = linked_conflicts(copies, current, accepted_shas=accepted)
         if len(copies) > 1:
             raw_fields = attempt_conflicts(copies).get(attempt_key(copies[0]), ())
             fields = sorted(set(fields).union(raw_fields))
         evidence = execution_evidence(copies, current)
         for row in copies if is_attempt else scores:
+            if not is_attempt and row.get("status") == "work_missing":
+                # 缺档是判分结果。请求核验仍须知道原作答是正常退出还是超时。
+                row = dict(row, attempt_status=copies[0].get("status", "ok") if copies else None)
             if evidence and (is_attempt or (current and stamp(row) == stamp(current[0]))):
                 row = {**row, **evidence}
             if fields:

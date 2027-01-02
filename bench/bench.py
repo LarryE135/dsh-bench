@@ -231,6 +231,7 @@ def cmd_doctor(a):
     host = isolation.host_platform(cfg)
     row(True, f"运行平台：{host}" if run_bench.TEST_ONLY else
         f"运行平台：{host}（写进每条结果的 host 字段；不同平台的结果请分开出报告：report --platform {host}）")
+    env = None
     try:
         env = isolation.clean_env(cfg, isolation.dsh_home(cfg), leakcheck.RX)
         for name, cmd in (("python", ["python", "--version"]), ("pytest", ["python", "-m", "pytest", "--version"]),
@@ -258,11 +259,18 @@ def cmd_doctor(a):
     row(rc == 0, f"Node.js {out.strip()}", "安装 Node.js 20+（JS 编程题判分、DSH 本身都需要）")
     row(shutil.which("npm") is not None, "npm", "随 Node.js 一起安装")
     try:
-        dsh = run_bench.resolve_dsh(cfg); rc, out, err = sh(dsh + ["--version"], timeout=120, env=locals().get("env"))
+        dsh = run_bench.resolve_dsh(cfg); rc, out, err = sh(dsh + ["--version"], timeout=120, env=env)
         ver = (out or err).strip().splitlines()[-1] if (out or err).strip() else "?"
         row(rc == 0, f"dsh {ver}  （命令：{' '.join(dsh)}）", "npm i -g @deepseek-ai/dsh")
         if rc == 0:
+            import preset_fidelity
             check_version(cfg, (out or err).strip())
+            # npm 版 RC2 的 plugin add 在 setup 清洗后的 PATH 中查找 pnpm。
+            if (cfg.get("isolation") != "docker" and preset_fidelity.version_of(ver) == preset_fidelity.RC2
+                    and any(cfg["arms"][arm].get("plugins") for arm in active_arms(cfg))):
+                path = (env or {}).get("PATH") or (env or {}).get("Path") or ""
+                row(shutil.which("pnpm", path=path) is not None, "RC2 插件安装可用 pnpm",
+                    "请在评测环境的 PATH 中提供 pnpm，见 docs/flash-rc2.md。")
     except SystemExit as ex:
         row(False, "dsh", str(ex))
     spec = isolation.provider_spec(cfg)
@@ -621,7 +629,8 @@ def setup_binding(cfg):
 
 
 def _policy_from_binding(b):
-    return provenance.digest(["local-probe-v4", b["expect"], {
+    # v4 允许自定义公共覆盖层启用 Web。即使只有原生 PTC 臂，也必须重新核验。
+    return provenance.digest(["local-probe-v5", b["expect"], {
         "suite_digest": b["suite_digest"], "allow_sha256": b["allow_sha256"],
         "profile_content": b["profile_content"], "docker_home_mount": b["docker_home_mount"],
         "preset_source": b["preset_source"]}])

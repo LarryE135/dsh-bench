@@ -6,11 +6,14 @@
 
 ## 准备
 
-先按根目录 README 安装 Python 依赖，在仓库根目录打开 PowerShell。使用 Node 24，实测为 24.24.0。在当前终端通过安全的环境变量设置 `OPENCODEGO_API_KEY`。请使用新的工作副本，避免和其他实验共用 runs 账本。以下命令把 CLI 和用于读取预设的包放在两个临时目录，设置独立的 DSH_HOME，并把本机路径写到临时目录中的配置副本。
+先按根目录 README 安装 Python 依赖，在仓库根目录打开 PowerShell。使用 Node 24 和 npm，实测 Node 为 24.24.0。RC2 在 `setup` 时调用 pnpm 安装插件，下面的命令将 pnpm 放入临时目录，只调整当前终端的 PATH。在当前终端通过安全的环境变量设置 `OPENCODEGO_API_KEY`。请使用新的工作副本，避免和其他实验共用 runs 账本。CLI、预设、DSH_HOME 和配置副本都存放在临时目录中。
 
 ```powershell
 $lab = Join-Path $env:TEMP ([guid]::NewGuid().ToString("N").Substring(0,8))
 $env:DSH_HOME = Join-Path $lab "h"
+npm install --prefix "$lab/pm" --no-audit --no-fund pnpm@11.21.0
+$env:PATH = "$lab\pm\node_modules\.bin;$env:PATH"
+pnpm.cmd --version
 npm install --prefix "$lab/cli" --no-audit --no-fund '@deepseek-ai/dsh@0.4.0-rc.2'
 npm install --prefix "$lab/src" --no-audit --no-fund dsh-flash-presets@0.4.6-alpha1
 $cfg = Get-Content -Raw -Encoding UTF8 configs/flash-rc2.example.json | ConvertFrom-Json

@@ -397,6 +397,8 @@ def item_clusters(*maps, only=None):
             # 它们的题簇声明冲突不应阻断整份报告。
             if only is not None and (tid, sha) not in only:
                 continue
+            if "cluster" in row.get("design_conflicts", ()):
+                continue  # 不能用并列冲突时选出的展示行推断题簇。
             declared = row.get("cluster")
             if declared:
                 key = (tid, sha)
@@ -464,6 +466,7 @@ def report_scope(config=None, tasks_dir=None, suite=None, batch=None, platform=N
             return None
         return row
 
+    match.accepted_shas = {tid: accepted for tid, (_, accepted, _) in tasks.items() if len(accepted) > 1}
     return match
 
 
@@ -720,7 +723,7 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     filtered_hosts = defaultdict(list)
     # 代理日志只有 tag，没有实验或题目；筛选实验、平台或导出单臂快照前就要发现归属冲突。
     owners, ambiguous = {}, set()
-    for r in outcomes.ledger_rows(runs):
+    for r in outcomes.ledger_rows(runs, accepted_shas=getattr(scope, "accepted_shas", None)):
         outcomes.track_usage_owner(r, owners, ambiguous)
         selected_row = scope(r) if scope is not None else r
         if selected_row is not None and (not platform or (r.get("host") or "unknown") == platform):

@@ -8,7 +8,7 @@ import pytest
 
 BENCH = Path(__file__).resolve().parents[1] / "bench"
 sys.path.insert(0, str(BENCH))
-import analyze, provenance, request_quality, scorecard, snapshot  # noqa: E402
+import analyze, grade_runs, provenance, request_quality, scorecard, snapshot  # noqa: E402
 
 
 def ledger(path, rows):
@@ -58,7 +58,7 @@ def reports(root, monkeypatch, *, replay=False):
     return pair, card, standard
 
 
-@pytest.mark.parametrize("case", ["different", "unnamed", "missing", "valid", "timeout"])
+@pytest.mark.parametrize("case", ["different", "unnamed", "missing", "valid", "timeout", "lost_ok", "lost_timeout"])
 def test_pending_peer_model_matches_error_rate_scope(tmp_path, monkeypatch, case):
     rows, usage = sample(tmp_path, ("std", "B", "C"), model_version_expected="m")
     peer = rows[-32:]
@@ -66,16 +66,20 @@ def test_pending_peer_model_matches_error_rate_scope(tmp_path, monkeypatch, case
         usage[-1]["resp_model"] = "other"
     if case == "unnamed":
         del usage[-1]["resp_model"]
-    if case in ("timeout", "missing"):
+    if case in ("timeout", "missing", "lost_ok", "lost_timeout"):
         usage.pop()
-        if case == "timeout":
+        if case in ("timeout", "lost_timeout"):
             peer[-1]["status"] = "timeout"
+    if case.startswith("lost_"):
+        result = grade_runs.grade_one(peer[-1], tmp_path / "tasks", tmp_path)
+        assert result["status"] == "work_missing"
+        ledger(tmp_path / "results_C.jsonl", [result])
     # Each variant passes the numeric threshold (2/101). Only the model evidence differs.
     extra = [dict(u, status=503) for u in usage[:2]] + usage[64:64 + (99 - len(usage))]
     ledger(tmp_path / "results_data.jsonl", rows[:-32])
     ledger(tmp_path / "attempts_C.jsonl", peer)
     ledger(tmp_path / "usage_data.jsonl", usage + extra)
-    accepted = case in ("valid", "timeout")
+    accepted = case in ("valid", "timeout", "lost_timeout")
     pair, card, _ = reports(tmp_path, monkeypatch)
     assert (pair["non_inferior"] == "是") is accepted
     assert ("服务端模型" in str(pair["design_issues"])) is (not accepted)
@@ -84,6 +88,7 @@ def test_pending_peer_model_matches_error_rate_scope(tmp_path, monkeypatch, case
     assert all("pass" not in peer and "detail" not in peer for peer in snap["stage_peers"])
     # Retain only the candidate and the frozen JSON. No fresh rows from C are available.
     (tmp_path / "attempts_C.jsonl").unlink()
+    (tmp_path / "results_C.jsonl").unlink(missing_ok=True)
     ledger(tmp_path / "results_data.jsonl", rows[32:64])
     ledger(tmp_path / "usage_data.jsonl", usage[32:64])
     frozen, card, _ = reports(tmp_path, monkeypatch, replay=True)

@@ -96,6 +96,12 @@ def test_office_migration_threshold_and_recovery(office, tmp_path):
     assert not read(f)["pass"] and read(f)["task_sha"] == current
     cli("grade_runs.py", *args, json.dumps(grader({"valid": True, "Q": 80})), "--regrade")
     assert read(f)["pass"]
+    analyze.load(tmp_path, analyze.PRICE_DEFAULT, scope=analyze.report_scope(tasks_dir=office.parent))
+    assert not analyze.EVIDENCE_CONFLICTS
+    assert analyze.VERSIONED["std"][("O01", current, 0)]["pass"]
+    rows(tmp_path / "attempts_std_r0.jsonl", [dict(attempt, task_sha="unrelated")])
+    analyze.load(tmp_path, analyze.PRICE_DEFAULT, scope=analyze.report_scope(tasks_dir=office.parent))
+    assert "task_sha" in analyze.EVIDENCE_CONFLICTS[0]["kinds"]
 
 
 @pytest.mark.parametrize("prefix", ["office-self-minutes-", "office-self-budget-"])

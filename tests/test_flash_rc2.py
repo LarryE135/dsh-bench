@@ -27,6 +27,31 @@ def example():
     return json.loads((ROOT / "configs/flash-rc2.example.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("plugins, available, expected", [(True, False, 1), (True, True, 0), (False, False, 0)])
+def test_doctor_checks_pnpm_on_the_setup_path(monkeypatch, capsys, tmp_path, plugins, available, expected):
+    cfg = example()
+    cfg.update(dsh_command=["node", "node_modules/@deepseek-ai/dsh/lib/bin.js"], dsh_home=str(tmp_path / "h"))
+    if not plugins:
+        cfg["arms"]["lean-v3-5"]["plugins"] = []
+    checked = []
+
+    def which(name, path=None):
+        if name == "pnpm":
+            checked.append(path)
+            return "pnpm.cmd" if available else None
+        return name if name in ("node", "npm") and path is None else None
+
+    monkeypatch.setattr(bench, "cfg_load", lambda: cfg)
+    monkeypatch.setattr(bench, "port_free", lambda port: True)
+    monkeypatch.setattr(bench, "sh", lambda *a, **kw: (0, "dsh " + pf.RC2, ""))
+    monkeypatch.setattr(isolation, "path_hazards", lambda *a: [])
+    monkeypatch.setattr(isolation, "clean_env", lambda *a: {"PATH": "filtered"})
+    monkeypatch.setattr(bench.shutil, "which", which)
+    assert bench.cmd_doctor(None) == expected
+    assert checked == (["filtered"] if plugins else [])
+    assert ("pnpm" in capsys.readouterr().out) == plugins
+
+
 def test_trusted_plan_is_fixed_before_grading():
     full = suites.load_suite("full")
     trusted = suites.load_suite("full-trusted")

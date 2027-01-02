@@ -42,7 +42,7 @@ def _omission(row):
     info["usage"] = {k: row["usage"][k] for k in ("requests", "upstream_errors", "incomplete_requests", "model_missing_requests")
                      if k in (row.get("usage") or {})}
     for key in ("usage_log_error", "usage_ambiguous", "usage_conflict", "plan", "design_conflicts",
-                "tag", "rid", "ts", "graded_at"):
+                "tag", "rid", "ts", "graded_at", "attempt_status"):
         if key in row:
             info[key] = row[key]
     if row.get("experiment"):
@@ -172,9 +172,10 @@ def inference_issues(snap):
         issues.append("旧基线的排除记录未知")
     if "stage_peers" not in snap or "n_stage_peers" not in snap:
         issues.append("旧基线缺少原阶段请求证据，无法核对各臂重试与记账失败")
-    elif any(not all(k in peer for k in ("response_missing", "plan_conflict", "status_conflict", "model_unconfirmed", "served_model"))
+    elif any(not all(k in peer for k in ("response_missing", "plan_conflict", "status_conflict", "attempt_status",
+                                         "model_unconfirmed", "served_model"))
              for peer in snap["stage_peers"]):
-        issues.append("旧基线缺少同阶段其他臂的计划归属或成功响应核对结果")
+        issues.append("旧基线缺少同阶段其他臂的计划归属、作答状态或成功响应核对结果")
     return issues
 
 
@@ -247,6 +248,8 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not all(k in peer and (peer[k] is None or isinstance(peer[k], str)) for k in ("task_sha", "tag"))
                 or not all(peer.get(k) is None or analyze._nonnegative_number(peer[k]) for k in ("ts", "graded_at"))
                 or type(peer.get("rep")) is not int or peer["rep"] < 0
+                or ("attempt_status" in peer and not (isinstance(peer["attempt_status"], str) and peer["attempt_status"])
+                    and not (peer["attempt_status"] is None and peer.get("status_conflict") is True))
                 or ("served_model" in peer) != ("model_unconfirmed" in peer)
                 or (peer.get("served_model") is not None
                     and (not isinstance(peer["served_model"], str) or not peer["served_model"].strip()))

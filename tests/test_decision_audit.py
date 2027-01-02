@@ -755,7 +755,7 @@ def test_result_does_not_erase_conflicting_original_attempts(tmp_path, monkeypat
     assert report(tmp_path, cfg, rows)['non_inferior'] == '是'
 
 
-@pytest.mark.parametrize('key, value', [('unverified', True), ('max_parallel', 2), ('cluster', 'other'),
+@pytest.mark.parametrize('key, value', [('unverified', True), ('max_parallel', 2), ('cluster', 'other'), ('task_sha', 'another'),
                                          ('leak_suspect', True), ('ts', 2), ('graded', False)])
 def test_result_must_match_the_single_original_attempt(tmp_path, monkeypatch, key, value):
     cfg, rows = dataset(tmp_path)
@@ -778,18 +778,54 @@ def test_missing_score_condition_cannot_erase_a_known_attempt_limit(tmp_path):
     assert '不下结论' in pair['non_inferior']
 
 
-def test_tied_cluster_cannot_create_a_tenth_independent_cluster(tmp_path, monkeypatch):
+@pytest.mark.parametrize('contradiction, both', [('a', False), ('a', True), ('z', True)])
+def test_tied_cluster_cannot_create_a_tenth_independent_cluster(tmp_path, monkeypatch, contradiction, both):
     cfg, rows = dataset(tmp_path)
     for row in rows:
-        if row['arm'] == 'std':
+        if both or row['arm'] == 'std':
             row['cluster'] = 'group' + str(int(row['task_id'][1:]) % 9)
     usage = responses(rows)
-    rows.append(dict(rows[0], cluster='a'))
+    rows.append(dict(rows[0], cluster=contradiction))
     for frozen in (False, True):
         pair = report(tmp_path, cfg, rows, frozen=frozen, usage=usage)
         assert 'cluster' in str(pair['design_issues'])
+        if both:
+            assert pair['n_clusters'] == 9
         check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), False)
         rows.reverse()
+
+
+def test_frozen_peer_cannot_move_retries_to_another_planned_stage(tmp_path, monkeypatch):
+    cfg, ab = dataset(tmp_path, stop='stage2', repeats=2)
+    cfg['arms']['C'] = {}
+    plan = provenance.plan_stamp(cfg, [r['task_id'] for r in ab])
+    for r in ab:
+        r['plan'] = plan
+    c = [dict(r, arm='C', rid='C-' + r['rid']) for r in ab if r['arm'] == 'B']
+    usage = responses(ab + c)
+    usage.extend([dict(tag=c[0]['rid'], status=503)] * 2 + responses([c[1]]) * 4)
+    live = report(tmp_path, cfg, ab + c, frozen=True, usage=usage)
+    assert '2/98' in str(live['design_issues'])
+    path = tmp_path / 'snap.json'
+    snap = json.loads(path.read_bytes())
+    peer = next(p for p in snap['stage_peers'] if p['tag'] == c[0]['rid'])
+    assert peer['rep'] == 0 and peer['stage'] == 'stage1'
+    peer['stage'] = 'stage2'
+    path.write_text(json.dumps(snap))
+    pair = report(tmp_path, cfg, [r for r in ab if r['arm'] == 'B'], extra=('--baseline', path))
+    assert '计划冲突' in str(pair['design_issues']) and '2/98' in str(pair['design_issues'])
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), False)
+
+
+def test_frozen_peer_status_cannot_be_rewritten_by_a_new_score(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    rows[1].update(status='timeout', **{'pass': False})
+    original = report(tmp_path, cfg, rows, frozen=True)
+    assert not original['design_issues'] and original['delta_pp'] < 0
+    rows[1].update(status='ok', graded_at=10, **{'pass': True})
+    pair = report(tmp_path, cfg, [r for r in rows if r['arm'] == 'B'], extra=('--baseline', tmp_path / 'snap.json'))
+    assert '作答状态冲突' in str(pair['design_issues'])
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), False)
 
 
 def test_legacy_diagnostic_snapshot_checks_original_digest_before_filtering(tmp_path):

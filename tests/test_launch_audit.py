@@ -174,6 +174,29 @@ def test_same_label_bad_stamp_is_not_evidence(trial):
     assert not bench.check_verified(cfg)
 
 
+def test_native_only_setup_must_repeat_the_offline_web_check(trial):
+    cfg = run_bench.prepare_experiment(dict(trial.cfg, _require_verified=True))
+    path = Path(bench.verified_path(cfg['_experiment']['id']))
+    path.parent.mkdir(parents=True)
+    (path.parent / 'std.dump.txt').write_text('ok')
+    info = {'dsh_version': cfg['_experiment']['dsh_version']}
+    bench.write_verified(cfg, str(path.parent), info)
+    assert bench.check_verified(cfg)
+    # 复原允许自定义 Web 开关时签发的通行证。题库、插件、profile 和导出文件都没变。
+    binding = bench.setup_binding(cfg)
+    rec = json.loads(path.read_bytes())
+    rec['policy'] = provenance.digest(['local-probe-v4', binding['expect'], {
+        k: binding[k] for k in ('suite_digest', 'allow_sha256', 'profile_content', 'docker_home_mount', 'preset_source')
+    }])
+    path.write_text(json.dumps(rec), encoding='utf-8')
+    assert not bench.check_verified(cfg)
+    trial.args.plan = True
+    assert dispatch(trial, 'smoke') != 0 and dispatch(trial, 'stage1') != 0
+    bench.write_verified(cfg, str(path.parent), info)
+    assert dispatch(trial, 'smoke') == dispatch(trial, 'stage1') == 0
+    assert not trial.calls
+
+
 @pytest.mark.parametrize('bad', ['attempts_x', 'results_x', 'usage_x'])
 def test_truncated_ledger_stops_paid_resume(trial, bad):
     trial.out.mkdir()

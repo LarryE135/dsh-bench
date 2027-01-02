@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
-import analyze, answers, calibrate, external_suite, grade, grade_runs, outcomes, selftest  # noqa: E402
+import analyze, answers, calibrate, external_suite, grade, grade_runs, outcomes, provenance, selftest  # noqa: E402
 
 
 def command(monkeypatch, module, *args):
@@ -59,8 +59,8 @@ def test_calibration_does_not_regrade_without_archive(tmp_path, monkeypatch, del
     assert not list(tmp_path.glob("_regrade*")) and not list(tmp_path.glob("attempts_legacy_*"))
 
 
-def v150_grade(monkeypatch, task, answer):
-    # 旧版与当前判分器实现相同，但加载 task.json 时保留了 calibration_role。
+def grade_with_legacy_role(monkeypatch, task, answer):
+    # 固定判分器实现，只模拟旧加载方式将 calibration_role 带入评分摘要。
     with monkeypatch.context() as m:
         m.setattr(external_suite, "load_task_dir", partial(external_suite.load_task_dir, include_calibration=True))
         result = grade.grade(str(task), str(answer))
@@ -70,7 +70,7 @@ def v150_grade(monkeypatch, task, answer):
 
 @pytest.mark.parametrize("delayed", [False, True])
 @pytest.mark.parametrize("role", ["main", "reserve", "dropped"])
-def test_v150_grade_after_apply_survives_upgrade(tmp_path, monkeypatch, delayed, role):
+def test_same_grader_preserves_score_after_calibration(tmp_path, monkeypatch, delayed, role):
     task, dest, result, work = scored(tmp_path, delayed)
     record_usage(tmp_path, result)
     args = ("--tasks", task.parent, "--runs", tmp_path)
@@ -80,7 +80,7 @@ def test_v150_grade_after_apply_survives_upgrade(tmp_path, monkeypatch, delayed,
     assert data["calibration_role"] == "main"
     meta.write_text(json.dumps(dict(data, calibration_role=role)), encoding="utf-8")
     current_id = result["grading_id"]
-    result.update(v150_grade(monkeypatch, task, tmp_path / "answer"))
+    result.update(grade_with_legacy_role(monkeypatch, task, tmp_path / "answer"))
     dest.write_bytes((json.dumps(result) + "\r\n").encode())
     before = dest.read_bytes()
     # 原地升级和重新安装题库（不再有校准字段）均可核对旧摘要。
@@ -100,7 +100,7 @@ def test_v150_grade_after_apply_survives_upgrade(tmp_path, monkeypatch, delayed,
     assert next(tmp_path.glob("_regrade_backup_*/results_*.jsonl")).read_bytes() == before
 
 
-@pytest.mark.parametrize("change", ["hidden", "version", "grader", "unknown_role"])
+@pytest.mark.parametrize("change", ["hidden", "version", "grader", "implementation", "unknown_role"])
 def test_calibration_is_not_a_general_grading_id_exemption(tmp_path, monkeypatch, change):
     task, dest, old, _ = scored(tmp_path, False)
     previous = dict(external_suite.load_task_dir(task), calibration_role="main")
@@ -112,9 +112,13 @@ def test_calibration_is_not_a_general_grading_id_exemption(tmp_path, monkeypatch
         previous["version"] = "previous"
     elif change == "grader":
         previous["grader"] = "mcq"
-    else:
+    elif change == "unknown_role":
         previous["calibration_role"] = "unknown"
-    old["grading_id"] = grade._grading_id(previous, hidden)
+    with monkeypatch.context() as m:
+        if change == "implementation":
+            file_digest = provenance.file_digest
+            m.setattr(provenance, "file_digest", lambda path: "0" * 64 if path == grade.__file__ else file_digest(path))
+        old["grading_id"] = grade._grading_id(previous, hidden)
     dest.write_bytes((json.dumps(old) + "\n").encode())
     before = dest.read_bytes()
     assert command(monkeypatch, grade_runs, "--tasks", task.parent, "--runs", tmp_path, "--host") == 1
@@ -123,7 +127,7 @@ def test_calibration_is_not_a_general_grading_id_exemption(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("delayed", [False, True])
-def test_v150_grep_keeps_real_diagnostic_score(tmp_path, monkeypatch, delayed):
+def test_same_grader_preserves_calibrated_grep_diagnostic_score(tmp_path, monkeypatch, delayed):
     tid = "code-poly-python-grep"
     task = tmp_path / "tasks" / tid
     with answers.view(Path(grade_runs.TASKS) / tid) as view:
@@ -139,7 +143,7 @@ def test_v150_grep_keeps_real_diagnostic_score(tmp_path, monkeypatch, delayed):
                rid="grep", ts=1, status="ok", graded=True, unverified=False, resampled=0)
     if delayed:
         (tmp_path / "attempts_std_r0.jsonl").write_text(json.dumps(att) + "\n", encoding="utf-8")
-    old = {**att, **v150_grade(monkeypatch, task, answer)}
+    old = {**att, **grade_with_legacy_role(monkeypatch, task, answer)}
     assert old["detail"]["high_trust"] is False and not outcomes.usable(old)
     dest = tmp_path / "results_std_r0.jsonl"
     dest.write_bytes((json.dumps(old) + "\r\n").encode())
@@ -225,6 +229,36 @@ def test_conflicting_attempts_refuse_before_writing(tmp_path, monkeypatch, capsy
         assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if forced else [])) == 2
         out = capsys.readouterr().out
         assert "rid=a" in out and field in out
+        assert {p: p.read_bytes() for p in tmp_path.glob("*.jsonl")} == before
+        assert not list(tmp_path.glob("_regrade*"))
+
+
+@pytest.mark.parametrize("case", ["unhashed", "different", "different_copies"])
+@pytest.mark.parametrize("forced", [False, True])
+def test_grade_checks_all_originals_for_a_selected_rid(tmp_path, monkeypatch, case, forced):
+    task, dest, score, work = scored(tmp_path, True)
+    monkeypatch.setattr(grade_runs, "TASKS", str(task.parent))
+    work.mkdir(parents=True)
+    (work / "ANSWER.txt").write_text("0", encoding="utf-8")
+    src = tmp_path / "attempts_std_r0.jsonl"
+    att = json.loads(src.read_bytes())
+    other = dict(att, task_sha="old", max_parallel=2)
+    originals = [other]
+    if case == "unhashed":
+        # 本题库默认接收无指纹原件，另一原件的旧指纹不能改变它的入选条件。
+        originals.append(dict(att, task_sha=None, unverified=True))
+        originals.append(dict(att, rid="b"))
+        score["rid"] = "b"
+        shutil.copytree(work, work.parents[1] / "b" / "work")
+    elif case == "different_copies":
+        originals.append(dict(att, task_sha="old"))
+    score["grading_id"] = "obsolete"
+    dest.write_text(json.dumps(score) + "\n", encoding="utf-8")
+    args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
+    for order in (originals, originals[::-1]):
+        src.write_text("".join(json.dumps(r) + "\n" for r in order), encoding="utf-8")
+        before = {p: p.read_bytes() for p in tmp_path.glob("*.jsonl")}
+        assert command(monkeypatch, grade_runs, *args, *(["--regrade"] if forced else [])) == 2
         assert {p: p.read_bytes() for p in tmp_path.glob("*.jsonl")} == before
         assert not list(tmp_path.glob("_regrade*"))
 
@@ -327,6 +361,20 @@ def test_regrading_distinguishes_raw_conflicts_from_partial_scores(tmp_path, mon
         for r in [json.loads(dest.read_bytes()), *outcomes.ledger_rows(str(tmp_path), prefer_attempt=True)]:
             for key, v in conditions.items():
                 assert set(outcomes.condition_values(r, key)) == {v}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_legacy_experiment_with_only_concurrency_is_partial_evidence(tmp_path, monkeypatch, reverse):
+    task, dest, old, work = scored(tmp_path, False)
+    shutil.copytree(tmp_path / "answer", work)
+    old.pop("experiment")
+    rows = [old, dict(old, experiment={"max_parallel": 2})]
+    dest.write_text("".join(json.dumps(r) + "\n" for r in (rows[::-1] if reverse else rows)), encoding="utf-8")
+    assert analyze.pre_pass_rates(tmp_path)["T"][1] == [True]
+    assert command(monkeypatch, grade_runs, "--tasks", task.parent, "--runs", tmp_path, "--host", "--regrade") == 0
+    assert json.loads(dest.read_bytes())["max_parallel"] == 2
+    assert outcomes.linked_conflicts([old, dict(old, experiment={"model": "other"})]) == ["experiment"]
+    assert outcomes.attempt_conflicts(rows)
 
 
 @pytest.mark.parametrize("forced", [False, True])

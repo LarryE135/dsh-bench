@@ -54,12 +54,18 @@ def stage_for(arm, row):
     return _stage(plan.get("schedule"), arm, row["rep"]) if isinstance(plan, dict) else None
 
 
+def _attempt_status(row):
+    if row.get("status") == "work_missing":
+        return row.get("attempt_status")
+    return row.get("status", "ok")
+
+
 def model_unconfirmed(row, config):
     expected = (row.get("experiment") or {}).get("model_version_expected") or config.get("model_version_expected")
     observed = set(row.get("served_models", ()))
     # 任何成功请求都应有模型名。没有成功响应的超时仍是有效失败样本。
     return (bool((row.get("usage") or {}).get("model_missing_requests"))
-            or (row.get("status", "ok") == "ok" and not observed)
+            or (_attempt_status(row) == "ok" and not observed)
             or len(observed) > 1 or (bool(expected and observed) and observed != {expected}))
 
 
@@ -75,15 +81,18 @@ def evidence(arm, row):
     # 旧快照可能只存成功响应的模型名。正常作答必须有成功响应，超时则仍记为失败样本。
     confirmed = requests > errors if "requests" in usage else bool(row.get("served_models"))
     models = set(row.get("served_models", ()))
+    status = _attempt_status(row)
     return {
         "arm": arm, "task_id": row["task_id"], "task_sha": row.get("task_sha") or None, "rep": row["rep"],
         "host": row.get("host"), "ts": ts, "graded_at": graded_at,
         "experiment_id": provenance.experiment_id(row), "stage": stage,
         "plan_id": provenance.digest(plan), "tag": outcomes.usage_tag(row),
         "_schedule": schedule,
-        "plan_conflict": "plan" in row.get("design_conflicts", ()) or (plan is not None and stage is None),
-        "status_conflict": "status" in row.get("design_conflicts", ()),
-        "response_missing": row.get("status", "ok") == "ok" and not confirmed,
+        "plan_conflict": bool({"plan", "task_sha"}.intersection(row.get("design_conflicts", ())))
+                         or (plan is not None and stage is None),
+        "attempt_status": status,
+        "status_conflict": not status or "status" in row.get("design_conflicts", ()),
+        "response_missing": status == "ok" and not confirmed,
         "served_model": next(iter(models)) if len(models) == 1 else None,
         "model_unconfirmed": model_unconfirmed(row, plan if isinstance(plan, dict) else {}) or (confirmed and not models),
         "requests": requests, "errors": errors,
@@ -109,7 +118,14 @@ def stage_peers(selected, context):
         if _item(r) not in items:
             continue
         entry = {k: v for k, v in r.items() if k != "_schedule"}
-        if _group(r) in groups:
+        key = _group(r)
+        if key in groups:
+            # 两个阶段都在本次对照中时，阶段名合法仍不足以证明遍次属于该阶段。
+            actual = _stage(groups[key], r["arm"], r["rep"])
+            if actual != r["stage"]:
+                entry["plan_conflict"] = True
+                if (r["experiment_id"], actual, r["plan_id"]) in groups:
+                    entry["stage"] = actual
             peers.append(entry)
         else:
             # 同实验、同题、同臂和同一遍次不能用另一份计划或空计划绕过原阶段对账。
@@ -140,7 +156,8 @@ def stage_issues(records, compared_arms, *, peers=()):
             latest = dict(latest, usage_log_error=latest["usage_log_error"] or old["usage_log_error"] or mismatch,
                           usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"],
                           plan_conflict=latest.get("plan_conflict") or old.get("plan_conflict"),
-                          status_conflict=latest.get("status_conflict") or old.get("status_conflict"),
+                          status_conflict=(latest.get("status_conflict") or old.get("status_conflict")
+                                           or latest.get("attempt_status") != old.get("attempt_status")),
                           response_missing=latest.get("response_missing") or old.get("response_missing"))
             # 旧快照的同一份请求可用现场证据核实。两侧都有模型时，补评不能消除矛盾。
             known = [x for x in (latest, old) if "model_unconfirmed" in x]

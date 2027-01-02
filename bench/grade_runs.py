@@ -412,7 +412,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
         rid = row.get("rid")
         if not rid:
             continue
-        if selected(row):
+        # 每份原件和成绩独立判断。不要让文件顺序靠前的原件给另一份无指纹原件补值。
+        if selected(row) and _record_scope_status(row, catalog, is_ext, a.legacy_unhashed)[0]:
             selected_rids.add(rid)
         key = outcomes.attempt_key(row)
         if owners.setdefault(rid, key) != key:
@@ -427,9 +428,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
     for row in all_atts:
         if row.get("rid"):
             copies.setdefault(row["rid"], []).append(row)
-    att_by_rid = {rid: rows[0] for rid, rows in copies.items()}
-    if len(att_by_rid) != len(all_atts):
-        print(f"去重：{len(all_atts)} 条作答中保留 {len(att_by_rid)} 个不同 rid")
+    att_by_rid = {}
+    if len(copies) != len(all_atts):
+        print(f"去重：{len(all_atts)} 条作答中保留 {len(copies)} 个不同 rid")
 
     skip_counts = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
     skipped = set()
@@ -445,21 +446,26 @@ def grade_directory(a, cfg, runs, grader_cmd):
             skipped.add(rid)
         return matched
 
-    atts = []
     for rid, rows in copies.items():
-        if len(rows) > 1 and any(in_scope(row) for row in rows):
+        if len(rows) > 1 and rid in selected_rids:
             conflicts = outcomes.attempt_conflicts(rows).get(outcomes.attempt_key(rows[0]))
             if conflicts:
                 print(f"✘ 同一 rid={rid} 的原始作答冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
                 return 2
         if in_scope(rows[0], count_skip=True):
-            atts.append(rows[0])
+            att_by_rid[rid] = rows[0]
+        elif rid in selected_rids:
+            print(f"✘ rid={rid} 的成绩属于目标题库，原始作答指纹不符或缺失。请核查原件，未写入评分。")
+            return 2
 
     # 普通补评和显式重评共用一条写入路径。成功拿到新成绩之前不改原结果。
     prior, paths, results = {}, {}, {}
     for fp in res_files:
         for row in _lines(fp):
             if not in_scope(row, count_skip=a.regrade):
+                if row.get("rid") in selected_rids and row.get("task_sha"):
+                    print(f"✘ rid={row['rid']} 含其他题目版本的成绩。请核查指纹，未写入评分。")
+                    return 2
                 continue
             rid = row.get("rid")
             if not rid:
@@ -476,8 +482,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
     # 修改成绩前核对关联的作答事实。避免一次重评把不同的验证状态或并发设置抹掉。
     latest = {rid: outcomes.latest_scores(scores) for rid, scores in results.items()}
     for rid, current in latest.items():
-        if rid in copies:
-            conflicts = outcomes.linked_conflicts(copies[rid], current)
+        if rid in att_by_rid:
+            accepted = catalog[att_by_rid[rid]["task_id"]]["accepted"]
+            conflicts = outcomes.linked_conflicts(copies[rid], current, accepted_shas=accepted)
         elif len(current) > 1:
             conflicts = outcomes.linked_conflicts(current)
         else:
@@ -489,7 +496,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     outdated = {rid for rid, current in latest.items()
                 if any(needs_grade(row) or (stale and provenance.digest(row) in stale) for row in current)}
     done = set() if a.regrade else latest.keys() - outdated
-    todo = {x["rid"]: x for x in atts if x["rid"] not in done}
+    todo = {rid: x for rid, x in att_by_rid.items() if rid not in done}
     legacy_ids = []
     missing_work_keep = []
     for rid, current in latest.items():
