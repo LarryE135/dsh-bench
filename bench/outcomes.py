@@ -73,12 +73,12 @@ def latest_scores(results):
 
 def timing_signature(row):
     """用相同口径比较并列记录的耗时，整数与等值浮点数视为相同。"""
-    def number(x):
+    def normalize_time(x):
+        if isinstance(x, (list, tuple)):
+            return [normalize_time(v) for v in x]
         return float(x) if type(x) in (int, float) else x
 
-    values = [row.get(key) for key in TIMING_KEYS]
-    return json.dumps([[number(x) for x in v] if isinstance(v, (list, tuple)) else number(v)
-                       for v in values], ensure_ascii=False, sort_keys=True)
+    return json.dumps([normalize_time(row.get(key)) for key in TIMING_KEYS], ensure_ascii=False, sort_keys=True)
 
 
 def execution_evidence(copies, current):
@@ -94,8 +94,10 @@ def execution_evidence(copies, current):
         elif values:
             evidence[key] = next(iter(values.values()))
     # 旧原件或旧成绩可能整组缺少计时字段。只在同类并列副本中把缺失与有值视为分歧。
-    timed = [r for group in (copies, current) for r in group
-             if len(group) > 1 or any(r.get(k) is not None for k in TIMING_KEYS)]
+    timed = []
+    for group in (copies, current):
+        if any(r.get(k) is not None for r in group for k in TIMING_KEYS):
+            timed.extend(group)
     walls = {timing_signature(r) for r in timed}
     for r in records:
         if r.get("timing_conflict"):

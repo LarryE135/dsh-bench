@@ -253,8 +253,11 @@ def test_known_concurrency_drift_blocks_inference_and_wall(tmp_path, monkeypatch
     assert pair['cost_n_items'] == 32 and pair['delta_pp'] == 0
 
 
-@pytest.mark.parametrize('conflict', ['concurrency', 'timing'])
-def test_regrade_preserves_inference_and_timing_exclusions(tmp_path, monkeypatch, conflict):
+@pytest.mark.parametrize('case, expected', [
+    ('concurrency', 0), ('timing', 31), ('different_windows', 31),
+    ('equivalent_windows', 32), ('untimed_originals', 32),
+])
+def test_regrade_preserves_inference_and_timing_exclusions(tmp_path, monkeypatch, case, expected):
     import grade_runs
 
     cfg, rows = dataset(tmp_path)
@@ -272,14 +275,21 @@ def test_regrade_preserves_inference_and_timing_exclusions(tmp_path, monkeypatch
         work.mkdir(parents=True)
         (work / 'ANSWER.txt').write_text('1', encoding='utf-8')
     usage = responses(rows)
-    if conflict == 'concurrency':
+    if case == 'concurrency':
         del rows[0]['max_parallel']
         _ledger(tmp_path / 'attempts_x.jsonl', [grade_runs._as_attempt(rows[0])])
         rows[0]['run_conditions'] = {'max_parallel': 2}
-    else:
+    elif case == 'timing':
         rows.append(dict(rows[0], wall_s=222))
+    elif case == 'untimed_originals':
+        original = grade_runs._as_attempt(rows[0])
+        del original['wall_s']
+        _ledger(tmp_path / 'attempts_x.jsonl', [original, original])
+    else:
+        rows[0]['attempt_windows'] = [[1, 3]]
+        end = 3.0 if case == 'equivalent_windows' else 4.0
+        rows.append(dict(rows[0], attempt_windows=[[1.0, end]]))
     before = report(tmp_path, cfg, rows, usage=usage)
-    expected = 0 if conflict == 'concurrency' else 31
     assert before['wall_n_items'] == expected
     monkeypatch.setattr(sys, 'argv', ['grade_runs', '--tasks', str(task.parent), '--runs', str(tmp_path),
                                      '--host', '--prefix', 'T0', '--regrade'])
@@ -291,7 +301,7 @@ def test_regrade_preserves_inference_and_timing_exclusions(tmp_path, monkeypatch
         pair = report(tmp_path, cfg, rest, frozen=frozen, usage=usage)
         assert pair['wall_n_items'] == expected and pair['cost_n_items'] == pair['n_items'] == 32
         assert pair['non_inferior'] == before['non_inferior']
-        check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), conflict == 'timing')
+        check_decision(pair, card(tmp_path, monkeypatch, frozen=frozen), case != 'concurrency')
 
 
 def test_unknown_concurrency_and_partial_shards_are_not_conflicts(tmp_path, monkeypatch):
