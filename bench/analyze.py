@@ -1608,6 +1608,7 @@ def main():
     L = []
     res = {arm: dict(vmap) for arm, vmap in VERSIONED.items()}
     baseline_notes = []
+    baseline_issues = []
     events_unavailable = set()
     baseline_recorded_info = None
     try:
@@ -1674,8 +1675,9 @@ def main():
             }
             report_data["meta"]["baseline_recorded_cost"] = baseline_recorded_info
         res[b_arm] = snap_v
-        if "excluded" not in snap_meta:
-            baseline_notes.append("旧基线未保留排除清单，无法确认未计分记录；请从原账本重新冻结。")
+        baseline_issues = _snap.inference_issues(snap_meta)
+        if baseline_issues:
+            baseline_notes.append("。".join(baseline_issues) + "。请从原始账本重新冻结基线。")
         # 审计 S-02：旧快照不带 events，基线的工具/裁切/压缩诊断不能显示成 0
         if snap_v and not snap_meta.get("events_saved") and not any(isinstance(r.get("events"), dict) for r in snap_v.values()):
             events_unavailable.add(b_arm)
@@ -2057,8 +2059,7 @@ def main():
                 issues.append("报告采用的非劣界与预定计划不同")
             if a.conf < .95 or a.min_items < MIN_NI_ITEMS or a.min_clusters < MIN_NI_CLUSTERS:
                 issues.append("放宽默认置信水平或最小样本门槛，仅供探索")
-            if a.baseline and "excluded" not in snap_meta:
-                issues.append("旧基线的排除记录未知")
+            issues.extend(baseline_issues)
             if issues:
                 design_notes.append(f"{arm} 对 {a.base}：" + "；".join(issues) + "。仅报告观测分差。")
             # 费用/token 只在「两臂都记到了完整账」的同版本题上比：漏记按 0 元入账会把比值拉偏（P0-6）

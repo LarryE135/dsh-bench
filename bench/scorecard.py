@@ -449,9 +449,11 @@ def main():
         score_conflicts = list(analyze.SCORE_CONFLICTS)
         evidence_conflicts = list(analyze.EVIDENCE_CONFLICTS)
         loaded = {arm: dict(vmap) for arm, vmap in analyze.VERSIONED.items()}
+        baseline_issues = []
         if a.baseline:
             import snapshot as _snap
             snap_meta, snap_v = _snap.load_snapshot_versioned(a.baseline, expected_arm=a.base)
+            baseline_issues = _snap.inference_issues(snap_meta)
             snap_v = analyze.scope_records(snap_v, scope)
             if not snap_v:
                 raise SystemExit("筛选后基线快照为空，请核对题库指纹、平台和批次")
@@ -501,8 +503,7 @@ def main():
             hosts_b = {r.get("host") or "unknown" for r in B.values()}
             if len(hosts_b - {"unknown"}) > 1:
                 single_issues.append("单臂记录混合了多个平台")
-            if a.baseline and "excluded" not in snap_meta:
-                single_issues.append("旧基线的排除记录未知")
+            single_issues.extend(baseline_issues)
             if single_issues:
                 design_blocks[a.base] = single_issues
                 notes.append(f"单臂 {a.base} 仅展示观测值，不给置信区间。" + "；".join(single_issues))
@@ -530,8 +531,7 @@ def main():
                 )
             if a.margin != config.get("margin", 5) or a.conf < .95:
                 issues.append("非劣界已更改或置信水平低于默认值")
-            if a.baseline and "excluded" not in snap_meta:
-                issues.append("旧基线的排除记录未知")
+            issues.extend(baseline_issues)
             if issues:
                 design_blocks[arm] = issues
                 notes.append(f"{arm} 对 {a.base} 仅展示观测值，不作配对推断。" + "；".join(issues))

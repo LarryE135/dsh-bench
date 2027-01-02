@@ -407,6 +407,59 @@ def _ledger(path, rows):
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
 
 
+def test_snapshot_keeps_low_trust_counts_without_grader_details(tmp_path):
+    cfg, rows = dataset(tmp_path)
+    base = [r for r in rows if r['arm'] == 'std']
+    base[0]['detail'] = {'high_trust': False, 'notes': 'private grader output'}
+    base[1]['role'] = 'diagnostic'
+    for frozen in (False, True):
+        pair = report(tmp_path, cfg, rows, frozen=frozen)
+        assert pair['n_items'] == 30 and '不下结论' in pair['non_inferior']
+        health = json.loads((tmp_path / 'report.json').read_bytes())['health']
+        h = next(r for r in health if r['arm'] == 'std')
+        assert h['low_trust'] == h['blocked'] == 2
+    assert 'private grader output' not in (tmp_path / 'snap.json').read_text(encoding='utf-8')
+
+
+def test_snapshot_distinguishes_empty_peer_list_from_missing_evidence(tmp_path):
+    cfg, rows = dataset(tmp_path)
+    _ledger(tmp_path / 'results_x.jsonl', [r for r in rows if r['arm'] == 'std'])
+    _ledger(tmp_path / 'usage_x.jsonl', responses(rows))
+    path = tmp_path / 'snap.json'
+    snap = snapshot.export_snapshot(str(tmp_path), 'std', path)
+    assert snap['stage_peers'] == [] and snap['n_stage_peers'] == 0
+    assert not snapshot.inference_issues(snap)
+    snap['n_stage_peers'] = False
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    with pytest.raises(SystemExit, match='阶段请求记录数'):
+        snapshot.load_snapshot_versioned(path)
+
+
+def test_legacy_snapshot_without_stage_evidence_is_descriptive(tmp_path, monkeypatch):
+    cfg, ab = dataset(tmp_path)
+    cfg['arms']['C'] = {}
+    plan = provenance.plan_stamp(cfg, [r['task_id'] for r in ab])
+    for row in ab:
+        row['plan'] = plan
+    b = [r for r in ab if r['arm'] == 'B']
+    c = [dict(r, arm='C', rid='C-' + r['rid']) for r in b]
+    usage = responses(ab + c) + [dict(tag=c[0]['rid'], status=503)] * 2
+    live = report(tmp_path, cfg, ab + c, frozen=True, usage=usage)
+    assert '2/98' in str(live['design_issues'])
+    # v1.5.0 已存排除清单，却没有同阶段其他臂的请求。仅带 B 回放会丢失 C 的失败。
+    path = tmp_path / 'snap.json'
+    snap = json.loads(path.read_bytes())
+    for key in ('stage_peers', 'n_stage_peers'):
+        del snap[key]
+    path.write_text(json.dumps(snap), encoding='utf-8')
+    pair = report(tmp_path, cfg, b, extra=('--baseline', str(path)))
+    assert pair['n_items'] == pair['cost_n_items'] == 32 and pair['delta_pp'] == 0
+    assert '原阶段请求证据' in str(pair['design_issues'])
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), False)
+    _ledger(tmp_path / 'results_x.jsonl', [])
+    assert 'std' in card(tmp_path, monkeypatch, frozen=True)['inference_suppressed_arms']
+
+
 @pytest.mark.parametrize('state', ['pending', 'grader_error', 'graded', 'clean', 'log_error'])
 def test_stage_includes_latest_third_arm_even_without_scores(tmp_path, monkeypatch, state):
     cfg, ab = dataset(tmp_path)

@@ -49,6 +49,10 @@ def _omission(row):
         info["leak_suspect"] = True
     if "grader_error" in (row.get("detail") or {}):
         info["detail"] = {"grader_error": True}
+    if row.get("role") == "diagnostic":
+        info["role"] = "diagnostic"
+    if (row.get("detail") or {}).get("high_trust") is False:
+        info.setdefault("detail", {})["high_trust"] = False
     return info
 
 
@@ -159,6 +163,16 @@ def load_snapshot(path):
     return snap, {(tid, rep): r for (tid, _, rep), r in records.items()}
 
 
+def inference_issues(snap):
+    """旧快照缺少的证据不能当成已核验的空清单。仍允许复核历史观测值。"""
+    issues = []
+    if "excluded" not in snap:
+        issues.append("旧基线的排除记录未知")
+    if "stage_peers" not in snap or "n_stage_peers" not in snap:
+        issues.append("旧基线缺少原阶段请求证据，无法核对各臂重试与记账失败")
+    return issues
+
+
 def load_snapshot_versioned(path, expected_arm=None):
     """按 (task_id, task_sha, rep) 加载快照记录，保留完整题目指纹。"""
     snap = json.load(open(path, encoding="utf-8"))
@@ -215,7 +229,8 @@ def load_snapshot_versioned(path, expected_arm=None):
             raise SystemExit(f"基线快照排除记录与其他记录重复：{key}")
         seen.add(key)
     peers = snap.get("stage_peers", [])
-    if not isinstance(peers, list) or snap.get("n_stage_peers", len(peers)) != len(peers):
+    if (not isinstance(peers, list) or type(snap.get("n_stage_peers", 0)) is not int
+            or snap.get("n_stage_peers", len(peers)) != len(peers)):
         raise SystemExit("基线快照阶段请求记录数与声明不符")
     for peer in peers:
         if (not isinstance(peer, dict) or peer.get("arm") == arm or peer.get("stage") not in ("stage1", "stage2")
