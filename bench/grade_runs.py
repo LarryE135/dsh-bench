@@ -220,7 +220,7 @@ def _needs_regrading(row):
             or row.get("grade_status") == "structural_only")
 
 
-_GRADE_FIELDS = ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node", "grading_id")
+_GRADE_FIELDS = ("pass", "frac", "detail", "graded_at", "graded_on", "grader_node", "grading_id", "task_sha_alias")
 
 
 def _as_attempt(row):
@@ -262,6 +262,7 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
               grader_version=None, image=None):
     """一条作答记录 → 一条结果记录（作答字段原样保留，补上 pass/frac/detail 和评分信息）。"""
     r = dict(att)
+    r.pop("task_sha_alias", None)
     r["graded_at"] = time.time(); r["grader_node"] = socket.gethostname()
     if att.get("graded") is False:  # 没真正跑过（被拦下 / 崩溃 / dry），不判分
         r["graded_on"] = _host() + ("+docker" if use_docker else "")
@@ -303,6 +304,9 @@ def grade_one(att, tasks_dir, runs_dir, use_docker=False, grader_cmd=None, catal
             )
     if info and att_sha:
         r["task_sha"] = info["sha"]
+        if att_sha != info["sha"]:
+            # 上面已按本地题库核验两端。无题库的预跑统计可据此认出同一次办公题迁移。
+            r["task_sha_alias"] = {"original": att_sha, "canonical": info["sha"]}
     if use_docker and _task_uses_external_cmd(tdir, grader_cmd=grader_cmd):
         raise ValueError(
             "不支持 --docker 与外部判分器（--grader-cmd / external_grader_cmd / external_cmd）混用："
@@ -488,7 +492,10 @@ def grade_directory(a, cfg, runs, grader_cmd):
     for rid, current in latest.items():
         if rid in att_by_rid:
             accepted = catalog[att_by_rid[rid]["task_id"]]["accepted"]
-            conflicts = outcomes.linked_conflicts(copies[rid], current, accepted_shas=accepted)
+            # 旧成绩缺指纹时与范围筛选一致，只有已核验且唯一的原件能补齐。显式的不同值仍须核验。
+            original_sha = att_by_rid[rid].get("task_sha")
+            linked = [r if r.get("task_sha") else dict(r, task_sha=original_sha) for r in current]
+            conflicts = outcomes.linked_conflicts(copies[rid], linked, accepted_shas=accepted)
         elif len(current) > 1:
             conflicts = outcomes.linked_conflicts(current)
         else:

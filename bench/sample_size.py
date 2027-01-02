@@ -76,6 +76,7 @@ if __name__ == "__main__":
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--pre", help="预跑目录（推荐，含待评作答），或只读指定成绩文件的 glob")
     ap.add_argument("--arm", help="--pre 中的基准臂")
+    ap.add_argument("--suite-dir", help="用原题库复核 --pre 中旧办公题的指纹别名")
     ap.add_argument("--experiment", help="--pre 中的实验标识")
     ap.add_argument("--time-scale", type=float, help="复核 --pre 编程题评分标识时采用的判分时限系数")
     source.add_argument("--calibration", help="使用校准选中的预跑成绩")
@@ -124,9 +125,10 @@ if __name__ == "__main__":
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import analyze, outcomes
             # 审计 S-16：与报告同一口径过滤（自检拦下 / 判分器报错 / 未判分不算），同一道题只用最新指纹
+            accepted = analyze.report_scope(tasks_dir=os.path.abspath(a.suite_dir)).accepted_shas if a.suite_dir else None
             with outcomes.grading_scale(a.time_scale):
                 d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(
-                    a.pre, arm=a.arm, experiment=a.experiment).items() if passes}
+                    a.pre, arm=a.arm, experiment=a.experiment, accepted_shas=accepted).items() if passes}
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
         if any(not isinstance(v, list) or not v or any(not isinstance(p, bool) for p in v) for v in d.values()):

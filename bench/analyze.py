@@ -119,11 +119,11 @@ def is_usable(r):
     return outcomes.usable(r)
 
 
-def pre_pass_rates(paths, arm=None, experiment=None):
+def pre_pass_rates(paths, arm=None, experiment=None, *, accepted_shas=None):
     """估计功效和权重前核对预跑输入。显式文件列表保留底层抢救完整行的旧接口。"""
     if isinstance(paths, (str, os.PathLike)) and os.path.isdir(paths):
         integrity.require_intact(paths)
-        source = outcomes.ledger_rows(paths)
+        source = outcomes.ledger_rows(paths, accepted_shas=accepted_shas, use_recorded_alias=True)
     else:
         files = paths
         if isinstance(paths, (str, os.PathLike)):
@@ -466,7 +466,8 @@ def report_scope(config=None, tasks_dir=None, suite=None, batch=None, platform=N
             return None
         return row
 
-    match.accepted_shas = {tid: accepted for tid, (_, accepted, _) in tasks.items() if len(accepted) > 1}
+    match.accepted_shas = ({tid: accepted for tid, (_, accepted, _) in tasks.items() if len(accepted) > 1}
+                           if tasks_dir else None)
     return match
 
 
@@ -721,11 +722,15 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
     filtered_hosts = defaultdict(list)
+    baseline_copies = defaultdict(list)
     # 代理日志只有 tag，没有实验或题目；筛选实验、平台或导出单臂快照前就要发现归属冲突。
     owners, ambiguous = {}, set()
     for r in outcomes.ledger_rows(runs, accepted_shas=getattr(scope, "accepted_shas", None)):
         outcomes.track_usage_owner(r, owners, ambiguous)
         selected_row = scope(r) if scope is not None else r
+        if frozen_records and r.get("arm") == baseline_arm and r.get("rid"):
+            # 即使原件的新指纹被题库筛掉，也要核对同一作答。合法别名先规范化。
+            baseline_copies[outcomes.attempt_key(r)].append(selected_row if selected_row is not None else r)
         if selected_row is not None and (not platform or (r.get("host") or "unknown") == platform):
             candidates.append(selected_row)
         elif r.get("rid"):
@@ -979,11 +984,27 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         r["usage_missing"] = (bool(r.get("usage_log_error")) or u is None or u.get("usage_ok_requests", 0) == 0
                               or u.get("usage_missing_requests", 0) > 0)
     if frozen_records:
-        # 仅关联相同实验、臂、题目版本、遍次、RID、tag 和计划。只有候选臂的目录直接使用快照。
-        local = {_request_key(row) for row in candidates if row.get("arm") == baseline_arm and row.get("rid")}
         for row in frozen_records.values():
+            local = outcomes.latest_scores(baseline_copies.get(outcomes.attempt_key(row), ()))
+            if not local:
+                continue
+            # 冻结的是成绩。同一次作答的原件和最新评分若有矛盾，不能因过滤现场基准臂而消失。
+            conflicts = set(row.get("design_conflicts", ()))
+            for peer in local:
+                conflicts.update(peer.get("design_conflicts", ()))
+                if task_version(peer) != task_version(row):
+                    conflicts.add("task_sha")
+                if request_quality.attempt_status(peer) != request_quality.attempt_status(row):
+                    conflicts.add("status")
+                if provenance.digest(peer.get("plan")) != provenance.digest(row.get("plan")):
+                    conflicts.add("plan")
+                if outcomes.usage_tag(peer) != outcomes.usage_tag(row):
+                    row["usage_conflict"] = True
+            if conflicts:
+                row["design_conflicts"] = sorted(conflicts)
+            # 只用实验、臂、题目版本、遍次、RID、tag 和计划完全相同的记录对账。
             tag = outcomes.usage_tag(row)
-            if not tag or _request_key(row) not in local:
+            if not tag or not any(_request_key(row) == _request_key(r) for r in local):
                 continue
             if tag in ambiguous:
                 row["usage_ambiguous"] = True

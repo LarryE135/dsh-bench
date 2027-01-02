@@ -355,7 +355,7 @@ def result_rows(path, stale=None):
         yield row
 
 
-def ledger_rows(runs, *, prefer_attempt=False, arm=None, accepted_shas=None):
+def ledger_rows(runs, *, prefer_attempt=False, arm=None, accepted_shas=None, use_recorded_alias=False):
     """同一作答：续跑以原始作答为准，汇总以评分为准。不同 rid 仍由调用者按题、遍和时间选最新。
 
     仅有 results 的即时评分和旧账本也能读取。仅有 attempts 的新作答必须遮住旧成绩，不能参与计分。
@@ -383,6 +383,12 @@ def ledger_rows(runs, *, prefer_attempt=False, arm=None, accepted_shas=None):
         fields = []
         if copies and current:
             accepted = (accepted_shas or {}).get(copies[0].get("task_id"), ())
+            if use_recorded_alias and accepted_shas is None:
+                raw, canonical = copies[0].get("task_sha"), current[0].get("task_sha")
+                alias = {"original": raw, "canonical": canonical}
+                if raw and canonical and all(r.get("task_sha") == canonical and r.get("task_sha_alias") == alias
+                                             for r in current):
+                    accepted = (raw, canonical)
             fields = linked_conflicts(copies, current, accepted_shas=accepted)
         if len(copies) > 1:
             raw_fields = attempt_conflicts(copies).get(attempt_key(copies[0]), ())

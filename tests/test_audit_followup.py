@@ -83,7 +83,7 @@ def test_office_migration_threshold_and_recovery(office, tmp_path):
     old = external_suite.task_fingerprint(task, str(office), legacy_grader="office_structural")
     current = external_suite.task_fingerprint(task, str(office))
     assert current != old
-    attempt = row("std", "O01", task_sha=old)
+    attempt = row("std", "O01", task_sha=old, unverified=False, resampled=0)
     work = tmp_path / "_logs" / attempt["rid"] / "work"
     work.mkdir(parents=True)
     rows(tmp_path / "attempts_std_r0.jsonl", [attempt])
@@ -99,9 +99,25 @@ def test_office_migration_threshold_and_recovery(office, tmp_path):
     analyze.load(tmp_path, analyze.PRICE_DEFAULT, scope=analyze.report_scope(tasks_dir=office.parent))
     assert not analyze.EVIDENCE_CONFLICTS
     assert analyze.VERSIONED["std"][("O01", current, 0)]["pass"]
+    expected = {"O01": (current, [True])}
+    assert analyze.pre_pass_rates(tmp_path) == expected
+    cli("sample_size.py", "--pre", tmp_path, "--sims", "2")
+    # 早期成绩没有迁移凭证。实际题库能复算时，功效估计和难度权重仍可读取。
+    old_result = read(f)
+    assert old_result.pop("task_sha_alias") == {"original": old, "canonical": current}
+    write(f, old_result)
+    with pytest.raises(SystemExit):
+        analyze.pre_pass_rates(tmp_path)
+    scope = analyze.report_scope(tasks_dir=office.parent)
+    assert analyze.pre_pass_rates(tmp_path, accepted_shas=scope.accepted_shas) == expected
+    cli("sample_size.py", "--pre", tmp_path, "--suite-dir", office.parent, "--sims", "2")
+    cli("scorecard.py", "--runs", tmp_path, "--suite-dir", office.parent, "--weighting", "difficulty",
+        "--pre", tmp_path, "--out", tmp_path / "card")
     rows(tmp_path / "attempts_std_r0.jsonl", [dict(attempt, task_sha="unrelated")])
     analyze.load(tmp_path, analyze.PRICE_DEFAULT, scope=analyze.report_scope(tasks_dir=office.parent))
     assert "task_sha" in analyze.EVIDENCE_CONFLICTS[0]["kinds"]
+    with pytest.raises(SystemExit):
+        analyze.pre_pass_rates(tmp_path, accepted_shas=scope.accepted_shas)
 
 
 @pytest.mark.parametrize("prefix", ["office-self-minutes-", "office-self-budget-"])

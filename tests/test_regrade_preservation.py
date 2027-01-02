@@ -263,6 +263,22 @@ def test_grade_checks_all_originals_for_a_selected_rid(tmp_path, monkeypatch, ca
         assert not list(tmp_path.glob("_regrade*"))
 
 
+@pytest.mark.parametrize("forced", [False, True])
+def test_verified_original_can_restore_missing_result_fingerprint(tmp_path, monkeypatch, forced):
+    task, dest, score, work = scored(tmp_path, True)
+    shutil.copytree(tmp_path / "answer", work)
+    sha = score.pop("task_sha")
+    score["grading_id"] = "obsolete"
+    dest.write_text(json.dumps(score) + "\n", encoding="utf-8")
+    args = ("--tasks", task.parent, "--runs", tmp_path, "--host")
+    if forced:
+        args += ("--legacy-unhashed", "include", "--regrade")
+    assert command(monkeypatch, grade_runs, *args) == 0
+    result = json.loads(dest.read_bytes())
+    assert result["task_sha"] == sha and result["pass"]
+    assert not outcomes.stale_scores(tmp_path)
+
+
 def test_identical_attempts_grade_once(tmp_path, monkeypatch):
     task, dest, _, work = scored(tmp_path, True)
     dest.unlink()

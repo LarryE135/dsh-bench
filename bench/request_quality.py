@@ -54,7 +54,7 @@ def stage_for(arm, row):
     return _stage(plan.get("schedule"), arm, row["rep"]) if isinstance(plan, dict) else None
 
 
-def _attempt_status(row):
+def attempt_status(row):
     if row.get("status") == "work_missing":
         return row.get("attempt_status")
     return row.get("status", "ok")
@@ -65,7 +65,7 @@ def model_unconfirmed(row, config):
     observed = set(row.get("served_models", ()))
     # 任何成功请求都应有模型名。没有成功响应的超时仍是有效失败样本。
     return (bool((row.get("usage") or {}).get("model_missing_requests"))
-            or (_attempt_status(row) == "ok" and not observed)
+            or (attempt_status(row) == "ok" and not observed)
             or len(observed) > 1 or (bool(expected and observed) and observed != {expected}))
 
 
@@ -81,7 +81,7 @@ def evidence(arm, row):
     # 旧快照可能只存成功响应的模型名。正常作答必须有成功响应，超时则仍记为失败样本。
     confirmed = requests > errors if "requests" in usage else bool(row.get("served_models"))
     models = set(row.get("served_models", ()))
-    status = _attempt_status(row)
+    status = attempt_status(row)
     return {
         "arm": arm, "task_id": row["task_id"], "task_sha": row.get("task_sha") or None, "rep": row["rep"],
         "host": row.get("host"), "ts": ts, "graded_at": graded_at,

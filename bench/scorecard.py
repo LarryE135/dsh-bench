@@ -579,7 +579,8 @@ def _report(ap, a, config):
     if a.weighting == "difficulty":
         import analyze
         # 审计 S-16：预跑成绩按报告同一口径过滤，并核对题目指纹；指纹对不上的题按权重 1 计并在报告注明
-        pre = analyze.pre_pass_rates(a.pre, arm=a.base, experiment=a.pre_experiment)
+        pre = analyze.pre_pass_rates(a.pre, arm=a.base, experiment=a.pre_experiment,
+                                     accepted_shas=scope.accepted_shas if external else None)
         if not pre:
             ap.error("--pre 中没有匹配的有效基准臂成绩")
         if use_versioned:

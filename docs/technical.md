@@ -102,6 +102,8 @@ runs/
 
 若编程题判分采用非默认时限，复核时请沿用原配置中的 `grade_time_scale`。独立执行 `calibrate.py` 或 `sample_size.py --pre` 时可传入同值的 `--time-scale`。不同判分时限产生的评分标识不能混用。
 
+旧办公清单题曾把判分器名称计入题目指纹。重评时会用原题库核对旧指纹和当前指纹，并在成绩的 `task_sha_alias` 中记录两者，原始答卷保持不变。若旧成绩已转为当前指纹却缺少该记录，可用 `python bench/sample_size.py --pre runs_pre --suite-dir <原题库目录>` 复算别名。用 `scorecard.py --weighting difficulty --pre runs_pre` 时也应带上原来的 `--suite-dir` 或含 `suite_dir` 的配置。无法证实的指纹差异会暂停功效估计和难度加权。
+
 `ts`、`graded_at` 和 `attempt_windows` 是用于对齐日志的系统时间。作答、排队、退避和代理耗时用单调时钟测量。`wall_s` 只记录最后一次尝试，`attempts_wall_s` 逐次记录，`queue_s` 和 `backoff_s` 另列。时钟倒序导致有效答卷与故障记录冲突时，不依靠时间戳自动重抽。
 
 代理按请求保存用量 JSON 和 `tag`、请求别名 `model`、服务端 `resp_model`、`dur_s`、`status`。报告和快照汇总为 `usage{hit,miss,write_5m,write_1h,out}`，并按 `pricing_cny_per_mtok` 或 `pricing_usd_per_mtok` 重算。可用 `cache_write_5m`、`cache_write_1h` 单独设价，缺省按普通输入计价。Anthropic 回包只有缓存写入总量时，按默认 5 分钟计入。旧快照已经合并过的普通输入和写入，需要从原始用量日志重新生成才能拆分。

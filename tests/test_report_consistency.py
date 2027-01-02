@@ -128,6 +128,41 @@ def test_legacy_peer_requires_live_confirmation_or_fresh_snapshot(tmp_path):
         assert not request_quality.stage_issues(selected, ["std"], peers=both)
 
 
+@pytest.mark.parametrize("change", [{"status": "timeout"}, {"task_sha": "other"}])
+@pytest.mark.parametrize("keep_score", [False, True])
+def test_frozen_baseline_cannot_hide_conflicting_original(tmp_path, monkeypatch, change, keep_score):
+    rows, usage = sample(tmp_path)
+    records = tmp_path / "results_data.jsonl"
+    ledger(records, rows)
+    ledger(tmp_path / "usage_data.jsonl", usage)
+    freeze(tmp_path)
+    if not keep_score:
+        ledger(records, rows[32:])
+    ledger(tmp_path / "attempts_std.jsonl", [dict(rows[0], **change)])
+    pair, card, _ = reports(tmp_path, monkeypatch, replay=True)
+    assert next(iter(change)) in str(pair["design_issues"])
+    assert pair["non_inferior"] != "是" and card["cost"]["B"]["value_index"] is None
+
+
+def test_frozen_peer_requires_evidence_for_an_ok_exit(tmp_path, monkeypatch):
+    rows, usage = sample(tmp_path, ("std", "B", "C"))
+    rows[-1]["status"] = "timeout"
+    records, requests = tmp_path / "results_data.jsonl", tmp_path / "usage_data.jsonl"
+    ledger(records, rows)
+    ledger(requests, usage[:-1])
+    snap = freeze(tmp_path)
+    ledger(records, rows[32:64])
+    ledger(requests, usage[32:64])
+    pair, _, _ = reports(tmp_path, monkeypatch, replay=True)
+    assert pair["non_inferior"] == "是"
+    peer = next(p for p in snap["stage_peers"] if p["tag"] == rows[-1]["tag"])
+    assert peer["attempt_status"] == "timeout" and not peer["requests"]
+    peer["attempt_status"] = "ok"
+    (tmp_path / "base.json").write_text(json.dumps(snap), encoding="utf8")
+    pair, card, _ = reports(tmp_path, monkeypatch, replay=True)
+    assert "成功响应" in str(pair["design_issues"]) and card["cost"]["B"]["value_index"] is None
+
+
 @pytest.mark.parametrize("case", ["extra", "marker", "unrelated", "no_baseline"])
 def test_replay_compares_exact_matching_baseline_usage(tmp_path, monkeypatch, case):
     rows, usage = sample(tmp_path)

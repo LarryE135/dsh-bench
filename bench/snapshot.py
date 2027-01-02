@@ -258,6 +258,12 @@ def load_snapshot_versioned(path, expected_arm=None):
                 or not all(analyze._nonnegative_number(peer.get(k)) and int(peer[k]) == peer[k]
                            for k in ("requests", "errors")) or peer["errors"] > peer["requests"]):
             raise SystemExit("基线快照含无效阶段请求记录")
+        # 回放时从原始计数和退出状态重新核对，缓存的否定标志不能覆盖相反证据。
+        succeeded = peer["requests"] > peer["errors"]
+        if peer.get("attempt_status") == "ok" and not succeeded:
+            peer["response_missing"] = True
+        if "model_unconfirmed" in peer and (succeeded or peer.get("attempt_status") == "ok") and not peer["served_model"]:
+            peer["model_unconfirmed"] = True
     # 旧版可能把未标记的诊断题写入成绩。先核验原始声明和摘要，再从可用记录中移出。
     if legacy:
         diagnostics = [k for k, r in ver_map.items() if outcomes.low_trust(r)]
