@@ -70,6 +70,8 @@ def design_power(design, margin, sims=2000, delta=0.0, seed=1, conf=.95):
 
 
 if __name__ == "__main__":
+    # 精简测试包按清单校验目录。导入 suites 等本地模块前禁止写入 __pycache__。
+    sys.dont_write_bytecode = True
     ap = argparse.ArgumentParser()
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--pre", help="预跑目录（推荐，含待评作答），或只读指定成绩文件的 glob")
