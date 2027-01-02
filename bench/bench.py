@@ -455,6 +455,13 @@ def boot_probe(cfg, arm, sdir):
         first = next((l.strip() for l in blob.splitlines() if any(k in l.lower() for k in bad)), "")
         return False, f"启动失败（{', '.join(bad)}）：{first[:300]}"
     if not docker:
+        if received.web_exposed:
+            import preset_fidelity
+            try:
+                if "tool-web" in preset_fidelity.common_disabled_tools(cfg):
+                    return False, "公共覆盖层禁用了 tool-web，但主请求仍提供 web_search 或 web_fetch"
+            except ValueError as exc:
+                return False, str(exc)
         if rc == 1 and received.is_set() and marker in blob:
             verified = f"（run_code / {shell}）" if shell else ""
             return True, f"已核实本机模型请求与离线响应{verified}，未转发上游"

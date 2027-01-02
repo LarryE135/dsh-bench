@@ -10,6 +10,26 @@ from urllib.parse import urlsplit
 import isolation
 
 
+def exposes_web_tools(req):
+    """识别直接工具及 PTC 方法。逐段读取解码后的声明，保留换行，不扫描用户题面。"""
+    tools = req.get("tools")
+    parts = [req.get("system")]
+    for tool in tools if isinstance(tools, list) else ():
+        if isinstance(tool, dict):
+            fn = tool.get("function") or tool
+            if isinstance(fn, dict):
+                if fn.get("name") in ("web_search", "web_fetch"):
+                    return True
+                parts.append(fn.get("description"))
+    parts.extend(msg.get("content") for msg in req.get("messages", ())
+                 if isinstance(msg, dict) and msg.get("role") in ("system", "developer"))
+    for part in parts:
+        texts = [p.get("text") for p in part if isinstance(p, dict)] if isinstance(part, list) else [part]
+        if any(isinstance(s, str) and re.search(r"\btools\.web_(?:search|fetch)\s*:?\s*\(", s) for s in texts):
+            return True
+    return False
+
+
 def matches_ptc_shell(req, shell):
     """在模型请求上核实 PTC SDK。只读系统指令，题面里的示例不算声明。"""
     shells = {"pwsh", "fl_bash", "bash"}
@@ -45,6 +65,7 @@ def endpoint(cfg, shell=None):
     prompt = "ok-" + secrets.token_hex(12)
     marker = "local-check-" + secrets.token_hex(12)
     received = threading.Event()
+    received.web_exposed = False
     prefix = spec["proxy_path_prefix"].rstrip("/")
     if spec["dsh_adapter"] == "llm-pi-ai":
         prefix += spec["api_base_path"].rstrip("/")
@@ -65,6 +86,8 @@ def endpoint(cfg, shell=None):
                              and isinstance(req.get("messages"), list)
                              and any(isinstance(m, dict) and m.get("role") == "user"
                                      and prompt in json.dumps(m.get("content")) for m in req["messages"]))
+                    if valid and exposes_web_tools(req):
+                        received.web_exposed = True
                     if valid and shell:
                         valid = matches_ptc_shell(req, shell)
             except (ValueError, OSError, RecursionError):

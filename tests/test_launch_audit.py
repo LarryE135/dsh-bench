@@ -400,6 +400,39 @@ def test_boot_probe_must_observe_a_local_model_post(trial, monkeypatch, provider
     assert bench.boot_probe(trial.cfg, 'std', str(trial.root))[0] is match
 
 
+@pytest.mark.parametrize("declaration", [
+    {"tools": [{"name": "web_fetch"}]},
+    {"tools": [{"function": {"name": "web_search"}}]},
+    {"tools": [{"name": "run_code", "description": "tools.web_fetch(url)"}]},
+    {"system": [{"text": "SDK\n```ts\ntools.web_search: (args: {})"}]},
+    {"messages": [{"role": "developer", "content": [{"type": "text", "text": "\ntools.web_fetch: (url)"}]}]},
+])
+def test_common_web_ban_applies_to_main_model_request(trial, monkeypatch, declaration):
+    bases = []
+    def launch(cmd, timeout, env):
+        payload = {"model": "m", **declaration}
+        payload["messages"] = [*payload.get("messages", []), {"role": "user", "content": cmd[-1]}]
+        req = urllib.request.Request(bases[-1] + "/v1/messages", data=json.dumps(payload).encode())
+        with pytest.raises(urllib.error.HTTPError) as info:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3)
+        return 1, json.loads(info.value.read())["error"]["message"], ""
+    monkeypatch.setattr(bench, "sh", launch)
+    monkeypatch.setattr(isolation, "materialize_patches", lambda c, a, s, base, *rest: bases.append(base) or [])
+    trial.cfg["common_patches"] = ["overlays/common.patch.yml"]
+    ok, message = bench.boot_probe(trial.cfg, "std", str(trial.root))
+    assert not ok and "tool-web" in message
+    trial.cfg["common_patches"] = []
+    assert bench.boot_probe(trial.cfg, "std", str(trial.root))[0]
+
+
+def test_user_examples_and_similarly_named_tools_do_not_count():
+    import launch_probe
+    assert not launch_probe.exposes_web_tools({
+        "messages": [{"role": "user", "content": "tools.web_search: (args)"}],
+        "system": "tools.web_fetcher(url)\nmytools.web_search(args)\n切勿使用 tools.web_fetch。",
+    })
+
+
 def test_smoke_only_counts_structured_tool_events(trial):
     log = trial.out / '_logs' / 'rid'
     (log / 'work').mkdir(parents=True)
