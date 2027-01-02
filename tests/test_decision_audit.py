@@ -8,7 +8,7 @@ import pytest
 
 B = Path(__file__).resolve().parents[1] / 'bench'
 sys.path.insert(0, str(B))
-import bench, external_suite, provenance, run_bench, scorecard, snapshot  # noqa: E402
+import analyze, bench, external_suite, provenance, run_bench, scorecard, snapshot  # noqa: E402
 
 
 def dataset(root, *, stop='stage1', repeats=1):
@@ -401,3 +401,166 @@ def test_single_arm_card_checks_observed_conditions(tmp_path, monkeypatch, fault
     sc = card(tmp_path, monkeypatch)
     assert 'std' in sc['inference_suppressed_arms']
     assert all(ci is None for ci in sc['result']['ci']['std'].values())
+
+
+def _ledger(path, rows):
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+
+
+@pytest.mark.parametrize('state', ['pending', 'grader_error', 'graded', 'clean', 'log_error'])
+def test_stage_includes_latest_third_arm_even_without_scores(tmp_path, monkeypatch, state):
+    cfg, ab = dataset(tmp_path)
+    cfg['arms']['C'] = {}
+    stamp = provenance.plan_stamp(cfg, [r['task_id'] for r in ab])
+    for r in ab:
+        r['plan'] = stamp
+    c = [dict(r, arm='C', rid='C-' + r['rid']) for r in ab if r['arm'] == 'B']
+    attempts = tmp_path / 'attempts_C_r0.jsonl'
+    # 一个被替换的故障和原答卷都在 attempts，补评不能把同一标签计两次。
+    old = dict(c[0], ts=0, status='provider_error', graded=False, rid='history')
+    _ledger(attempts, [old, *c])
+    usage = responses(ab + c) + [{'tag': 'history', 'status': 503}] * 100
+    if state == 'log_error':
+        _ledger(tmp_path / 'usage_x.jsonl.errors.jsonl', [{'tag': c[0]['rid'], 'status': 503}])
+    elif state != 'clean':
+        usage += [{'tag': c[0]['rid'], 'status': 503}] * 2
+    rows = list(ab)
+    if state == 'graded':
+        rows.extend(c)
+    elif state == 'grader_error':
+        rows.extend([dict(c[0], detail={'grader_error': 'offline'}), *c[1:]])
+    pair = report(tmp_path, cfg, rows, usage=usage, frozen=True)
+    sc = card(tmp_path, monkeypatch, frozen=True)
+    if state == 'grader_error':
+        # 评分卡另行核查全臂共同题，不能由覆盖不足的提示替代阶段错误率。
+        assert '2/98' in str(sc['design_issues']['B']) and '31/32' in str(sc['design_issues']['B'])
+        assert 'B' in sc['inference_suppressed_arms'] and sc['cost']['B']['value_index'] is None
+    else:
+        check_decision(pair, sc, state == 'clean')
+    assert pair['n_items'] == pair['wall_n_items'] == pair['cost_n_items'] == 32
+    health = json.loads((tmp_path / 'report.json').read_bytes())['health']
+    observed = next(x for x in health if x['arm'] == 'C')
+    assert observed['upstream_requests'] == (32 if state in ('clean', 'log_error') else 34)
+    if state not in ('clean', 'log_error'):
+        assert observed['upstream_errors'] == 2 and '2/98' in str(pair['design_issues'])
+    if state == 'log_error':
+        assert '写入失败' in str(pair['design_issues'])
+    # 离线回放只带 B 的账本。快照需恢复 C 的请求，不可重新计入 B 的同一作答。
+    attempts.unlink()
+    replay = report(tmp_path, cfg, [r for r in ab if r['arm'] == 'B'], extra=('--baseline', str(tmp_path / 'snap.json')))
+    assert replay['design_issues'] == pair['design_issues']
+    check_decision(replay, card(tmp_path, monkeypatch, frozen=True), state == 'clean')
+
+
+@pytest.mark.parametrize('mode', ['marker', 'recovered', 'shared_tag', 'tag_tie', 'old_marker', 'missing_tokens'])
+def test_usage_disputes_survive_snapshot_without_changing_score_denominator(tmp_path, monkeypatch, mode):
+    cfg, rows = dataset(tmp_path)
+    r = rows[0]
+    usage = responses(rows)
+    if mode in ('marker', 'old_marker'):
+        tag = r['rid'] if mode == 'marker' else 'unrelated'
+        _ledger(tmp_path / 'usage_main.jsonl.errors.jsonl', [dict(tag=tag, status=503)])
+    elif mode == 'recovered':
+        usage.append(dict(usage[0], log_write_failed='disk full'))
+    elif mode == 'shared_tag':
+        r.update(status='timeout')
+        rows.append(dict(r, rid='history', task_id='outside', tag=r['rid'], experiment={'id': 'old'}))
+    elif mode == 'tag_tie':
+        rows.append(dict(r, tag='other'))
+        usage.append(dict(usage[0], tag='other', input_tokens=1000000))
+    else:
+        del usage[0]['output_tokens']
+    accepted = mode in ('old_marker', 'missing_tokens')
+    pair = report(tmp_path, cfg, rows, usage=usage, frozen=True)
+    assert stage_ok(tmp_path, cfg, rows, monkeypatch) is accepted
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), accepted)
+    assert pair['n_items'] == 32 and pair['cost_n_items'] == (32 if mode == 'old_marker' else 31)
+    data = json.loads((tmp_path / 'report.json').read_bytes())
+    obs = next(x for x in data['overview'] if x['arm'] == 'std')
+    assert obs['usage_ok'] == pair['cost_n_items']
+    assert obs['requests'] == 32 + int(mode == 'recovered') - int(mode in ('shared_tag', 'tag_tie'))
+    if not accepted:
+        assert ('归属' if mode in ('shared_tag', 'tag_tie') else '写入失败') in str(pair['design_issues'])
+
+
+@pytest.mark.parametrize('key,change', [
+    ('max_parallel', {'max_parallel': 8}),
+    ('slots_per_arm', {'run_conditions': {'slots_per_arm': 1}}),
+    ('slot_shards', {'concurrency': {'slot_shards': 10}}),
+    ('unverified', {'unverified': True}), ('resampled', {'resampled': 1}),
+    ('experiment', {'experiment': {'id': 'test', 'environment_id': 'a'}}),
+    ('model', {'model': 'a'}), ('plan', {'plan': {}}), ('host', {'host': 'another'}),
+])
+def test_tied_latest_evidence_survives_freeze_in_either_order(tmp_path, monkeypatch, key, change):
+    cfg, rows = dataset(tmp_path)
+    for r in rows:
+        r.update(max_parallel=6, slots_per_arm=2, slot_shards=2)
+    usage = responses(rows)
+    rows.append(dict(rows[0], **change))
+    live = report(tmp_path, cfg, rows, usage=usage)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
+    frozen = report(tmp_path, cfg, rows[::-1], usage=usage, frozen=True)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
+    assert frozen['design_issues'] == live['design_issues'] and key in str(live['design_issues'])
+    check_decision(frozen, card(tmp_path, monkeypatch, frozen=True), False)
+    assert frozen['wall_n_items'] == (0 if key in ('max_parallel', 'slots_per_arm', 'slot_shards') else 32)
+    assert frozen['cost_n_items'] == frozen['n_items'] == 32
+    meta = json.loads((tmp_path / 'report.json').read_bytes())['meta']
+    assert key in meta['evidence_conflicts'][0]['kinds']
+
+
+def test_identical_latest_and_older_disputed_grade_do_not_poison_replay(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    for r in rows:
+        r.update(max_parallel=6, graded_at=5)
+    usage = responses(rows)
+    rows += [rows[0].copy(), dict(rows[0], active_shards=1),
+             dict(rows[0], graded_at=4, max_parallel=8, unverified=True, resampled=1)]
+    pair = report(tmp_path, cfg, rows, usage=usage, frozen=True)
+    assert stage_ok(tmp_path, cfg, rows, monkeypatch)
+    check_decision(pair, card(tmp_path, monkeypatch, frozen=True), True)
+    assert pair['wall_n_items'] == 32
+    assert not json.loads((tmp_path / 'report.json').read_bytes())['meta']['evidence_conflicts']
+
+
+@pytest.mark.parametrize('marker', [b'{"tag":', b'{}', b'{"tag": []}', b'{"tag":" "}'])
+def test_unattributed_error_marker_prevents_inference(tmp_path, monkeypatch, marker):
+    cfg, rows = dataset(tmp_path)
+    _ledger(tmp_path / 'results_x.jsonl', rows)
+    _ledger(tmp_path / 'usage_x.jsonl', responses(rows))
+    (tmp_path / 'usage_x.jsonl.errors.jsonl').write_bytes(marker)
+    assert not stage_ok(tmp_path, cfg, rows, monkeypatch)
+    analyze.load(tmp_path, analyze.PRICE_DEFAULT)
+    _, issues = analyze.comparison_conditions(analyze.VERSIONED)
+    assert '写入失败' in str(issues)
+    if marker == b'{"tag":':
+        # CLI 还会在读取损坏账本时提前拒绝。
+        with pytest.raises(SystemExit, match='损坏'):
+            snapshot.export_snapshot(str(tmp_path), 'std', tmp_path / 'snap.json')
+    else:
+        pair = report(tmp_path, cfg, rows, frozen=True)
+        sc = card(tmp_path, monkeypatch, frozen=True)
+        assert '不下结论' in pair['non_inferior'] and '写入失败' in str(pair['design_issues'])
+        assert 'B' in sc['inference_suppressed_arms'] and 'B' not in sc['cost']
+        assert pair['n_items'] == 32 and pair['cost_n_items'] == 0
+
+
+def test_replay_cannot_hide_retries_known_at_freeze(tmp_path, monkeypatch):
+    cfg, rows = dataset(tmp_path)
+    usage = responses(rows)
+    before = report(tmp_path, cfg, rows, usage=usage + [dict(tag=rows[1]['rid'], status=503)] * 2, frozen=True)
+    assert '2/66' in str(before['design_issues'])
+    replay = report(tmp_path, cfg, rows, usage=usage, extra=('--baseline', str(tmp_path / 'snap.json')))
+    check_decision(replay, card(tmp_path, monkeypatch, frozen=True), False)
+    assert '计数冲突' in str(replay['design_issues'])
+
+
+def test_platform_filter_does_not_resolve_same_answer_conflict(tmp_path):
+    cfg, rows = dataset(tmp_path)
+    usage = responses(rows)
+    rows.append(dict(rows[0], host='windows'))
+    pair = report(tmp_path, cfg, rows, usage=usage, extra=('--platform', 'linux'))
+    assert 'host' in str(pair['design_issues']) and '不下结论' in pair['non_inferior']
+    rows[-1].update(rid='independent')
+    pair = report(tmp_path, cfg, rows, usage=usage, extra=('--platform', 'linux'))
+    assert pair['non_inferior'] == '是'

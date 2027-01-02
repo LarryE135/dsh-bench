@@ -417,7 +417,7 @@ def main():
         ap.error("--conf 必须在 0 和 1 之间")
     if a.weighting == "difficulty" and not a.pre:
         ap.error("--weighting difficulty 需要 --pre <预跑结果目录>（用标准臂预跑的每题答对率算难度权重）")
-    import analyze, integrity, provenance
+    import analyze, integrity
     config = {} if a.demo else analyze.read_config(a.config)
     if a.base is None:
         a.base = config.get("base_arm") or "std"
@@ -461,6 +461,7 @@ def main():
                 notes.append(price_note)
                 print(price_note)
             loaded[a.base] = snap_v
+            evidence_conflicts.extend(analyze.conflict_info(r) for r in snap_v.values() if r.get("evidence_conflict"))
         loaded = {arm: rows for arm, rows in loaded.items() if rows}
         run_conditions, condition_notes = analyze.run_conditions(loaded)
         notes.extend(condition_notes)
@@ -478,12 +479,12 @@ def main():
         if len(models - {None}) > 1:
             raise SystemExit("评分卡包含多个模型，请分批生成")
         requested = analyze.requested_items(a.suite, a.batch, a.suite_dir, a.config)
-        plan = provenance.plan_stamp(config, requested)
         excluded = defaultdict(list)
         if a.baseline:
             excluded[a.base].extend(r for row in snap_meta.get("excluded", []) if (r := scope(row)) is not None)
         for row in analyze.EXCLUDED:
             excluded[row["arm"]].append(row)
+        stage_records = analyze.stage_context(loaded, excluded, snap_meta.get("stage_peers", []) if a.baseline else (), scope)
         family = analyze.comparison_arms(config, loaded, excluded, a.base)
         absent = family - set(loaded)
         if absent:
@@ -495,7 +496,7 @@ def main():
         elif len(loaded) == 1:
             import outcomes as _outcomes
             single_issues = _outcomes.quality_issues(B.values())
-            wall_issues, request_issues = analyze.comparison_conditions(loaded)
+            wall_issues, request_issues = analyze.comparison_conditions(loaded, stage_records=stage_records)
             single_issues.extend(wall_issues + request_issues)
             hosts_b = {r.get("host") or "unknown" for r in B.values()}
             if len(hosts_b - {"unknown"}) > 1:
@@ -519,7 +520,7 @@ def main():
                                                   a.baseline, excluded)
             hosts_a = {r.get("host") or "unknown" for r in A.values()}
             hosts_b = {r.get("host") or "unknown" for r in B.values()}
-            checks = analyze.comparison_conditions({arm: A, a.base: B}, pair_common, stage_records=loaded, plan=plan)
+            checks = analyze.comparison_conditions({arm: A, a.base: B}, pair_common, stage_records=stage_records)
             issues = analyze.design_issues(A, B, pair_common, requested, hosts_a, hosts_b,
                                            config, arm, a.base, a.baseline, excluded, checks=checks) + pair_gaps
             if len(common_set) < len(pair_common):

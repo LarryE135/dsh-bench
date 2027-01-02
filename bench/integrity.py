@@ -101,7 +101,8 @@ def maintenance_lock(runs):
 
 def damaged_ledgers(runs):
     """保守检查：损坏行的实验、臂和 tag 均不可知，不能将其当成没答过或没花钱。"""
-    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl", "_map.jsonl"):
+    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl", "_map.jsonl",
+                    "_regrade_failures.jsonl"):
         for fp in sorted(glob.glob(os.path.join(runs, pattern))):
             with open(fp, "rb") as f:
                 for n, raw in enumerate(f, 1):

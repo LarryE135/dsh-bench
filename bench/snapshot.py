@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import time
+from collections import defaultdict
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -26,7 +27,7 @@ ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-import analyze, integrity, outcomes  # noqa: E402
+import analyze, integrity, outcomes, request_quality  # noqa: E402
 
 
 def _suite_digest(records):
@@ -37,6 +38,13 @@ def _suite_digest(records):
 def _omission(row):
     """排除项只保存重新筛选和健康统计需要的字段，不保存日志、错误正文或答案。"""
     info = {k: row.get(k) for k in ("arm", "task_id", "task_sha", "rep", "host", "status", "grade_status")}
+    info["usage"] = {k: row["usage"][k] for k in ("requests", "upstream_errors", "incomplete_requests")
+                     if k in (row.get("usage") or {})}
+    for key in ("usage_log_error", "usage_ambiguous", "usage_conflict", "plan", "tag", "rid", "ts", "graded_at"):
+        if key in row:
+            info[key] = row[key]
+    if row.get("experiment"):
+        info["experiment"] = {"id": row["experiment"].get("id")}
     if row.get("leak_suspect"):
         info["leak_suspect"] = True
     if "grader_error" in (row.get("detail") or {}):
@@ -49,13 +57,16 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
     integrity.require_intact(runs_dir)
     price = analyze.load_price(cfg_path)
     scope = analyze.report_scope(cfg_path, tasks_dir, suite_name, batch, platform)
-    analyze.load(runs_dir, price, scope=lambda r: scope(r) if r.get("arm") == arm else None, experiment=experiment)
+    analyze.load(runs_dir, price, scope=scope, experiment=experiment, snapshot_arm=arm)
     filtered = analyze.VERSIONED.get(arm, {})
     if not filtered:
         raise SystemExit("过滤后没有任何可导出的基准记录")
 
-    provenance = next((r["experiment"] for r in filtered.values() if r.get("experiment")), None)
-    if any(r.get("experiment") and r["experiment"] != provenance for r in filtered.values()):
+    # 历史账本把并发放在 experiment 内。实值已逐行提到顶层，差异必须留给并发核对。
+    confirmed = [outcomes.experiment_metadata(r) for r in filtered.values()
+                 if r.get("experiment") and "experiment" not in r.get("design_conflicts", ())]
+    provenance = confirmed[0] if confirmed else None
+    if any(meta != provenance for meta in confirmed):
         raise SystemExit("无法冻结实验元数据不一致的基准臂")
 
     tids = sorted({k[0] for k in filtered})
@@ -68,7 +79,7 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "task_sha": sha,
             "model": r.get("model"),
             "served_models": r.get("served_models", []),
-            "experiment": r.get("experiment"),
+            "experiment": outcomes.experiment_metadata(r),
             "grading_id": r.get("grading_id"),
             "cluster": r.get("cluster"),
             "rep": rep,
@@ -89,7 +100,8 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             "graded_at": r.get("graded_at"),
             "graded_on": r.get("graded_on"),
             **{k: r[k] for k in ("unverified", "resampled", "attempts_wall_s", "queue_s", "backoff_s", "attempt_windows", "usage_conflict", "timing_conflict",
-                                   "usage_ambiguous", "plan", "multiple_answers") if k in r},
+                                   "usage_ambiguous", "usage_log_error", "tag", "plan", "multiple_answers", "score_conflict",
+                                   "design_conflicts", "concurrency_conflicts", "evidence_conflict") if k in r},
             "usage": r.get("usage") or {},
             "usage_missing": bool(r.get("usage_missing", False)),
             # 审计 S-02：事件级诊断（工具耗时、裁切返工、真实压缩）也要冻结，否则基线这几列在报告里全变成 0
@@ -98,7 +110,13 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
             **{k: r[k] for k in analyze.RUN_CONDITION_KEYS if r.get(k) is not None},
         })
 
-    omitted = [_omission(r) for r in analyze.EXCLUDED]
+    excluded = defaultdict(list)
+    for r in analyze.EXCLUDED:
+        excluded[r["arm"]].append(r)
+    omitted = [_omission(r) for r in excluded.get(arm, ())]
+    context = analyze.stage_context(analyze.VERSIONED, excluded)
+    peers = request_quality.stage_peers([r for r in context if r["arm"] == arm],
+                                        [r for r in context if r["arm"] != arm])
     # 只对已知值检查一致性；逐行的未知值不由快照头补齐。
     models = {r["model"] for r in compact if r["model"] is not None}
     if len(models) > 1:
@@ -112,6 +130,8 @@ def export_snapshot(runs_dir, arm, out_path, cfg_path=None, suite_name=None, pla
         "suite_sha256": _suite_digest(compact),
         "n_excluded": len(omitted),
         "excluded": omitted,
+        "stage_peers": peers,
+        "n_stage_peers": len(peers),
         "n_tasks": len(tids),
         "n_records": len(compact),
         "hosts": hosts,
@@ -175,7 +195,7 @@ def load_snapshot_versioned(path, expected_arm=None):
         if "excluded" not in snap or "n_excluded" not in snap:
             raise SystemExit("基线快照缺少排除记录清单")
     for key in ("model", "experiment"):
-        values = [r[key] for r in snap["records"] if r.get(key) is not None]
+        values = [r[key] for r in snap["records"] if r.get(key) is not None and key not in r.get("design_conflicts", ())]
         # 旧版混合已知/未知值时，头部可能为 null，仍应能读取描述数据。
         declared = snap.get(key)
         if declared is None and "suite_digest_kind" not in snap and values:
@@ -194,6 +214,19 @@ def load_snapshot_versioned(path, expected_arm=None):
         if key in seen:
             raise SystemExit(f"基线快照排除记录与其他记录重复：{key}")
         seen.add(key)
+    peers = snap.get("stage_peers", [])
+    if not isinstance(peers, list) or snap.get("n_stage_peers", len(peers)) != len(peers):
+        raise SystemExit("基线快照阶段请求记录数与声明不符")
+    for peer in peers:
+        if (not isinstance(peer, dict) or peer.get("arm") == arm or peer.get("stage") not in ("stage1", "stage2")
+                or not all(isinstance(peer.get(k), str) and peer[k] for k in ("arm", "task_id", "plan_id", "experiment_id"))
+                or not all(k in peer and (peer[k] is None or isinstance(peer[k], str)) for k in ("task_sha", "tag"))
+                or not all(peer.get(k) is None or analyze._nonnegative_number(peer[k]) for k in ("ts", "graded_at"))
+                or type(peer.get("rep")) is not int or peer["rep"] < 0
+                or not all(type(peer.get(k)) is bool for k in ("usage_log_error", "usage_ambiguous"))
+                or not all(analyze._nonnegative_number(peer.get(k)) and int(peer[k]) == peer[k]
+                           for k in ("requests", "errors")) or peer["errors"] > peer["requests"]):
+            raise SystemExit("基线快照含无效阶段请求记录")
     return snap, ver_map
 
 

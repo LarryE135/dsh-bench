@@ -44,7 +44,7 @@ def main():
     for entry in sorted(os.listdir(a.tasks)):
         tdir = os.path.join(a.tasks, entry)
         if os.path.isfile(os.path.join(tdir, "task.json")):
-            t = external_suite.load_task_dir(tdir)
+            t = external_suite.load_task_dir(tdir, include_calibration=True)
             tid = t["task_id"]
             if tid in tasks or tid in diagnostic:
                 ap.error(f"题号重复：{tid}")

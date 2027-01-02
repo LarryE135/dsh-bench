@@ -99,11 +99,14 @@ def _find_prompt(tdir):
     return None
 
 
-def load_task_dir(tdir, suite_label=None, grader_cmd=None):
+def load_task_dir(tdir, suite_label=None, grader_cmd=None, *, include_calibration=False):
     """把单个题目目录读成标准 task 字典；无法识别返回 None。"""
     tdir = os.path.abspath(tdir)
     if is_standard_task_dir(tdir):
         t = json.load(open(os.path.join(tdir, "task.json"), encoding="utf-8"))
+        # 原始角色只用于再次校准。不要把它交给判分器，也不要为此改动计入 grading_id 的判分器实现摘要。
+        if not include_calibration:
+            t.pop("calibration_role", None)
         t.setdefault("role", "main")
         t["_layout"] = "standard"
         t["_task_dir"] = tdir

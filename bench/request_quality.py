@@ -1,6 +1,7 @@
 """阶段对账和正式报告共用的上游请求口径。一次重试仍是一次请求。"""
 from collections import Counter
 
+import outcomes
 import provenance
 
 ERROR_LIMIT_PERCENT = 2
@@ -43,27 +44,86 @@ def _stage(row, arm):
     return None
 
 
-def stage_issues(records, compared_arms):
-    """仅合计本次入选答卷已归属的请求。不同实验或阶段之间不能互相稀释。"""
+def evidence(arm, row):
+    """供阶段对账和单臂快照共用的请求证据，不含其他臂的成绩或答卷。"""
+    usage = row.get("usage") or {}
+    ts, graded_at = outcomes.stamp(row)
+    return {
+        "arm": arm, "task_id": row["task_id"], "task_sha": row.get("task_sha") or None, "rep": row["rep"],
+        "host": row.get("host"), "ts": ts, "graded_at": graded_at,
+        "experiment_id": provenance.experiment_id(row), "stage": _stage(row, arm),
+        "plan_id": provenance.digest(row.get("plan")), "tag": outcomes.usage_tag(row),
+        "requests": usage.get("requests") or 0,
+        # 旧快照无错误时不写 upstream_errors，断开已包含在错误总数中。
+        "errors": usage.get("upstream_errors") or usage.get("incomplete_requests") or 0,
+        "usage_log_error": bool(row.get("usage_log_error")),
+        "usage_ambiguous": bool(row.get("usage_ambiguous") or row.get("usage_conflict")),
+    }
+
+
+def _group(entry):
+    return entry["experiment_id"], entry["stage"], entry["plan_id"]
+
+
+def _item(entry):
+    return entry["task_id"], entry["task_sha"]
+
+
+def stage_peers(selected, context):
+    """只纳入该对照涉及的实验、原计划、阶段和题目版本。"""
+    groups = {_group(r) for r in selected if r["stage"]}
+    items = {_item(r) for r in selected}
+    return [r for r in context if _group(r) in groups and _item(r) in items]
+
+
+def stage_issues(records, compared_arms, *, peers=()):
+    selected = [evidence(arm, row) for arm in compared_arms for row in records[arm]]
+    others = [evidence(arm, row) for arm, rows in records.items() if arm not in compared_arms for row in rows]
+    # 回放时同一格可能同时来自快照附带的请求和现场账本。只取最新一次作答；
+    # 补评没有产生新请求，同 tag 的记账故障也不能被一次补评消除。
+    cells = {}
+    for r in selected + stage_peers(selected, [*others, *peers]):
+        cell = _group(r), r["arm"], _item(r), r["rep"]
+        prev = cells.get(cell)
+        if prev is None:
+            cells[cell] = r
+            continue
+        if prev == r:
+            continue
+        latest, old = sorted((prev, r), key=outcomes.stamp, reverse=True)
+        if latest["tag"] == old["tag"]:
+            # 同一请求日志在冻结和现场对账之间不能无声丢失重试。计数矛盾时暂停，不能择一。
+            mismatch = (latest["requests"], latest["errors"]) != (old["requests"], old["errors"])
+            latest = dict(latest, usage_log_error=latest["usage_log_error"] or old["usage_log_error"] or mismatch,
+                          usage_ambiguous=latest["usage_ambiguous"] or old["usage_ambiguous"])
+        elif outcomes.stamp(latest) == outcomes.stamp(old):
+            latest = dict(latest, usage_ambiguous=True)
+        cells[cell] = latest
+
     requests, errors = Counter(), Counter()
-    involved = set()
-    for arm, rows in records.items():
-        for row in rows:
-            stage = _stage(row, arm)
-            if stage is None:
-                continue  # 旧账本不猜阶段，正式比较另行核对原计划和遍次。
-            key = provenance.experiment_id(row), stage
-            if arm in compared_arms:
-                involved.add(key)
-            usage = row.get("usage") or {}
-            requests[key] += usage.get("requests") or 0
-            # 旧快照无错误时不写 upstream_errors，断开已包含在错误总数中。
-            errors[key] += usage.get("upstream_errors") or usage.get("incomplete_requests") or 0
+    write_failed, ambiguous = set(), set()
+    tag_counts = Counter((_group(r), r["tag"]) for r in cells.values() if r["tag"])
+    for r in cells.values():
+        key = _group(r)
+        if r["usage_log_error"]:
+            write_failed.add(key)
+        if r["usage_ambiguous"] or tag_counts[key, r["tag"]] > 1:
+            ambiguous.add(key)
+            continue
+        if r["stage"]:
+            requests[key] += r["requests"]
+            errors[key] += r["errors"]
     issues = []
-    for exp, stage in sorted(involved):
-        total, failed = requests[exp, stage], errors[exp, stage]
+    for key in sorted(requests.keys() | write_failed | ambiguous, key=str):
+        exp, stage, _ = key
+        label = f"实验 {exp} 的 {stage or '未知阶段'}"
+        if key in write_failed:
+            issues.append(f"{label} 存在用量日志写入失败、补写或计数冲突，请求和费用尚未核实")
+        if key in ambiguous:
+            issues.append(f"{label} 存在用量标签冲突，无法确认请求归属")
+        total, failed = requests[key], errors[key]
         if not rate_ok(total, failed):
             detail = f"{failed:g}/{total:g} 次（{failed / total:.2%}）" if total else f"{failed:g} 次（总数未知）"
-            issues.append(f"实验 {exp} 的 {stage} 上游非 2xx 或中途断开 {detail}，"
+            issues.append(f"{label} 上游非 2xx 或中途断开 {detail}，"
                           f"未满足低于 {ERROR_LIMIT_PERCENT}% 的阶段要求")
     return issues

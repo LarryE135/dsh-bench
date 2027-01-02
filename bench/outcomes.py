@@ -1,5 +1,6 @@
 """作答状态与交付物评分分开：即时、延迟、重评和旧账本共用一个口径。"""
 import glob
+import json
 import os
 import re
 import sys
@@ -10,6 +11,34 @@ import suites
 
 
 FAILURE = re.compile(r"(?:timeout|exit-?\d+)\Z")
+CONCURRENCY_KEYS = ("max_parallel", "slots_per_arm", "slot_shards")
+
+
+def condition_values(row, key):
+    for src in (row, row.get("experiment"), row.get("run_conditions"), row.get("concurrency")):
+        if isinstance(src, dict) and src.get(key) not in (None, ""):
+            yield src[key]
+    yield from row.get("concurrency_conflicts", {}).get(key, ())
+
+
+def experiment_metadata(row):
+    # 并发也可能由顶层或其他字段提供。实际活跃分片数随剩余工作量变化。
+    value = row.get("experiment")
+    if isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in CONCURRENCY_KEYS and k != "active_shards"}
+    return value
+
+
+def tied_evidence(rows):
+    """并列最新记录中有争议的设计字段和全部已知并发值。不能让展示行的排序裁决证据。"""
+    def field(row, key):
+        value = experiment_metadata(row) if key == "experiment" else row.get(key)
+        return json.dumps(value, sort_keys=True, ensure_ascii=False)  # 区分 false 和 0
+
+    disputed = [key for key in ("experiment", "model", "plan", "host", "unverified", "resampled")
+                if len({field(r, key) for r in rows}) > 1]
+    conditions = {k: sorted({str(v) for r in rows for v in condition_values(r, k)}) for k in CONCURRENCY_KEYS}
+    return disputed, conditions
 
 
 def structural(row):
@@ -49,6 +78,9 @@ def quality_issues(rows):
     issues = []
     if any(r.get("multiple_answers") or r.get("score_conflict") for r in rows):
         issues.append("同一格有多份有效答卷或评分冲突，不能择取一次判定")
+    disputed = sorted({field for row in rows for field in row.get("design_conflicts", ())})
+    if disputed:
+        issues.append("同一格并列最新记录的证据冲突：" + "、".join(disputed))
     if any(r.get("unverified") is not False for r in rows):
         issues.append("存在未验证运行或验证状态未知")
     if any(type(r.get("resampled")) is not int or r["resampled"] != 0 for r in rows):
@@ -147,16 +179,33 @@ def attempt_key(row):
     return (provenance.experiment_id(row), row.get("arm"), row.get("task_id"), rep_key, row.get("rid"))
 
 
+def stale_scores(runs):
+    """失败账只挂起重评时已失效的原行。补评成功后的新评分不受旧故障影响。"""
+    return {r["stale_score"] for r in integrity.iter_jsonl(os.path.join(runs, "_regrade_failures.jsonl"))
+            if r.get("stale_score")}
+
+
+def result_rows(path, stale=None):
+    if stale is None:
+        stale = stale_scores(os.path.dirname(path))
+    for row in integrity.iter_jsonl(path):
+        if stale and provenance.digest(row) in stale:
+            row = {**row, "pass": None, "grade_status": "pending"}
+        yield row
+
+
 def ledger_rows(runs, *, prefer_attempt=False, arm=None):
     """同一作答：续跑以原始作答为准，汇总以评分为准。不同 rid 仍由调用者按题、遍和时间选最新。
 
     仅有 results 的即时评分和旧账本也能读取。仅有 attempts 的新作答必须遮住旧成绩，不能参与计分。
     """
     seen = set()
+    stale = stale_scores(runs)
     primary, secondary = ("attempts", "results") if prefer_attempt else ("results", "attempts")
     for kind in (primary, secondary):
         for path in sorted(glob.glob(os.path.join(runs, kind + "_*.jsonl"))):
-            for row in integrity.iter_jsonl(path):
+            rows = result_rows(path, stale) if kind == "results" else integrity.iter_jsonl(path)
+            for row in rows:
                 if arm is not None and row.get("arm") != arm:
                     continue
                 if row.get("rid"):

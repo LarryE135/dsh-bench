@@ -414,84 +414,78 @@ def grade_directory(a, cfg, runs, grader_cmd):
         else:
             skip_counts[reason] = skip_counts.get(reason, 0) + 1
 
-    att_rids = {x.get("rid") for x in atts}
-    if a.regrade:
-        # 先按所选套件指纹 + --prefix + --legacy-unhashed 精确确定重评范围，再备份并只替换范围内的成绩
-        regrade_skip = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
-        plan_writes = []
-        extra_atts = []
-        removed_count = 0
-        gid_changed = 0
-        missing_work_keep = []
-        for fp in res_files:
-            keep = []
-            fp_removed = 0
-            for raw, r in integrity.iter_jsonl_raw(fp):
-                if not isinstance(r, dict):
-                    keep.append(raw)
-                    continue
-                pref_ok = (not a.prefix) or any(r.get("task_id", "").startswith(p) for p in a.prefix)
-                in_scope, reason = _record_scope_status(r, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
-                hit = pref_ok and in_scope and selected(r)
-                if hit:
-                    want = expected_gid(r.get("task_id"))
-                    if want and r.get("grading_id") is not None and r.get("grading_id") != want:
-                        gid_changed += 1
-                if pref_ok and not in_scope:
-                    regrade_skip[reason] = regrade_skip.get(reason, 0) + 1
-                rid = r.get("rid")
-                if not hit:
-                    keep.append(raw)
-                    continue
-                # 缺归档的重评不能把当前有效成绩换成 work_missing。保留旧有效行，另记失败；
-                # 等归档恢复后再显式 --regrade。旧结果本来就没有有效分数时才走原替换流程。
-                rid0 = r.get("rid")
-                archive = os.path.join(runs, "_logs", str(rid0), "work") if rid0 else None
-                if rid0 and not os.path.isdir(archive) and outcomes.usable(r) and not needs_grade(r):
-                    missing_work_keep.append({"rid": rid0, "task_id": r.get("task_id"),
-                                              "reason": "work_missing", "at": time.time()})
-                    keep.append(raw)
-                    continue
-                if not rid or (rid not in att_rids and r.get("status") == "work_missing"):
-                    print(f"✘ {r.get('task_id')} 缺少原始作答标识或状态，请先恢复作答记录；未改动旧成绩。")
+    def in_scope(row):
+        if not selected(row) or (a.prefix and not any(row.get("task_id", "").startswith(p) for p in a.prefix)):
+            return False
+        return _record_scope_status(row, catalog, is_ext, a.legacy_unhashed, att_by_rid)[0]
+
+    # 普通补评和显式重评共用一条写入路径。成功拿到新成绩之前不改原结果。
+    latest, prior, paths = {}, {}, {}
+    for fp in res_files:
+        for row in _lines(fp):
+            if not in_scope(row):
+                continue
+            rid = row.get("rid")
+            if not rid:
+                if a.regrade:
+                    print(f"✘ {row.get('task_id')} 缺少原始作答标识，请先恢复作答记录；未改动旧成绩。")
                     return 2
-                if rid not in att_rids:
-                    # 即时判分没有 attempts。即使归档丢失，也必须备份旧分并保留原作答状态，
-                    # 由 grade_one 报 work_missing；恢复 work 后普通 grade 即可补评。
-                    extra_atts.append(_as_attempt(r))
-                    att_rids.add(rid)
-                fp_removed += 1
-            if fp_removed:
-                plan_writes.append((fp, keep))
-                removed_count += fp_removed
-        if incompatible(atts) or incompatible(extra_atts):
-            print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
+                continue
+            paths.setdefault(rid, set()).add(fp)
+            if outcomes.usable(row):
+                prior.setdefault(rid, []).append(row)
+            if rid not in latest or outcomes.stamp(row) >= outcomes.stamp(latest[rid]):
+                latest[rid] = row
+
+    stale = outcomes.stale_scores(runs)
+    outdated = {rid for rid, row in latest.items()
+                if needs_grade(row) or (stale and provenance.digest(row) in stale)}
+    done = set() if a.regrade else latest.keys() - outdated
+    todo = {x["rid"]: x for x in atts if x["rid"] not in done}
+    pending_legacy = []
+    missing_work_keep = []
+    for rid, row in latest.items():
+        if rid in done:
+            continue
+        if rid not in outdated and rid in prior and not os.path.isdir(os.path.join(runs, "_logs", rid, "work")):
+            # 强制重评同一版本而答卷已删，原判分仍有效，不必改写作答或备份。
+            missing_work_keep.append(rid)
+            todo.pop(rid, None)
+            continue
+        if rid in todo:
+            continue
+        if row.get("status") == "work_missing":
+            print(f"✘ {row.get('task_id')} 缺少原始作答状态，请从备份恢复作答记录后再评分。")
             return 2
-        if plan_writes:
-            bak = tempfile.mkdtemp(prefix=f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}_", dir=runs)
-            for fp in res_files:
-                shutil.copy(fp, bak)
-            if extra_atts:
-                _save_legacy_attempts(runs, extra_atts)
-                atts.extend(extra_atts)
-            for fp, keep in plan_writes:
-                integrity.rewrite_jsonl(fp, keep)
-            print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/（替换范围内 {removed_count} 条）")
-        if gid_changed:
-            print(f"重评提示：{gid_changed} 条旧结果的 grading_id 与当前题目/判分器/隐藏真值不一致（判分规则或金标已变化）")
-        if regrade_skip["sha_mismatch"] or regrade_skip["unhashed_skipped"]:
-            parts = []
-            if regrade_skip["sha_mismatch"]:
-                parts.append(f"指纹不同跳过 {regrade_skip['sha_mismatch']} 条")
-            if regrade_skip["unhashed_skipped"]:
-                parts.append(f"无指纹旧记录跳过 {regrade_skip['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
-            print("重评范围隔离：" + "；".join(parts))
-        if missing_work_keep:
-            # 单独的失败账，不改 results/attempts：当前有效版本继续参与报表，失败可审计。
-            for _failed in missing_work_keep:
-                integrity.append_jsonl(os.path.join(runs, "_regrade_failures.jsonl"), _failed)
-            for x in missing_work_keep:
-                print(f"  ! {x['task_id']}（rid={x['rid']}）找不到答卷归档，重评失败；保留原有效成绩，未写入 work_missing。")
+        todo[rid] = _as_attempt(row)
+        pending_legacy.append(todo[rid])
+    if incompatible(todo.values()):
+        print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
+        return 2
+
+    def record_failure(rid, reason):
+        failed = {"rid": rid, "task_id": latest[rid]["task_id"], "reason": reason, "at": time.time()}
+        # 旧口径不可继续计分。失效标记精确绑定旧结果，不能挡住恢复归档后的新评分。
+        for old in prior[rid]:
+            if rid in outdated:
+                failed["stale_score"] = provenance.digest(old)
+            integrity.append_jsonl(os.path.join(runs, "_regrade_failures.jsonl"), failed)
+
+    if missing_work_keep:
+        for rid in missing_work_keep:
+            record_failure(rid, "work_missing")
+        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
+    if outdated & prior.keys():
+        print(f"评分规则、判分环境或隐藏真值已变化（grading_id 等）：{len(outdated & prior.keys())} 份旧结果将按当前规则重评")
+
+    backup_paths = {fp for rid in todo if a.regrade or rid in prior for fp in paths.get(rid, ())}
+    if backup_paths:
+        bak = tempfile.mkdtemp(prefix=f"_regrade_backup_{time.strftime('%Y%m%d-%H%M%S')}_", dir=runs)
+        for fp in sorted(backup_paths):
+            shutil.copy(fp, bak)
+        print(f"旧结果已备份到 {os.path.relpath(bak, runs)}/")
+    if pending_legacy:
+        _save_legacy_attempts(runs, pending_legacy)
 
     if skip_counts["sha_mismatch"] or skip_counts["unhashed_skipped"]:
         parts = []
@@ -501,78 +495,39 @@ def grade_directory(a, cfg, runs, grader_cmd):
             parts.append(f"无指纹旧作答跳过 {skip_counts['unhashed_skipped']} 条（如需纳入请加 --legacy-unhashed include）")
         print("评分范围过滤：" + "；".join(parts))
 
-    latest = {}
-    retry_paths = {}
-    for fp in res_files:
-        for r in _lines(fp):
-            # work_missing 不占位：归档目录恢复后重新运行普通 grade 即可补评
-            if selected(r) and needs_grade(r):
-                retry_paths.setdefault(r.get("rid"), set()).add(fp)
-            rid = r.get("rid")
-            if rid and selected(r) and (rid not in latest or outcomes.stamp(r) >= outcomes.stamp(latest[rid])):
-                latest[rid] = r
-    done = {rid for rid, row in latest.items() if not needs_grade(row)}
-
-    if not a.regrade:
-        gid_stale = 0
-        for _rid, row in latest.items():
-            if (row.get("rid") in att_rids and selected(row) and row.get("graded") is not False
-                    and row.get("task_id") in catalog and not _needs_regrading(row)):
-                want = expected_gid(row.get("task_id"))
-                if want and row.get("grading_id") != want:
-                    gid_stale += 1
-        if gid_stale:
-            print(f"评分规则/隐藏真值已变化（grading_id 不一致）：{gid_stale} 条旧结果将按当前规则重评")
-
-    pending_legacy = []
-    if not a.regrade:
-        for rid, r in latest.items():
-            if rid in att_rids or rid in done:
-                continue
-            if a.prefix and not any(r["task_id"].startswith(p) for p in a.prefix):
-                continue
-            matched, _ = _record_scope_status(r, catalog, is_ext, a.legacy_unhashed, att_by_rid)
-            if not matched:
-                continue
-            if r.get("status") == "work_missing":
-                print(f"✘ {r.get('task_id')} 缺少原始作答状态，请从备份恢复作答记录后再评分。")
-                return 2
-            pending_legacy.append(_as_attempt(r))
-        atts.extend(pending_legacy)
-    todo = [x for x in atts if x.get("rid") not in done]
-    if incompatible(todo):
-        print("✘ 所选答卷包含需要在 Docker 中运行的外部判分器。外部判分请显式使用 --host。")
-        return 2
-    if pending_legacy:
-        _save_legacy_attempts(runs, pending_legacy)
     if not todo:
         print(f"{os.path.basename(runs)}：没有待评分的答卷。")
-        if a.regrade and missing_work_keep:
-            print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
-            return 1
-        return 0
+        return int(bool(missing_work_keep))
     print(f"{os.path.basename(runs)}：待评分 {len(todo)} 份（逐题串行，避免并行抢 CPU 让编程题超时）")
     n_pass = n_err = n_struct = 0; t0 = time.monotonic()
-    for i, x in enumerate(todo, 1):
+    for i, (rid, x) in enumerate(todo.items(), 1):
         try:
             r = grade_one(x, a.tasks, runs, use_docker=docker_for(x), grader_cmd=grader_cmd, catalog=catalog,
                           grader_version=cfg.get("external_grader_version"), image=a.image)
         except Exception as ex:  # 评分阶段的异常不影响作答记录，修好后再跑 grade 即可补评
-            print(f"  ✘ {x.get('task_id')} {x.get('rid')} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
-            n_err += 1; continue
+            if rid in prior:
+                record_failure(rid, "grader_exception")
+            print(f"  ✘ {x.get('task_id')} {rid} 评分异常：{type(ex).__name__}: {str(ex)[:150]}")
+            n_err += 1
+            continue
         n_struct += r.get("grade_status") == "structural_only"
         is_err = ("grader_error" in (r.get("detail") or {})
                   or (x.get("graded", True) is not False and r.get("grade_status") != "structural_only"
                       and (r.get("graded") is False or r.get("status") == "work_missing")))
+        if rid in prior and (is_err or not outcomes.usable(r)):
+            record_failure(rid, "work_missing" if r.get("status") == "work_missing" else "grader_error")
+            print(f"  ✘ {x['task_id']}（rid={rid}）重评失败，原成绩保留，详见 _regrade_failures.jsonl。")
+            n_err += 1
+            continue
         n_pass += bool(r["pass"]); n_err += int(is_err)
         fp = os.path.join(runs, f"results_{r['arm']}_r{r['rep']}.jsonl")
-        stale = retry_paths.get(r["rid"], set())
-        if fp in stale:
-            _replace_failed_results(fp, r["rid"], r, needs_grade=needs_grade)
+        old_paths = paths.get(rid, set())
+        if fp in old_paths:
+            _replace_failed_results(fp, rid, r, needs_grade=in_scope)
         else:
             integrity.append_jsonl(fp, r)
-        for old_path in stale - {fp}:
-            _replace_failed_results(old_path, r["rid"], needs_grade=needs_grade)
+        for old_path in old_paths - {fp}:
+            _replace_failed_results(old_path, rid, needs_grade=in_scope)
         if i % 25 == 0 or i == len(todo):
             print(f"  已评 {i}/{len(todo)}，对 {n_pass}，用时 {time.monotonic() - t0:.0f}s")
     if n_struct:
@@ -581,10 +536,7 @@ def grade_directory(a, cfg, runs, grader_cmd):
     if n_err:
         print(f"  注意：{n_err} 份判分器报错或答卷归档缺失（detail 里有 grader_error）。修好评分环境或恢复 _logs/<rid>/work 后重跑 grade。")
         return 1
-    if a.regrade and missing_work_keep:
-        print(f"  重评有 {len(missing_work_keep)} 份因答卷归档缺失失败；旧有效成绩已保留，详见 _regrade_failures.jsonl。")
-        return 1
-    return 0
+    return int(bool(missing_work_keep))
 
 
 if __name__ == "__main__":

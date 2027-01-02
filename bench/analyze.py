@@ -124,7 +124,7 @@ def pre_pass_rates(paths, arm=None, experiment=None):
         source = outcomes.ledger_rows(paths)
     else:
         files = [paths] if isinstance(paths, (str, os.PathLike)) else paths
-        source = (r for fp in files for r in integrity.iter_jsonl(fp))
+        source = (r for fp in files for r in outcomes.result_rows(fp))
     rows = [r for r in source if r.get("task_id") and (not arm or r.get("arm") in (None, arm))]
     selected = provenance.select_experiment([r for r in rows if r.get("status") != "dry"] or rows, experiment)
     rows = [r for r in rows if provenance.experiment_id(r) == selected]
@@ -287,6 +287,10 @@ def reprice_snapshot(snap_meta, snap_recs, price, cur_currency=None):
     n_missing_tokens = 0
     for k, r in snap_recs.items():
         nr = dict(r)
+        if nr.get("usage_conflict") or nr.get("usage_ambiguous"):
+            nr.update(usage={}, served_models=[], usage_missing=True)
+        if nr.get("usage_log_error"):
+            nr["usage_missing"] = True
         if not nr.get("usage_missing") and isinstance(nr.get("usage"), dict) and nr["usage"]:
             orig_u = nr["usage"]
             if _nonnegative_number(orig_u.get("cost")):
@@ -451,8 +455,12 @@ def scope_records(records, scope):
 
 
 def check_baseline_environment(current, baseline):
-    current_ids = {(r.get("experiment") or {}).get("environment_id") for m in current.values() for r in m.values()} - {None}
-    baseline_ids = {(r.get("experiment") or {}).get("environment_id") for r in baseline.values()} - {None}
+    # 并列冲突已有设计问题。展示行不能替整臂决定环境，也不能遮住其他记录的明确不一致。
+    def known(rows):
+        return {(r.get("experiment") or {}).get("environment_id") for r in rows
+                if "experiment" not in r.get("design_conflicts", ())} - {None}
+    current_ids = known(r for m in current.values() for r in m.values())
+    baseline_ids = known(baseline.values())
     if current_ids and baseline_ids and current_ids != baseline_ids:
         raise SystemExit("基线快照与当前记录的实验环境不同（供应商、运行时或公共设置），请为当前环境冻结基线。")
 
@@ -566,15 +574,20 @@ def comparison_arms(config, scores, excluded, base):
     return (set(scores) | set(excluded) | planned) - {base}
 
 
-def comparison_conditions(records, common=None, *, stage_records=None, plan=None):
+def stage_context(records, excluded, frozen=(), scope=None):
+    """评分和请求分别选样。现场账本有最新记录，单臂快照还可能带有原实验其他臂的请求。"""
+    entries = [request_quality.evidence(arm, r) for arm, rows in records.items() for r in rows.values()]
+    entries.extend(request_quality.evidence(arm, r) for arm, rows in excluded.items() for r in rows)
+    entries.extend(row for r in frozen if (row := scope(r) if scope else r) is not None)
+    return entries
+
+
+def comparison_conditions(records, common=None, *, stage_records=()):
     """并发只核对当前对照。请求门槛按阶段对账，计入同一计划同时参测的其余臂。"""
     selected = {name: [r for k, r in rows.items() if common is None or k[:2] in common]
                 for name, rows in records.items()}
     wall_issues = concurrency_issues(selected)
-    for name, rows in (stage_records or {}).items():
-        if name not in selected and name in plan["schedule"]:
-            selected[name] = [r for k, r in rows.items() if k[:2] in common and r.get("plan") == plan]
-    return wall_issues, request_quality.stage_issues(selected, compared_arms=records.keys())
+    return wall_issues, request_quality.stage_issues(selected, compared_arms=records.keys(), peers=stage_records)
 
 
 def design_issues(A, B, common, requested, hosts_a, hosts_b, config, arm, base, baseline, excluded, *, checks=None):
@@ -663,7 +676,11 @@ def pair_versioned(VA, VB):
     return common, sha_mismatches, len(keys_a - keys_b), len(keys_b - keys_a)
 
 
-def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=None):
+def conflict_info(row):
+    return {**{key: row.get(key) for key in ("arm", "task_id", "task_sha", "rep")}, **row["evidence_conflict"]}
+
+
+def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=None, *, snapshot_arm=None):
     EXCLUDED.clear()
     BLOCKED.clear()
     _SEEN.clear()
@@ -673,20 +690,23 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     res = defaultdict(dict)  # arm -> (task, rep) -> rec（兼容旧接口）
     latest_plain = {}  # (arm, task, rep) -> rec
     candidates = []
+    filtered_hosts = defaultdict(list)
     # 代理日志只有 tag，没有实验或题目；筛选实验、平台或导出单臂快照前就要发现归属冲突。
     owners, ambiguous = {}, set()
     for r in outcomes.ledger_rows(runs):
         outcomes.track_usage_owner(r, owners, ambiguous)
-        if platform and (r.get("host") or "unknown") != platform:
-            continue
-        r = scope(r) if scope is not None else r
-        if r is not None:
-            candidates.append(r)
+        selected_row = scope(r) if scope is not None else r
+        if selected_row is not None and (not platform or (r.get("host") or "unknown") == platform):
+            candidates.append(selected_row)
+        elif r.get("rid"):
+            filtered_hosts[outcomes.attempt_key(r), task_version(r)].append(r)
     live = [r for r in candidates if r.get("arm") != baseline_arm] if baseline_arm else candidates
     # 只有空跑记录的新实验不能抢占旧报告；同实验内仍先去重再排除（不能复活旧成绩）。
-    measured = [r for r in live if r.get("status") != "dry"]
-    selected = provenance.select_experiment(measured or live, experiment)
-    if experiment and live and not any(provenance.experiment_id(r) == selected for r in live):
+    # 冻结单臂时用该臂选实验，但仍要恢复同一实验参测各臂的请求。
+    target = [r for r in live if r.get("arm") == snapshot_arm] if snapshot_arm else live
+    measured = [r for r in target if r.get("status") != "dry"]
+    selected = provenance.select_experiment(measured or target, experiment)
+    if experiment and target and not any(provenance.experiment_id(r) == selected for r in target):
         raise SystemExit(f"在当前筛选范围找不到实验 {selected}")
     # 审计 S-11：先按 (臂, 题, 指纹, 第几遍) 取最新一条，再判断是否排除。
     # 反过来做的话，较新的 leak_blocked / grader_error / dry 记录被排除后，较旧的有效成绩会顶上来继续计分。
@@ -709,8 +729,6 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
         if prev is None or outcomes.stamp(r) > outcomes.stamp(prev):
             _SEEN[vkey] = r
     conflict_keys = set()
-    usage_conflict_keys = set()
-    timing_conflict_keys = set()
     canonical_row = lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
     def timing_signature(row):
         vals = []
@@ -722,9 +740,16 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                 v = float(v)
             vals.append(v)
         return json.dumps(vals, ensure_ascii=False, sort_keys=True)
-    for vkey, rs in tied.items():
+    # 平台筛选可以排除另一份答卷，不能把同一 RID 同戳副本的平台矛盾筛掉。
+    for vkey, row in _SEEN.items():
+        rs = tied.get(vkey, [row])
+        other_hosts = [r for r in filtered_hosts.get((outcomes.attempt_key(row), vkey[2]), ())
+                       if r.get("host") != row.get("host") and outcomes.stamp(r) == outcomes.stamp(row)]
+        if len(rs) == 1 and not other_hosts:
+            continue
         # 所有同戳并列都按整条记录稳定选取展示行，不能只在评分冲突时稳定。
-        _SEEN[vkey] = min(rs, key=canonical_row)
+        display = _SEEN[vkey] = dict(min(rs, key=canonical_row))
+        rs = rs + other_hosts
         sigs = set()
         for row in rs:
             nr = outcomes.normalize(row)
@@ -734,21 +759,37 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
             conflict_keys.add(vkey)
             SCORE_CONFLICTS.append({"arm": vkey[0], "task_id": vkey[1], "task_sha": vkey[2], "rep": vkey[3],
                                     "n_records": len(rs), "scores": sorted({str((row.get("pass"), row.get("frac"))) for row in rs})})
-        tags = sorted({str(outcomes.usage_tag(row)) for row in rs})
+        tags = {outcomes.usage_tag(row) for row in rs}
+        for flag in ("usage_ambiguous", "usage_log_error", "usage_conflict", "multiple_answers", "score_conflict"):
+            if any(row.get(flag) for row in rs):
+                display[flag] = True
         walls = sorted({timing_signature(row) for row in rs})
         kinds = []
         if len(tags) > 1:
-            usage_conflict_keys.add(vkey)
+            display["usage_conflict"] = True
             kinds.append("用量归属")
         if len(walls) > 1:
-            timing_conflict_keys.add(vkey)
+            display["timing_conflict"] = True
             kinds.append("耗时证据")
+        disputed, conditions = outcomes.tied_evidence(rs)
+        if disputed:
+            display["design_conflicts"] = disputed
+            kinds.extend(disputed)
+            for field in ("model", "unverified", "resampled"):
+                if field in disputed:
+                    display[field] = None
+        for key, values in conditions.items():
+            if len(values) > 1:
+                display.setdefault("concurrency_conflicts", {})[key] = values
+                kinds.append(key)
+            elif values and _condition_value(display, key) is None:
+                display[key] = next(_condition_value(row, key) for row in rs if _condition_value(row, key) is not None)
         if kinds:
-            EVIDENCE_CONFLICTS.append({"arm": vkey[0], "task_id": vkey[1], "task_sha": vkey[2], "rep": vkey[3],
-                                       "n_records": len(rs), "kinds": kinds, "usage_tags": tags,
-                                       "timing_evidence": walls})
+            display["evidence_conflict"] = {"n_records": len(rs), "kinds": kinds,
+                                            "usage_tags": sorted(map(str, tags)), "timing_evidence": walls}
+            EVIDENCE_CONFLICTS.append(conflict_info(display))
     for vkey, r in _SEEN.items():
-        r = outcomes.normalize(r)
+        r = _SEEN[vkey] = outcomes.normalize(r)
         if not is_usable(r):
             EXCLUDED.append(r)
             BLOCKED[r["arm"]] = BLOCKED.get(r["arm"], 0) + 1
@@ -756,15 +797,14 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                 SUPERSEDED[r["arm"]] = SUPERSEDED.get(r["arm"], 0) + 1
             continue
         if vkey in conflict_keys:
-            r = dict(r, multiple_answers=True, score_conflict=True)
+            r.update(multiple_answers=True, score_conflict=True)
         elif len(previously_usable[vkey]) > 1:
-            r = dict(r, multiple_answers=True)
-        if vkey in usage_conflict_keys:
-            r = dict(r, usage_conflict=True)
-        if vkey in timing_conflict_keys:
-            r = dict(r, timing_conflict=True)
+            r["multiple_answers"] = True
         # 快照只导出顶层运行条件。将旧账本嵌套记录中的并发实值也保留下来。
         for key in CONCURRENCY_KEYS:
+            values = sorted({str(v) for v in outcomes.condition_values(r, key)})
+            if len(values) > 1:
+                r.setdefault("concurrency_conflicts", {})[key] = values
             value = _condition_value(r, key)
             if value is not None:
                 r[key] = value
@@ -779,10 +819,20 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
     api_intervals = defaultdict(list)  # tag -> [(start, end)]，同一 tag 的 API 区间取并集
     served = defaultdict(set)  # 每个 tag 的成功请求服务端模型名
     accounting_errors = set()
+    unassigned_log_error = False
     for p in glob.glob(os.path.join(runs, "usage_*.jsonl")):
         marker = p.endswith(".errors.jsonl")
-        for u in integrity.iter_jsonl(p):  # usage 日志同样可能被杀在半行
-            if not u.get("tag") or u["tag"] in ambiguous:
+        for _, u in integrity.iter_jsonl_raw(p):  # 直接调用 load 也不能跳过残缺的故障标记。
+            if not isinstance(u, dict):
+                if marker:
+                    unassigned_log_error = True
+                continue
+            if not isinstance(u.get("tag"), str) or not u["tag"].strip():
+                # 无标签的记账故障无法证明只影响其他批次，也不算一次额外请求。
+                if marker or "log_write_failed" in u:
+                    unassigned_log_error = True
+                continue
+            if u["tag"] in ambiguous:
                 continue
             if marker or "log_write_failed" in u:
                 accounting_errors.add(u["tag"])
@@ -892,19 +942,22 @@ def load(runs, price, platform=None, scope=None, experiment=None, baseline_arm=N
                     comp += 1
             prev = cur; prev_attempt = attempt_idx
         m["compactions"] = float(comp)
-    for arm, vmap in VERSIONED.items():
+    # 请求属于作答。待评、评分故障等未计分记录也要对账，不能由补评增减阶段分母。
+    for r in _SEEN.values():
+        tag = outcomes.usage_tag(r)
+        if tag in ambiguous:
+            r["usage_ambiguous"] = True
+        if tag in accounting_errors or unassigned_log_error:
+            r["usage_log_error"] = True
+        if r.get("usage_conflict") or r.get("usage_ambiguous"):
+            tag = None  # 同戳有不同 tag 时，两边都不能作为该格的费用或响应证据。
+        u = use.get(tag)
+        r["served_models"] = sorted(served.get(tag, ()))
+        r["usage"] = reprice_usage(u, price) if u else {}
+        r["usage_missing"] = (bool(r.get("usage_log_error")) or u is None or u.get("usage_ok_requests", 0) == 0
+                              or u.get("usage_missing_requests", 0) > 0)
+    for vmap in VERSIONED.values():
         for r in vmap.values():
-            tag = outcomes.usage_tag(r)
-            if tag in ambiguous:
-                r["usage_ambiguous"] = True
-            u = use.get(tag)
-            # 代理没记到完整 token（含 2xx 缺输出/输入字段）≠ 花了 0 元：保留 requests/api_s，但标记 usage_missing 从费用比与成本图剔除
-            r["served_models"] = sorted(served.get(tag, ()))
-            r["usage"] = reprice_usage(u, price) if u else {}
-            if tag in accounting_errors:
-                r["usage_log_error"] = True
-            r["usage_missing"] = (tag in accounting_errors or u is None or u.get("usage_ok_requests", 0) == 0
-                                  or u.get("usage_missing_requests", 0) > 0)
             # v1.3：旧版结果记录（v1.1/v1.2）里没有 tool_stats 时，若 _logs/<rid>/ 还在则自动补算一次
             ev = r.get("events")
             if (not isinstance(ev, dict) or "event_read_errors" not in ev or ev["event_read_errors"]) and r.get("rid"):
@@ -1390,15 +1443,15 @@ MIN_NI_ITEMS = 30
 MIN_NI_CLUSTERS = 10
 
 # active_shards 随补题数变化，不能当作配置分片 slot_shards。
-CONCURRENCY_KEYS = ("max_parallel", "slots_per_arm", "slot_shards")
+CONCURRENCY_KEYS = outcomes.CONCURRENCY_KEYS
 RUN_CONDITION_KEYS = CONCURRENCY_KEYS + ("reasoning_effort",)
 REASONING_MISSING = "provider 默认档/未记录"
 
 
 def _condition_value(row, key):
-    for src in (row, row.get("experiment"), row.get("run_conditions"), row.get("concurrency")):
-        if isinstance(src, dict) and src.get(key) not in (None, ""):
-            return src[key]
+    value = next(outcomes.condition_values(row, key), None)
+    if value is not None:
+        return value
     if key == "reasoning_effort":
         # 运行链路（审计 R-19）落盘为 experiment.reasoning_effort（固定档位时才有值）、
         # experiment.reasoning_effort_mode（pinned / provider-default）、experiment.reasoning_effort_label（显示用）。
@@ -1415,7 +1468,7 @@ def concurrency_issues(records):
     """同臂内或跨臂任一配置出现多个已知值，整组墙钟失去可比性。"""
     issues = []
     for key in CONCURRENCY_KEYS:
-        by_arm = {arm: {str(v) for r in rows if (v := _condition_value(r, key)) is not None}
+        by_arm = {arm: {str(v) for r in rows for v in outcomes.condition_values(r, key)}
                   for arm, rows in records.items()}
         if len(set().union(*by_arm.values())) > 1:
             values = "、".join(f"{a}={'/'.join(sorted(v))}" for a, v in sorted(by_arm.items()) if v)
@@ -1431,7 +1484,8 @@ def run_conditions(res, config=None):
         unknown = []
         for key in RUN_CONDITION_KEYS:
             seen = [str(v) for r in rows.values() if (v := _condition_value(r, key)) is not None]
-            vals = set(seen)
+            vals = ({str(v) for r in rows.values() for v in outcomes.condition_values(r, key)}
+                    if key in CONCURRENCY_KEYS else set(seen))
             missing = len(rows) - len(seen)
             if key in CONCURRENCY_KEYS and missing:
                 unknown.append(f"{key} {missing}/{len(rows)} 条")
@@ -1640,6 +1694,8 @@ def main():
             excluded[row["arm"]].append(row)
     if a.baseline:
         excluded[a.base].extend(r for row in snap_meta.get("excluded", []) if (r := scope(row)) is not None)
+        EVIDENCE_CONFLICTS.extend(conflict_info(r) for r in res[a.base].values() if r.get("evidence_conflict"))
+    stage_records = stage_context(res, excluded, snap_meta.get("stage_peers", []) if a.baseline else (), scope)
     models = {r.get("model") for records in res.values() for r in records.values()}
     actual_model = next(iter(models)) if len(models) == 1 else None
     report_data["meta"]["model"] = actual_model
@@ -1742,6 +1798,12 @@ def main():
     report_data["meta"]["score_conflicts"] = list(SCORE_CONFLICTS)
     report_data["meta"]["evidence_conflicts"] = list(EVIDENCE_CONFLICTS)
     for conflict in EVIDENCE_CONFLICTS:
+        disputed = [key for key in conflict["kinds"] if key not in ("用量归属", "耗时证据")]
+        if disputed:
+            w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）"
+                 f"并列最新记录的证据冲突：{'、'.join(disputed)}，相关对照不作正式判定。")
+            report_data["meta"]["warnings"].append(w)
+            L.append(f"> ⚠ {w}\n")
         if "用量归属" in conflict["kinds"]:
             w = (f"臂 {conflict['arm']} 的 {conflict['task_id']}（第 {conflict['rep']} 遍）有 {conflict['n_records']} 条"
                  "同格、同时间戳且同成绩的记录，但用量 tag 不同（" + " / ".join(conflict["usage_tags"]) + "）；"
@@ -1784,9 +1846,10 @@ def main():
                            and r.get("grade_status") != "pending" for r in omitted),
         }
         # 上游错误率（审计 R-01）：用量日志里非 2xx 与中途断开（incomplete）的请求
-        hrow["upstream_requests"] = int(sum(float((r.get("usage") or {}).get("requests") or 0) for r in rs))
-        hrow["upstream_errors"] = int(sum(float((r.get("usage") or {}).get("upstream_errors") or 0) for r in rs))
-        hrow["upstream_incomplete"] = int(sum(float((r.get("usage") or {}).get("incomplete_requests") or 0) for r in rs))
+        requests = rs + omitted
+        hrow["upstream_requests"] = int(sum(float((r.get("usage") or {}).get("requests") or 0) for r in requests))
+        hrow["upstream_errors"] = int(sum(float((r.get("usage") or {}).get("upstream_errors") or 0) for r in requests))
+        hrow["upstream_incomplete"] = int(sum(float((r.get("usage") or {}).get("incomplete_requests") or 0) for r in requests))
         report_data["health"].append(hrow)
         L.append(f"| {arm} | {hrow['ok']} | {hrow['timeout']} | "
                  f"{hrow['exit_nonzero']} | {hrow['grader_error']} | "
@@ -1983,7 +2046,7 @@ def main():
                 )
             pa = per_item({k: v for k, v in A.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
             pb = per_item({k: v for k, v in B.items() if (k[0], k[1]) in common_set}, lambda r: r["pass"])
-            checks = comparison_conditions({arm: A, a.base: B}, common_set, stage_records=res, plan=plan)
+            checks = comparison_conditions({arm: A, a.base: B}, common_set, stage_records=stage_records)
             wall_issues, _ = checks
             issues = design_issues(A, B, common_set, requested, hosts[arm], hosts[a.base],
                                    config, arm, a.base, a.baseline, excluded, checks=checks)
