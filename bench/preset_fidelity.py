@@ -22,6 +22,7 @@
   python preset_fidelity.py --arm v3-5 --preset flash-lean-ptc-v3-5 --preset-file <presets/flash-lean-ptc-v3-5.patch.yml> --dump ...
 """
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -47,6 +48,13 @@ EXECUTORS = ("tool-executor-native", "tool-executor-ptc")
 REGISTRIES = ("tool-registry-native", "tool-registry-ptc")
 TOOL_ROWS = EXECUTORS + REGISTRIES
 RULE_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
+
+FLASH_PACKAGE = "dsh-flash-presets"
+FLASH_VERSION = "0.4.6-alpha2"
+FLASH_PRESETS = ("flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance")
+# Reviewed cordis.patch.yml from the published alpha2 package, UTF-8 with LF.
+# A new bundle needs a review of its insertions and changes to host rows.
+FLASH_PATCH_SHA256 = "c0bf4a70f47828f90b3b4b99317c2542702d4690c912db82b7daa0d886fb03bb"
 
 # 预设行 → headless 里的等价表达（不按同名行比）
 EQUIV = {
@@ -157,7 +165,7 @@ def _allow_entry(v):
     return str(v), None
 
 
-def split_rows(text):
+def split_rows(text, *, unique=()):
     """按列 0 的 "- id: " 切顶层行（注意：不能 strip 后再判，否则把缩进的子行也切了）。"""
     out, cur, buf = {}, None, []
     for ln in text.splitlines():
@@ -166,6 +174,8 @@ def split_rows(text):
             if cur is not None:
                 out[cur] = buf
             cur, buf = m.group(1), []
+            if cur in unique and cur in out:
+                raise ValueError(f"合成配置中 {cur} 出现多次，无法确定生效行")
         elif ln.strip().startswith("--- stderr"):
             break
         elif cur is not None:
@@ -181,6 +191,23 @@ def parse_entry(lines):
         return doc[0] if isinstance(doc, list) and doc else {}
     except Exception as ex:  # 解析不了就当成空行，交给上层报 mismatch
         return {"__parse_error__": str(ex)[:120]}
+
+
+def rule_numbers(suffix):
+    return re.findall(r"^[ \t]*([0-9]+)\. ", suffix, flags=re.M)
+
+
+def active_persona(rows):
+    """只读取当前 system-prompt。已注册的其他预设也包含完整规则文本。"""
+    if "system-prompt" not in rows:
+        return ""
+    row = parse_entry(rows["system-prompt"])
+    if "__parse_error__" in row or row.get("disabled", False) is not False:
+        raise ValueError("system-prompt 未启用或无法解析")
+    config = row.get("config", {})
+    if not isinstance(config, dict) or not isinstance(config.get("personaSuffix", ""), str):
+        raise ValueError("system-prompt.config.personaSuffix 必须是文本")
+    return config.get("personaSuffix", "")
 
 
 def eff_disabled(v, is_win=None):
@@ -277,7 +304,7 @@ def live_preset_digest(cfg, arms=None):
     items = []
     for arm, preset in targets:
         key = "preset-" + preset
-        if key in web_rows:
+        if key in web_rows and not uses_flash_bundle(arm_map[arm]):
             items.append([arm, preset, "builtin", provenance.digest(web_rows[key])])
             continue
         pf = find_preset_file(preset, cfg, arm)
@@ -337,6 +364,71 @@ def find_preset_file(preset_id, cfg=None, arm=None):
     if len(hits) > 1:
         raise SystemExit(f"profile {prof} 里有 {len(hits)} 份 {preset_id}.patch.yml，无法确定用哪一份：" + "；".join(hits[:3]))
     return hits[0] if hits else None
+
+
+def uses_flash_bundle(arm):
+    """The plugin declaration is part of the experiment identity. A preset alone grants no extra rows."""
+    plugins = arm.get("plugins") or []
+    return (arm.get("preset") in FLASH_PRESETS and isinstance(plugins, list) and len(plugins) == 1
+            and isinstance(plugins[0], str)
+            and (plugins[0] == f"{FLASH_PACKAGE}@{FLASH_VERSION}" or plugins[0].lower().endswith(".tgz")))
+
+
+def _same_config(a, b):
+    # In Python, True == 1. YAML distinguishes these settings.
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def flash_bundle_rows(cfg, arm, version):
+    """Read the reviewed bundle as YAML data. Never derive expected rows from the candidate dump."""
+    import isolation, leakcheck
+    spec = cfg["arms"][arm]
+    if not uses_flash_bundle(spec) or version_of(version) not in ("0.4.0-rc.2", "0.4.1-alpha.2"):
+        raise ValueError("Flash 组合包需要已核实的插件、预设和 DSH 版本")
+    profile = Path(isolation.dsh_home(cfg)) / "profiles" / isolation.profile_of(cfg, arm)
+    selected = spec["preset"]
+    source = find_preset_file(selected, cfg, arm)
+    if not source:
+        raise ValueError(f"当前 profile 未安装 {selected}")
+    package = Path(source).parents[1]
+
+    def read(path):
+        if leakcheck.is_link_like(str(path)):
+            raise ValueError(f"组合包元数据不能是链接：{path.name}")
+        return path.read_text(encoding="utf-8")
+
+    def obj(data, *keys):
+        for key in keys:
+            data = data.get(key) if isinstance(data, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    manifest = json.loads(read(profile / "package.json"))
+    bundles = obj(manifest, "dsh", "profile").get("bundles")
+    dependency = obj(manifest, "dependencies").get(FLASH_PACKAGE)
+    if (not isinstance(bundles, list) or bundles.count(FLASH_PACKAGE) != 1
+            or not isinstance(dependency, str) or not dependency):
+        raise ValueError("当前 profile 没有唯一注册 dsh-flash-presets")
+    meta = obj(json.loads(read(package / "package.json")))
+    if (meta.get("name") != FLASH_PACKAGE or meta.get("version") != FLASH_VERSION
+            or obj(meta, "dsh", "bundle").get("patch") != "cordis.patch.yml"):
+        raise ValueError(f"需要已核实的 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包")
+    patch = read(package / "cordis.patch.yml")
+    if hashlib.sha256(patch.encode("utf-8")).hexdigest() != FLASH_PATCH_SHA256:
+        raise ValueError("Flash 组合包补丁与已核实版本不一致")
+    expected = {}
+    for block in yaml.load(patch, Loader=L):
+        if "insert" in block:
+            for row in block["insert"]:
+                expected[row["id"]] = row
+        else:
+            # The three existing host rows have no other settings on either audited host.
+            rid = block["id"]
+            expected[rid] = {"name": "@deepseek-ai/dsh-" + rid, **block}
+    expected["session-log-deepseek"]["config"] = {"enabled": False}  # common.patch.yml
+    preset = yaml.load(read(Path(source)), Loader=L)
+    if not _same_config(preset, [{"insert": [expected["preset-" + selected]]}]):
+        raise ValueError(f"组合包注册行与 {selected} 预设文件不一致")
+    return expected
 
 
 def preset_rows(preset_id, presets_text, preset_file, cfg=None, arm=None):
@@ -535,8 +627,10 @@ def _headless_control_rows(preset, dsh_version, factory):
 
 
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None,
-            dsh_version=None, *, factory=None, headless_control=None):
-    drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
+            dsh_version=None, *, factory=None, headless_control=None, bundle_rows=None):
+    bundle_rows = bundle_rows or {}
+    rows = split_rows(dump_text, unique={"system-prompt", *bundle_rows})
+    drows = {rid: parse_entry(lines) for rid, lines in rows.items()}
     control_rows = (_headless_control_rows(headless_control, dsh_version, factory)
                     if headless_control is not None else {})
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
@@ -566,7 +660,17 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             left = [m for k, m in diffs if not (rid in allow and keys is not None and k in keys)]
             buckets["mismatch"].append((rid, "; ".join(left)[:240]))
 
+    # Compare all bundle insertions and host overrides, including disabled rows and
+    # tool-skill, whose bare preset declaration is refined by the package.
+    for rid, expected in bundle_rows.items():
+        if rid not in drows or not _same_config(dict(drows[rid], id=rid), expected):
+            buckets["mismatch"].append((rid, "组合包要求的行缺失或名称、启用状态、配置不一致"))
+        else:
+            buckets["aligned"].append((rid, f"与 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包一致"))
+
     for rid, pr in prows.items():
+        if rid in bundle_rows:
+            continue
         if rid in EQUIV:
             if rid == "persona":
                 suffix = (pr.get("config") or {}).get("suffix")
@@ -625,7 +729,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         if bad_persona:
             buckets["mismatch"].append(("persona", "；".join(bad_persona)))
     for rid, dr in drows.items():
-        if rid in prows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
+        if rid in prows or rid in bundle_rows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
             continue
         if eff_disabled(dr.get("disabled"), is_win) is True:
             buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
@@ -638,7 +742,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                 base = dict(base, config={**(base.get("config") or {}), "enabled": False})
                 reason = "公共覆盖层已关闭会话日志上传，其余设置与出厂一致"
             # 避免把数值 0 与 YAML false 当作相同配置。
-            if json.dumps(dr, sort_keys=True) == json.dumps(base, sort_keys=True):
+            if _same_config(dr, base):
                 buckets["aligned"].append((rid, reason))
                 continue
         buckets["mismatch"].append((rid, "合成配置多出预设没有的启用行（headless base/覆盖层带来的配置漂移）"))
@@ -683,16 +787,26 @@ def main():
     except PolicyError as ex:
         print(f"放行表：{ex}")
         return 2
-    text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
-    prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
     try:
+        arm = (cfg.get("arms") or {}).get(a.arm) or {}
+        bundle = None
+        if not a.preset_file and uses_flash_bundle(arm):
+            if a.preset != arm["preset"]:
+                raise ValueError("待验证预设与组合包实验臂不一致")
+            bundle = flash_bundle_rows(cfg, a.arm, ver)
+            plugins = bundle["preset-" + a.preset]["config"]["plugins"]
+            prows = {r["id"]: r for r in flat(plugins)}
+        else:
+            text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
+            prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
         # 离线传入预设文件时可能没有 DSH，仍然严格拒绝未经核实的额外启用行。
         factory = None if a.preset_file else factory_headless_rows(cfg)
-        expect = ((cfg.get("arms") or {}).get(a.arm) or {}).get("expect") or {}
+        expect = arm.get("expect") or {}
         control = a.preset if expect.get("headlessControl") is True else None
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
-                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory, headless_control=control)
-    except ValueError as ex:
+                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory, headless_control=control,
+                          bundle_rows=bundle)
+    except (ValueError, OSError, yaml.YAMLError) as ex:
         print(f"预设解析失败：{ex}")
         return 2
     lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}",

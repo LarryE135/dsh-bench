@@ -77,6 +77,10 @@ python tools/preset_to_overlay.py \
 
 **三臂模板需要先准备覆盖层。** `overlays/lean-v3-5.patch.yml` 不随包提供。请从与你要安装的插件版本一致的预设文件生成它，核对 `--print-expect` 输出和 `toolsAny` / `toolsNone`。即使使用 `--config configs/…`，覆盖层的相对路径也从项目根目录解析。
 
+**模板的 Flash 臂测量完整组合包。** `plugins` 声明安装 `dsh-flash-presets@0.4.6-alpha2`，也可填同版本的本地 `.tgz` 绝对路径。仅支持上述两个已复核宿主上的 Lean 和 Balance。安装来源、实际包内容和覆盖层计入实验标识。常规预设对比只检查预设本身，不能用它证明完整安装已经通过。
+
+规则检查只读取生效的 `system-prompt.config.personaSuffix`。Lean 应为 13 条，Balance 应为 4 条。注册列表里的两份预设定义不计入规则数。组合包保真检查还会核对当前 profile 的注册、插件版本、预设文件和已复核的 `cordis.patch.yml` 摘要。两个注册预设、Flash、fl-bash、技能目录描述长度 60 和两处停用设置都要与声明一致。升级组合包时须复核新补丁和宿主，再更新 `bench/preset_fidelity.py` 中的版本和补丁摘要。变更后重新运行 `setup` 和 `smoke --plan`。
+
 `configs/plugin-ab.example.json` 比较同一宿主的三个 headless 配置。DSH 0.4.0-rc.2 和 0.4.1-alpha.2 默认启用的工具入口不同，两个对照臂会显式指定入口。仅这两臂启用 `expect.headlessControl`，保真检查逐项列出出厂 headless 比 Web 预设缺少的组件。已核对的差异涉及进度提示、文档、Cordis 和电脑操作工具，具体清单随宿主与预设而变。只有 Web 条目与核对样本完全一致、同版出厂 headless 也缺少该项时，才接受对应差异。未知版本须先复核。这个设置会改变实验标识，不用于 Flash 臂或默认两臂配置。
 
 场景配置模板见 `configs/official-deepseek.example.json`（官方 API）、`configs/plugin-ab.example.json`（三臂插件对照）、`configs/openai-compatible.example.json`（OpenAI 兼容跨模型评测）与 `configs/anthropic.example.json`（Anthropic Messages 跨模型评测），可用 `./run.sh --config configs/plugin-ab.example.json doctor` 直接指定。

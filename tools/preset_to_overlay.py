@@ -19,7 +19,6 @@
 import argparse
 import json
 import os
-import re
 import sys
 
 for _s in (sys.stdout, sys.stderr):
@@ -75,7 +74,7 @@ def translate_preset(prows, dsh_version=None):
             sp_cfg = {}
             if suffix is not None:
                 sp_cfg["personaSuffix"] = suffix
-                n_rules = len(re.findall(r"^\s*[0-9]+\. ", suffix, flags=re.M))
+                n_rules = len(pf.rule_numbers(suffix))
                 for mk in pf.RULE_MARKERS:
                     if mk in suffix:
                         marker = mk

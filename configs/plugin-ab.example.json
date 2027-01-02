@@ -1,5 +1,5 @@
 {
-  "_说明": "DSH 0.4 三臂插件对照模板（std、ptc、dsh-flash-presets lean-v3.5）。先用 tools/preset_to_overlay.py 按实际 DSH 版本生成 overlays/lean-v3-5.patch.yml，确认 setup 通过后再比较。",
+  "_说明": "DSH 0.4.0-rc.2 / 0.4.1-alpha.2 三臂对照（std、ptc、完整安装 dsh-flash-presets 0.4.6-alpha2 的 Lean v3.5）。用 tools/preset_to_overlay.py 按实际 DSH 版本生成 overlays/lean-v3-5.patch.yml，确认 setup 和 smoke --plan 通过后再比较。",
   "base_arm": "std",
   "model": "deepseek-flash",
   "llm_provider": "deepseek",

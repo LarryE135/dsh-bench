@@ -364,24 +364,6 @@ def dump_config(cfg, arm, sdir):
     return sh(cmd, timeout=300, env=isolation.clean_env(cfg, isolation.dsh_home(cfg), leakcheck.RX))
 
 
-def row_block(text, rid):
-    """从 --dump-config 文本里截出某一行的块（到下一个 "- id: " 为止）。"""
-    lines = text.splitlines(); start = None
-    for i, ln in enumerate(lines):
-        if ln.strip() == f"- id: {rid}":
-            start = i; break
-    if start is None:
-        return None
-    out = [lines[start].strip()]
-    for ln in lines[start + 1:]:
-        if ln.strip().startswith("- id: "):
-            break
-        if ln.strip() and not ln.startswith(" "):
-            break
-        out.append(ln.rstrip())
-    return "\n".join(out)
-
-
 def ptc_on(text):
     """金丝雀与预设保真检查按同一套工具入口判断。"""
     import preset_fidelity
@@ -397,23 +379,29 @@ def canary(cfg, arm, text, profile_pkg=""):
     v = cfg["arms"][arm]; ex = v.get("expect", {}); checks = []
     marker = ex.get("marker"); want_rules = ex.get("rules", 0)
     import preset_fidelity
-    seen = {m: (m in text) for m in preset_fidelity.RULE_MARKERS}
-    n_rules = len(re.findall(r"^\s+[0-9]+\. ", text, flags=re.M))
+    try:
+        rows = preset_fidelity.split_rows(text, unique={"system-prompt"})
+        suffix = preset_fidelity.active_persona(rows)
+    except ValueError as exc:
+        return [(False, str(exc))]
+    markers = [m for m in preset_fidelity.RULE_MARKERS if m in suffix]
+    numbers = preset_fidelity.rule_numbers(suffix)
+    n_rules = len(numbers)
     if want_rules:
-        ok = bool(marker) and seen.get(marker, False) and n_rules == want_rules
+        ordered = all(s == str(i) for i, s in enumerate(numbers, 1))
+        ok = markers == [marker] and n_rules == want_rules and ordered
         checks.append((ok, f"规则「{marker}」应有 {want_rules} 条（实际 {n_rules} 条，"
-                           f"{'命中' if marker and seen.get(marker) else '未命中'}）"))
+                           f"标记 {', '.join(markers) or '无'}{'，编号不连续' if not ordered else ''}）"))
     else:
-        hit = [m for m, found in seen.items() if found]
-        checks.append((not hit, "不应有任何 persona 规则（实际命中：" + (", ".join(hit) or "无") + "）"))
+        checks.append((not markers and not numbers, f"不应有任何 persona 规则（实际 {n_rules} 条，标记 {', '.join(markers) or '无'}）"))
     if "ptc" in ex:
         checks.append((ptc_on(text) == bool(ex["ptc"]), "工具面是 PTC（关原生执行器、开 PTC 执行器）"
                        if ex["ptc"] else "工具面不是 PTC（原生执行器）"))
     for rid, needle in (ex.get("mustHave") or {}).items():
-        b = row_block(text, rid)
+        b = "\n".join(rows.get(rid, []))
         checks.append((bool(b) and needle in b, f"{rid} 应有「{needle}」"))
     for rid, needle in (ex.get("mustNot") or {}).items():
-        b = row_block(text, rid)
+        b = "\n".join(rows[rid]) if rid in rows else None
         # mustNot 是「这一行不该带这个参数」：行本身不存在 = 这个参数确实没配，合规。
         # 「整行被漏掉」由 mustHave 与 preset_fidelity 兜（它们 fail-closed）；在这里判失败会误伤
         # 精简配置（演练实测：mock 的合成配置里没有 compaction-basic 行）。
@@ -586,6 +574,8 @@ def setup_binding(cfg):
             # A revised translation policy requires fresh setup, not a new paid run.
             import preset_fidelity
             profiles[arm]["compaction_policy"] = provenance.file_digest(preset_fidelity.FLASH_COMPACTION)
+            if preset_fidelity.uses_flash_bundle(cfg["arms"][arm]):
+                profiles[arm]["flash_bundle_patch"] = preset_fidelity.FLASH_PATCH_SHA256
     source = None
     if cfg.get("isolation") != "docker" and any(cfg["arms"][a].get("preset") for a in active_arms(cfg)):
         web = os.path.join(isolation.dsh_home(cfg), "profiles", "web")
