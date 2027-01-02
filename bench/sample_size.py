@@ -70,6 +70,8 @@ def design_power(design, margin, sims=2000, delta=0.0, seed=1, conf=.95):
 
 
 if __name__ == "__main__":
+    # 独立运行时也保持精简包只读，导入 suites 等模块不能在包内生成额外文件。
+    sys.dont_write_bytecode = True
     ap = argparse.ArgumentParser()
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--pre", help="预跑目录（推荐，含待评作答），或只读指定成绩文件的 glob")

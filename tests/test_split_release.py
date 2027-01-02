@@ -133,6 +133,17 @@ def test_v7_incomplete_project_declaration(kits, tmp_path, index):
         assert "工程交付清单与源码不符" in cli(root, "suites", script="bench.py", ok=False)
 
 
+def test_sample_size_leaves_test_kit_verifiable(kits, tmp_path, monkeypatch):
+    test = shutil.copytree(kits[0], tmp_path / "kit")
+    # 子进程按用户的默认启动方式写缓存，不能依赖测试宿主的 -B 或外部缓存目录。
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+    assert not (test / "suites/v2-core.json").exists()
+    n = len(suites.load_suite("v2-core")["task_ids"])
+    assert f"题数 {n}，" in cli(test, "--sims", "2", script="sample_size.py")
+    cli(test, "verify")
+
+
 def test_split_allowlist_and_equivalence(kits, monkeypatch):
     test, grader = kits
     mini, focus, v7 = [suites.load_suite(name)["task_ids"] for name in exchange.SUITES]
@@ -149,9 +160,6 @@ def test_split_allowlist_and_equivalence(kits, monkeypatch):
     for dependency in ("bench/request_quality.py", "bench/flash_compaction.json"):
         assert (test / dependency).read_bytes() == (ROOT / dependency).read_bytes()
         assert not (grader / dependency).exists()
-    assert not (test / "suites/v2-core.json").exists()
-    n = len(suites.load_suite("v2-core")["task_ids"])
-    assert f"题数 {n}，" in cli(test, "--sims", "2", script="sample_size.py")
     with zipfile.ZipFile(io.BytesIO(answers._xor((grader / "tasks/_answers.bin").read_bytes()))) as z:
         assert {n.split("/")[0] for n in z.namelist()} == set(focus + v7)
     for ids, revisions in ((mini, 1), (focus, 4), (v7, 2)):
