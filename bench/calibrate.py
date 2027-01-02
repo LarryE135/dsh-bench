@@ -103,9 +103,11 @@ def main():
     if not runs or incomplete:
         print(f"预跑数据不足，需补跑：{incomplete or a.arm}")
         return 0 if a.dry else 2
-    inconsistent = sorted(tid for tid, rs in runs.items()
-                          if len({provenance.grading_key(r) for r in rs.values()
-                                  if "grader_error" not in (r.get("detail") or {})}) > 1)
+    inconsistent = []
+    for tid, rs in sorted(runs.items()):
+        keys = {provenance.grading_key(r) for r in rs.values() if "grader_error" not in (r.get("detail") or {})}
+        if not outcomes.same_grading(tid, hashes[tid], keys, task=tasks[tid]):
+            inconsistent.append(tid)
     if inconsistent:
         print(f"预跑评分标准不一致，需要重新判分：{inconsistent}")
         return 0 if a.dry else 2

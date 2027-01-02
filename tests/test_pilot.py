@@ -78,6 +78,24 @@ def fixture(tmp_path):
     return cfg, rows, usage, report
 
 
+def test_verified_old_calibration_and_current_grades_can_share_a_pilot(tmp_path):
+    cfg, rows, usage, report = fixture(tmp_path)
+    task = ROOT / "tasks" / rows[0]["task_id"]
+    rows[0]["grading_id"] = grade_runs._expected_grading_id(task, calibration_role="main")
+    assert rows[0]["grading_id"] and rows[0]["grading_id"] != rows[1]["grading_id"]
+    assert report()["pass_rate"] == 0.5
+    assert analyze.pre_pass_rates(tmp_path)[rows[0]["task_id"]][1] == [True, False]
+    key = rows[0]["task_id"], rows[0]["task_sha"]
+    maps = [{(*key, 0): row} for row in rows]
+    assert analyze.compatible_items(*maps) == {key}
+    assert not analyze.compatible_items(*[{(key[0], "other", 0): row} for row in rows])
+    rows[0]["grading_id"] = "other"
+    report()
+    assert not analyze.compatible_items(*maps)
+    with pytest.raises(SystemExit, match="多套评分标准"):
+        analyze.pre_pass_rates(tmp_path)
+
+
 def test_only_baseline_complete_grid_and_schedule(tmp_path):
     cfg, rows, usage, report = fixture(tmp_path)
     rows.extend(

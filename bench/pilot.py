@@ -103,10 +103,9 @@ def summarize(cfg, tasks, rows, excluded):
         elif missing:
             problems[tid].add("缺少有效遍次 " + ",".join(map(str, missing)))
         if by_rep:
-            gid = grade_runs._expected_grading_id(
-                task["_task_dir"], cfg.get("external_grader_cmd"), cfg.get("external_grader_version")
-            )
-            if not gid or any(r.get("grading_id") != gid for r in by_rep.values()):
+            ids = {r.get("grading_id") for r in by_rep.values()}
+            if not grade_runs.grading_ids_match(task, ids, cfg.get("external_grader_cmd"),
+                                                cfg.get("external_grader_version")):
                 problems[tid].add("评分版本不符或缺失")
         valid = not problems[tid]
         samples = list(by_rep.values()) if valid else []

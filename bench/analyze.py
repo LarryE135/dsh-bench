@@ -163,7 +163,7 @@ def pre_pass_rates(paths, arm=None, experiment=None):
         if tid not in ambiguous_tids and newest[tid][1] == sha and is_usable(r):
             by_task[tid].append(outcomes.normalize(r)["pass"])
             criteria[tid].add(provenance.grading_key(r))
-    if any(len(v) > 1 for v in criteria.values()):
+    if any(not outcomes.same_grading(tid, newest[tid][1], keys) for tid, keys in criteria.items()):
         raise SystemExit("同题预跑记录含多套评分标准，请先重评")
     return {tid: (newest[tid][1], values) for tid, values in by_task.items()}
 
@@ -398,7 +398,7 @@ def compatible_items(*maps):
             by_item[(tid, sha)].add(provenance.grading_key(row))
         criteria.append(by_item)
     shared = set.intersection(*(set(by_item) for by_item in criteria)) if criteria else set()
-    return {k for k in shared if len(criteria[0][k]) == 1 and all(m[k] == criteria[0][k] for m in criteria)}
+    return {k for k in shared if outcomes.same_grading(*k, set.union(*(m[k] for m in criteria)))}
 
 
 def paired_clusters(common, *maps):

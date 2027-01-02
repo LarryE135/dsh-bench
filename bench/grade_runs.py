@@ -125,16 +125,44 @@ def _task_uses_external_cmd(tdir, grader_cmd=None):
     return task is not None and task.get("grader") == "external_cmd"
 
 
-def _expected_grading_id(tdir, grader_cmd=None, grader_version=None):
+def _expected_grading_id(tdir, grader_cmd=None, grader_version=None, *, calibration_role=None):
     """当前题目 + 判分器 + 隐藏真值应得的 grading_id（与 grade.grade / _grade_in_docker 的写入口径一致）。
     审计 G-F08：done/regrade 用它比对结果行的 grading_id，判分规则/隐藏测试/金标变了不会静默复用旧成绩。"""
     try:
         with answers.view(tdir) as v:
             hidden = grade._snapshot_hidden(v) if os.path.isdir(os.path.join(v, "hidden")) else {}
             task = external_suite.load_task_dir(v, grader_cmd=grader_cmd)
+            if calibration_role is not None:
+                task["calibration_role"] = calibration_role
             return grade._grading_id(task, hidden, grader_version)
     except Exception:
         return None
+
+
+def grading_ids_match(task, ids, grader_cmd=None, grader_version=None, *, cache=None):
+    """旧校准会把原始角色写进评分摘要。仅在当前题、真值和判分器能复算出全部摘要时兼容。"""
+    if not ids or not all(ids):
+        return False
+    if cache is None:
+        cache = {}
+
+    def expected(role=None):
+        key = task["_task_dir"], role
+        if key not in cache:
+            cache[key] = _expected_grading_id(task["_task_dir"], grader_cmd, grader_version, calibration_role=role)
+        return cache[key]
+
+    current = expected()
+    if not current:
+        return False
+    remaining = set(ids) - {current}
+    if task.get("_layout") == "standard":
+        # 重新安装后原角色可能已不在 task.json 中。只尝试校准命令允许的三种角色。
+        for role in ("main", "reserve", "dropped"):
+            if not remaining:
+                break
+            remaining.discard(expected(role))
+    return not remaining
 
 
 def _suite_catalog(tasks_dir, grader_cmd=None):
@@ -348,13 +376,6 @@ def grade_directory(a, cfg, runs, grader_cmd):
 
     gid_cache = {}
 
-    def expected_gid(tid):
-        if tid not in catalog:
-            return None
-        if tid not in gid_cache:
-            gid_cache[tid] = _expected_grading_id(catalog[tid]["tdir"], grader_cmd, cfg.get("external_grader_version"))
-        return gid_cache[tid]
-
     def needs_grade(row):
         if _needs_regrading(row):
             return True
@@ -370,8 +391,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
         if task.get("grader") == "external_cmd" and not (
                 cfg.get("external_grader_version") or task.get("grader_version") or os.environ.get("DSHB_EXTERNAL_GRADER_VERSION")):
             return True  # 未声明动态依赖版本时，重新判已有答卷，绝不重新请求模型。
-        want = expected_gid(tid)
-        return not want or row.get("grading_id") != want
+        return not grading_ids_match(task, [row.get("grading_id")], grader_cmd,
+                                     cfg.get("external_grader_version"), cache=gid_cache)
 
     def selected(row):
         return not a.experiment or provenance.experiment_id(row) == a.experiment
@@ -393,37 +414,43 @@ def grade_directory(a, cfg, runs, grader_cmd):
         if rid and owners.setdefault(rid, key) != key:
             print(f"✘ 同一 rid={rid} 对应不同作答，请先分离运行目录，再评分。")
             return 2
-    # 同一作答的复制行只评分一次，保留首次记录。
-    unique = {}
+    # 在任何备份、补写作答或写分之前核对所有副本，不能由文件顺序决定采用哪份作答证据。
+    copies = {}
     for row in all_atts:
         if row.get("rid"):
-            unique.setdefault(row["rid"], row)
-    if len(unique) != len(all_atts):
-        print(f"去重：{len(all_atts)} 条作答中保留 {len(unique)} 个不同 rid")
-    all_atts = list(unique.values())
-    att_by_rid = unique
+            copies.setdefault(row["rid"], []).append(row)
+    att_by_rid = {}
+    for rid, rows in copies.items():
+        if len(rows) > 1:
+            conflicts = outcomes.attempt_conflicts(rows)
+            if conflicts:
+                print(f"✘ 同一 rid={rid} 的作答记录冲突：{'、'.join(conflicts)}。请先核查原件，未写入评分。")
+                return 2
+        att_by_rid[rid] = rows[0]
+    if len(att_by_rid) != len(all_atts):
+        print(f"去重：{len(all_atts)} 条作答中保留 {len(att_by_rid)} 个不同 rid")
 
-    atts = []
     skip_counts = {"not_in_suite": 0, "sha_mismatch": 0, "unhashed_skipped": 0}
-    for x in all_atts:
-        if not selected(x) or (a.prefix and not any(x.get("task_id", "").startswith(p) for p in a.prefix)):
-            continue
-        matched, reason = _record_scope_status(x, catalog, is_ext, legacy_unhashed=a.legacy_unhashed, att_by_rid=att_by_rid)
-        if matched:
-            atts.append(x)
-        else:
-            skip_counts[reason] = skip_counts.get(reason, 0) + 1
+    skipped = set()
 
-    def in_scope(row):
+    def in_scope(row, *, count_skip=False):
         if not selected(row) or (a.prefix and not any(row.get("task_id", "").startswith(p) for p in a.prefix)):
             return False
-        return _record_scope_status(row, catalog, is_ext, a.legacy_unhashed, att_by_rid)[0]
+        matched, reason = _record_scope_status(row, catalog, is_ext, a.legacy_unhashed, att_by_rid)
+        # 旧版即时判分可能只有 results。同一作答的原行与结果行只提示一次。
+        rid = row.get("rid")
+        if count_skip and not matched and (not rid or rid not in skipped):
+            skip_counts[reason] += 1
+            skipped.add(rid)
+        return matched
+
+    atts = [x for x in att_by_rid.values() if in_scope(x, count_skip=True)]
 
     # 普通补评和显式重评共用一条写入路径。成功拿到新成绩之前不改原结果。
     latest, prior, paths = {}, {}, {}
     for fp in res_files:
         for row in _lines(fp):
-            if not in_scope(row):
+            if not in_scope(row, count_skip=a.regrade):
                 continue
             rid = row.get("rid")
             if not rid:
@@ -432,7 +459,8 @@ def grade_directory(a, cfg, runs, grader_cmd):
                     return 2
                 continue
             paths.setdefault(rid, set()).add(fp)
-            if outcomes.usable(row):
+            # 低信任诊断也有判分可保留。正式统计和选题另由 outcomes.usable 把关。
+            if outcomes.scored(row):
                 prior.setdefault(rid, []).append(row)
             if rid not in latest or outcomes.stamp(row) >= outcomes.stamp(latest[rid]):
                 latest[rid] = row
@@ -514,7 +542,9 @@ def grade_directory(a, cfg, runs, grader_cmd):
         is_err = ("grader_error" in (r.get("detail") or {})
                   or (x.get("graded", True) is not False and r.get("grade_status") != "structural_only"
                       and (r.get("graded") is False or r.get("status") == "work_missing")))
-        if rid in prior and (is_err or not outcomes.usable(r)):
+        if rid in prior:
+            current = _expected_grading_id(catalog[x["task_id"]]["tdir"], grader_cmd, cfg.get("external_grader_version"))
+        if rid in prior and (is_err or not outcomes.scored(r) or not current or r.get("grading_id") != current):
             record_failure(rid, "work_missing" if r.get("status") == "work_missing" else "grader_error")
             print(f"  ✘ {x['task_id']}（rid={rid}）重评失败，原成绩保留，详见 _regrade_failures.jsonl。")
             n_err += 1

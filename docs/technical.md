@@ -98,6 +98,8 @@ runs/
 
 同一 `rid` 的原始作答副本须在计划、题簇、验证状态、请求标签和已知并发条件上相符。已有成绩也要回查原始副本。报告在 `meta.evidence_conflicts` 中标出冲突来源，保留描述性分数。重评失败且旧评分规则已失效时，`status` 将该答卷列为待评。
 
+旧版校准后的 `grading_id` 可能含原始角色 `calibration_role`。升级后保留原成绩和标识。对不同标识，完整包可用本地同题版本、真值和判分器复算，只有差异能完全归因于该字段时才允许合并。分机测试包缺少判分材料，无法核实不同标识时仍需用同版评分包离线重评。
+
 `ts`、`graded_at` 和 `attempt_windows` 是用于对齐日志的系统时间。作答、排队、退避和代理耗时用单调时钟测量。`wall_s` 只记录最后一次尝试，`attempts_wall_s` 逐次记录，`queue_s` 和 `backoff_s` 另列。时钟倒序导致有效答卷与故障记录冲突时，不依靠时间戳自动重抽。
 
 代理按请求保存用量 JSON 和 `tag`、请求别名 `model`、服务端 `resp_model`、`dur_s`、`status`。报告和快照汇总为 `usage{hit,miss,write_5m,write_1h,out}`，并按 `pricing_cny_per_mtok` 或 `pricing_usd_per_mtok` 重算。可用 `cache_write_5m`、`cache_write_1h` 单独设价，缺省按普通输入计价。Anthropic 回包只有缓存写入总量时，按默认 5 分钟计入。旧快照已经合并过的普通输入和写入，需要从原始用量日志重新生成才能拆分。

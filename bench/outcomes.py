@@ -89,6 +89,27 @@ def usable(row):
     return scored(row) and not low_trust(row)
 
 
+def same_grading(tid, sha, keys, *, task=None):
+    """只有本地题库能复算所有摘要时，才把含旧校准角色的成绩与新版成绩视作同一口径。"""
+    if len(keys) <= 1:
+        return True
+    here = os.path.dirname(os.path.abspath(__file__))
+    if (not sha or len(keys) > 4 or not all(isinstance(k, str) and re.fullmatch("[0-9a-f]{24}", k) for k in keys)
+            or not os.path.isfile(os.path.join(here, "grade_runs.py"))):
+        return False  # 分机测试包没有判分材料，不能推定不同评分标识等价。
+    import external_suite
+    import grade_runs
+    if task is None:
+        # 账本只提供题号。只在随包题库查找，不能从记录中读取任意路径的题目。
+        if not isinstance(tid, str) or not re.fullmatch("[a-zA-Z0-9_-]+", tid):
+            return False
+        task = external_suite.load_task_dir(os.path.join(grade_runs.TASKS, tid))
+    if (not task or task.get("task_id") != tid or task.get("_layout") != "standard"
+            or task.get("grader") == "external_cmd" or external_suite.task_fingerprint(task) != sha):
+        return False
+    return grade_runs.grading_ids_match(task, keys)
+
+
 def quality_issues(rows):
     """Evidence required both for experimental comparisons and for using a pilot to select tasks."""
     rows = list(rows)
