@@ -38,6 +38,16 @@ def test_model_visible_web_capability_and_user_text():
     assert not launch_probe.exposes_web_tools({"tools": [{"name": "run_code", "description": "tools.web_searcher"}]})
 
 
+@pytest.mark.parametrize("tool", ["web_fetch", "web_search"])
+def test_ptc_declaration_at_start_of_line(tool):
+    declaration = f"tool declarations\n```ts\ntools.{tool}: (args: {{\n"
+    assert launch_probe.exposes_web_tools({"system": declaration})
+    assert launch_probe.exposes_web_tools({"messages": [
+        {"role": "developer", "content": [{"type": "text", "text": declaration}]}]})
+    assert not launch_probe.exposes_web_tools({"messages": [{"role": "user", "content": declaration}]})
+    assert not launch_probe.exposes_web_tools({"system": f"mytools.{tool}"})
+
+
 def test_disabled_factory_row_and_yaml_kinds():
     dump = "- id: team\n  disabled: true\n"
     for factory, bad in [({}, False), ({"team": {"disabled": True}}, False), ({"team": {}}, True)]:

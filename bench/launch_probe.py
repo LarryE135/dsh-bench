@@ -21,7 +21,18 @@ def exposes_web_tools(request):
     text = [request.get("tools"), request.get("system")]
     text.extend(m.get("content") for m in request.get("messages", ())
                 if isinstance(m, dict) and m.get("role") in ("system", "developer"))
-    return any(re.search(r"\btools\.web_(?:search|fetch)\b", json.dumps(part)) for part in text)
+    # DSH 在新行行首声明 PTC 方法。序列化后换行会变成字面量 \n，
+    # 使行首 tools 前面紧邻字母 n，丢失单词边界。直接检查解码后的字段。
+    while text:
+        part = text.pop()
+        if isinstance(part, dict):
+            text.extend(part.keys())
+            text.extend(part.values())
+        elif isinstance(part, list):
+            text.extend(part)
+        elif isinstance(part, str) and re.search(r"\btools\.web_(?:search|fetch)\b", part):
+            return True
+    return False
 
 
 @contextmanager
