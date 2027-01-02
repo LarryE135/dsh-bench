@@ -2,11 +2,11 @@
 """生成并同步 suites/*.json 分级套件清单。
 
 套件说明：
-  - v1-core.json       ：103 题（DSH-Bench v1.1 经典主测；know-mmlupro-1706 因标准答案过时移到候补，见审计 G-10）
+  - v2-core.json       ：98 题（当前主测）；v1-core.json 保留原 103 题供历史复核
   - plugin-stress.json ：10 题（零污染 CC0 多文件工程 + 高频批量管线压测）
   - quick.json         ：24 题（覆盖原有 10 个能力轴、24 个独立簇，适合插件 PR 快速回归）
-  - permissive.json    ：90 题（100% 商业友好：剔除仅限研究的 LCB 题，含 v1 商业许可题 + plugin-stress）
-  - full.json          ：113 题（v1-core + plugin-stress 全量主测）
+  - permissive.json    ：85 题（从 full 剔除仅限研究的 LCB 题）
+  - full.json          ：108 题（v2-core + plugin-stress 全量主测）
   - agent-hard.json    ：32 道固定题，包含 12 道 agent_v2、10 道插件压测和 10 道 v1 锚题
   - agent-pilot.json   ：8 道分层预跑题，全部来自 agent-hard
   - agent-v3-pilot / agent-v3 / agent-challenge 为 8、18、32 题的嵌套题单
@@ -32,6 +32,8 @@ for _s in (sys.stdout, sys.stderr):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "bench"))
+import suites
 
 
 def main(argv=None):
@@ -42,9 +44,14 @@ def main(argv=None):
     main_rows = [r for r in rows if r["role"] == "main"]
     plugin_rows = [r for r in rows if r["role"] == "suite" and r["batch"] == "plugin_v1"]
 
-    v1_core = [r["task_id"] for r in main_rows]
+    diagnostic = {r["task_id"] for r in rows if r["role"] == "diagnostic"}
+    if diagnostic != suites.DIAGNOSTIC_ONLY or len(main_rows) != suites.DEFAULT_CORE_SIZE:
+        ap.error("主测或诊断角色与发行题单不符，请在未经校准的发行题库上同步套件")
+    # 原顺序决定历史清单，不能在读取旧报告时按当前资格缩小原计划。
+    v1_core = [r["task_id"] for r in rows if r["role"] in ("main", "diagnostic")]
+    v2_core = [r["task_id"] for r in main_rows]
     plugin_stress = [r["task_id"] for r in plugin_rows]
-    full = v1_core + plugin_stress
+    full = v2_core + plugin_stress
     permissive = [r["task_id"] for r in main_rows + plugin_rows if "仅限" not in r["license"]]
 
     # 24 题快速回归套：覆盖原有 10 个能力轴且每题属于不同独立簇，避开 SSB 纯 VBA 题
@@ -83,7 +90,7 @@ def main(argv=None):
         "code-repo-dispatch-0", "code-repo-stream-0", "pipe-batch-stock-1214", "know-case-policy-1214",
         "long-evidence-restore-1214", "code-repo-ledger-0", "office-ssb-47766", "long-chain-44-103",
     ]
-    if len(set(hard)) != 32 or not set(pilot) <= set(hard) or not set(anchors) <= set(v1_core):
+    if len(set(hard)) != 32 or not set(pilot) <= set(hard) or not set(anchors) <= set(v2_core):
         ap.error("agent-hard 固定题单不完整，请在未经校准的发行题库上同步套件")
 
     v3 = [r["task_id"] for r in rows if r["role"] == "suite" and r["batch"] == "agent_v3"]
@@ -189,6 +196,11 @@ def main(argv=None):
             "description": "agent-hard 的固定子集（8 题）。仅作诊断，先用 pre 预跑。",
             "task_ids": pilot,
         },
+        "v2-core": {
+            "name": "v2-core",
+            "description": "固定主测（98 题）。保留 v1-core 的题序，排除 5 道仅供诊断的 Polyglot 题。",
+            "task_ids": v2_core,
+        },
         "v1-core": {
             "name": "v1-core",
             "description": "DSH-Bench v1.1 经典主测（103 题；know-mmlupro-1706 因标准答案在现行法下过时移到候补，审计 G-10）。",
@@ -206,18 +218,20 @@ def main(argv=None):
         },
         "permissive": {
             "name": "permissive",
-            "description": "100% 商业友好核心套（90 题）：剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
+            "description": "商业友好核心套（85 题）：从 full 剔除仅限研究的 LCB 题，包含 MIT / Apache-2.0 / CC BY-SA / CC0 题目。",
             "task_ids": permissive,
         },
         "full": {
             "name": "full",
-            "description": "完整主测套（113 题 = v1-core 103 + plugin-stress 10），适合发版前全量非劣效检验。",
+            "description": "完整主测套（108 题 = v2-core 98 + plugin-stress 10），适合发版前全量非劣效检验。",
             "task_ids": full,
         },
     }
     sdir = os.path.join(ROOT, "suites")
     stale = []
     for name, payload in defs.items():
+        if name != "v1-core" and diagnostic.intersection(payload["task_ids"]):
+            ap.error(f"{name} 含仅供诊断的题目")
         text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
         path = os.path.join(sdir, f"{name}.json")
         if a.check:

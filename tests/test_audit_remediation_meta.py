@@ -81,7 +81,7 @@ def job_runs(job):
 
 def test_mt_f3_task_counts_include_self_composition():
     c = check_package.task_counts(str(ROOT))
-    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (228, 160, 68, 236)
+    assert (c["shipped"], c["pool"], c["diagnostic"], c["suite"], c["full"]) == (228, 155, 5, 68, 236)
     assert (c["self"], c["self_v1"], c["self_plugin"], c["self_agent"], c["self_v3"], c["self_v4"], c["self_v5"], c["self_v6"], c["self_v7"], c["self_main"]) == (122, 54, 10, 12, 18, 8, 8, 8, 4, 31)
     assert c["self_v1"] + c["self_plugin"] + c["self_agent"] + c["self_v3"] + c["self_v4"] + c["self_v5"] + c["self_v6"] + c["self_v7"] == c["self"]
     assert check_package.check_counts(str(ROOT)) == []
@@ -287,8 +287,8 @@ def test_mt_f4_structural_errors_and_check_pkg_wires_it_in(tmp_path, monkeypatch
     (fpkg / "bench").mkdir(parents=True)
     (fpkg / "tasks" / "alpha" / "workspace").mkdir(parents=True)
     (fpkg / "manifest").mkdir()
-    (fpkg / "tasks" / "alpha" / "task.json").write_text("{}", encoding="utf-8")
-    (fpkg / "manifest" / "manifest.csv").write_text("task_id\nalpha\n", encoding="utf-8")
+    (fpkg / "tasks" / "alpha" / "task.json").write_text('{"role":"main"}', encoding="utf-8")
+    (fpkg / "manifest" / "manifest.csv").write_text("task_id,role\nalpha,main\n", encoding="utf-8")
     (fpkg / "manifest" / "workspace_files.json").write_text('{"alpha": {}}', encoding="utf-8")
     doc = _fidelity_doc()
     doc["sections"][0]["allow"]["tool-web"].pop("until")
@@ -305,6 +305,8 @@ def test_mt_f4_structural_errors_and_check_pkg_wires_it_in(tmp_path, monkeypatch
     doc["sections"][0]["allow"]["tool-web"]["until"] = "0.3.0"
     (fpkg / "bench" / "fidelity_allow.yml").write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
     assert check_package.check_pkg(str(fpkg)) == []
+    (fpkg / "manifest" / "manifest.csv").write_text("task_id\nalpha\n", encoding="utf-8")
+    assert any("role" in msg for msg in check_package.check_pkg(str(fpkg)))
 
 
 

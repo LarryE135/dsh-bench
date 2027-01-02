@@ -1,0 +1,34 @@
+{
+  "flash-lean-ptc-v3-5": {
+    "expressionSha256": "f592ae7524ef6a285b40d06ad9f90606030742d06890aea71407ce10c917c424",
+    "bomExpressionSha256": "52443ebfbde29e8727c027b2f5f4650e0e1dc847d8d23840a6fa660d840d4a36",
+    "defaults": {
+      "thresholdRatio": 0.25,
+      "retainTokens": 20000,
+      "auto": true
+    },
+    "tail": {
+      "retainTail": true
+    },
+    "quotes": {
+      "retainTail": false,
+      "quoteTokens": 5000
+    }
+  },
+  "flash-lean-ptc-v3-5-balance": {
+    "expressionSha256": "ad953881526b0470ce589070ac1f2be9636859a292d5f9d540eab6429a6eb56f",
+    "bomExpressionSha256": "449b620468686d320b6d0183cbaa4406a7bf9871437377fd2bb4111d7d82eaee",
+    "defaults": {
+      "thresholdRatio": 0.35,
+      "retainTokens": 20000,
+      "auto": true
+    },
+    "tail": {
+      "retainTail": true
+    },
+    "quotes": {
+      "retainTail": false,
+      "quoteTokens": 5000
+    }
+  }
+}

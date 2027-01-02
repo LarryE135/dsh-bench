@@ -21,7 +21,8 @@
   python preset_fidelity.py --arm std --preset standard --dump ../runs/_setup/std.dump.txt
   python preset_fidelity.py --arm v3-5 --preset flash-lean-ptc-v3-5 --preset-file <presets/flash-lean-ptc-v3-5.patch.yml> --dump ...
 """
-import argparse, json, os, re, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile
+from pathlib import Path
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -42,17 +43,31 @@ class L(yaml.SafeLoader):
 
 L.add_constructor("tag:yaml.org,2002:js", lambda loader, node: "JS:" + loader.construct_scalar(node))
 
+# DSH 0.4 的 headless 基础配置将工具入口从 executor 改名为 registry。
+EXECUTORS = ("tool-executor-native", "tool-executor-ptc")
+REGISTRIES = ("tool-registry-native", "tool-registry-ptc")
+TOOL_ROWS = EXECUTORS + REGISTRIES
+RULE_MARKERS = ("FLASH OPERATING RULES", "FLASH BALANCE RULES", "CORE RULES")
+
+FLASH_PACKAGE = "dsh-flash-presets"
+FLASH_VERSION = "0.4.6-alpha2"
+FLASH_PRESETS = ("flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance")
+# Reviewed cordis.patch.yml from the published alpha2 package, UTF-8 with LF.
+# A new bundle needs a review of its insertions and changes to host rows.
+FLASH_PATCH_SHA256 = "c0bf4a70f47828f90b3b4b99317c2542702d4690c912db82b7daa0d886fb03bb"
+# 本地修复版只改变两个设置读取表达式。已发布的 npm 版本仍严格匹配原件。
+FLASH_BOM_PATCH_SHA256 = "4d8066eedad2edfa6919aa9cd9ae90b191593ee94f859d57a3e6c6140fee87d9"
+
 # 预设行 → headless 里的等价表达（不按同名行比）
 EQUIV = {
     "persona": "system-prompt.personaSuffix / personaPrefix",
-    "tool-presentation": "tool-executor-native/ptc 开关",
-    "tool-executor-ptc": "tool-executor-native/ptc 开关",
-    "tool-executor-native": "tool-executor-native/ptc 开关",
+    "tool-presentation": "原生 / PTC 工具面开关",
+    **{rid: "原生 / PTC 工具面开关" for rid in TOOL_ROWS},
 }
 
 # 审计 RT-06：双向比对时，合成配置里允许出现但预设不会显式列出的行。
 # 1) EQUIV 的落地行：system-prompt 由 persona 翻译而来；tool-executor-*/tool-presentation 由工具面等价翻译而来。
-EQUIV_DUMP_ROWS = {"system-prompt", "tool-executor-native", "tool-executor-ptc", "tool-presentation"}
+EQUIV_DUMP_ROWS = {"system-prompt", *TOOL_ROWS, "tool-presentation"}
 # 2) runner 路由/持久化层必然注入的 headless 基础行（这些行不是预设的一部分，启用不算漂移）。
 #    每项都必须写明理由；新增条目要随 DSH 版本复核（放行表直到到期仍受上面的 until 约束）。
 BASE_DUMP_ROWS = {
@@ -152,7 +167,7 @@ def _allow_entry(v):
     return str(v), None
 
 
-def split_rows(text):
+def split_rows(text, *, unique=()):
     """按列 0 的 "- id: " 切顶层行（注意：不能 strip 后再判，否则把缩进的子行也切了）。"""
     out, cur, buf = {}, None, []
     for ln in text.splitlines():
@@ -161,6 +176,8 @@ def split_rows(text):
             if cur is not None:
                 out[cur] = buf
             cur, buf = m.group(1), []
+            if cur in unique and cur in out:
+                raise ValueError(f"合成配置中 {cur} 出现多次，无法确定生效行")
         elif ln.strip().startswith("--- stderr"):
             break
         elif cur is not None:
@@ -176,6 +193,23 @@ def parse_entry(lines):
         return doc[0] if isinstance(doc, list) and doc else {}
     except Exception as ex:  # 解析不了就当成空行，交给上层报 mismatch
         return {"__parse_error__": str(ex)[:120]}
+
+
+def rule_numbers(suffix):
+    return re.findall(r"^[ \t]*([0-9]+)\. ", suffix, flags=re.M)
+
+
+def active_persona(rows):
+    """只读取当前 system-prompt。已注册的其他预设也包含完整规则文本。"""
+    if "system-prompt" not in rows:
+        return ""
+    row = parse_entry(rows["system-prompt"])
+    if "__parse_error__" in row or row.get("disabled", False) is not False:
+        raise ValueError("system-prompt 未启用或无法解析")
+    config = row.get("config", {})
+    if not isinstance(config, dict) or not isinstance(config.get("personaSuffix", ""), str):
+        raise ValueError("system-prompt.config.personaSuffix 必须是文本")
+    return config.get("personaSuffix", "")
 
 
 def eff_disabled(v, is_win=None):
@@ -203,14 +237,22 @@ def flat(items):
             yield it
 
 
+def tool_pair(dsh_version):
+    version = semver_key(version_of(dsh_version))
+    return REGISTRIES if version and version[:3] >= (0, 4, 0) else EXECUTORS
+
+
 def ptc_on(dump_text):
-    def block(rid):
-        rows = split_rows(dump_text)
-        return "\n".join(rows.get(rid) or [])
-    tp = block("tool-presentation")
-    if tp and re.search(r"^\s+mode:\s*ptc\s*$", tp, re.M):
-        return True
-    return "disabled: true" in block("tool-executor-native") and "disabled: false" in block("tool-executor-ptc")
+    rows = split_rows(dump_text)
+    for native, ptc in (REGISTRIES, EXECUTORS):
+        if native in rows or ptc in rows:
+            if not (native in rows and ptc in rows):
+                return False
+            return (parse_entry(rows[native]).get("disabled") is True
+                    and parse_entry(rows[ptc]).get("disabled") is False)
+    if "tool-presentation" in rows:
+        return preset_wants_ptc({"tool-presentation": parse_entry(rows["tool-presentation"])})
+    return False
 
 
 def cache_path(path, dsh_version, launcher=None):
@@ -264,7 +306,7 @@ def live_preset_digest(cfg, arms=None):
     items = []
     for arm, preset in targets:
         key = "preset-" + preset
-        if key in web_rows:
+        if key in web_rows and not uses_flash_bundle(arm_map[arm]):
             items.append([arm, preset, "builtin", provenance.digest(web_rows[key])])
             continue
         pf = find_preset_file(preset, cfg, arm)
@@ -326,6 +368,77 @@ def find_preset_file(preset_id, cfg=None, arm=None):
     return hits[0] if hits else None
 
 
+def uses_flash_bundle(arm):
+    """The plugin declaration is part of the experiment identity. A preset alone grants no extra rows."""
+    plugins = arm.get("plugins") or []
+    return (arm.get("preset") in FLASH_PRESETS and isinstance(plugins, list) and len(plugins) == 1
+            and isinstance(plugins[0], str)
+            and (plugins[0] == f"{FLASH_PACKAGE}@{FLASH_VERSION}" or plugins[0].lower().endswith(".tgz")))
+
+
+def _same_config(a, b):
+    # In Python, True == 1. YAML distinguishes these settings.
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def flash_patch_digests(spec):
+    if spec["plugins"][0].lower().endswith(".tgz"):
+        return (FLASH_PATCH_SHA256, FLASH_BOM_PATCH_SHA256)
+    return (FLASH_PATCH_SHA256,)
+
+
+def flash_bundle_rows(cfg, arm, version):
+    """Read the reviewed bundle as YAML data. Never derive expected rows from the candidate dump."""
+    import isolation, leakcheck
+    spec = cfg["arms"][arm]
+    if not uses_flash_bundle(spec) or version_of(version) not in ("0.4.0-rc.2", "0.4.1-alpha.2"):
+        raise ValueError("Flash 组合包需要已核实的插件、预设和 DSH 版本")
+    profile = Path(isolation.dsh_home(cfg)) / "profiles" / isolation.profile_of(cfg, arm)
+    selected = spec["preset"]
+    source = find_preset_file(selected, cfg, arm)
+    if not source:
+        raise ValueError(f"当前 profile 未安装 {selected}")
+    package = Path(source).parents[1]
+
+    def read(path):
+        if leakcheck.is_link_like(str(path)):
+            raise ValueError(f"组合包元数据不能是链接：{path.name}")
+        return path.read_text(encoding="utf-8")
+
+    def obj(data, *keys):
+        for key in keys:
+            data = data.get(key) if isinstance(data, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    manifest = json.loads(read(profile / "package.json"))
+    bundles = obj(manifest, "dsh", "profile").get("bundles")
+    dependency = obj(manifest, "dependencies").get(FLASH_PACKAGE)
+    if (not isinstance(bundles, list) or bundles.count(FLASH_PACKAGE) != 1
+            or not isinstance(dependency, str) or not dependency):
+        raise ValueError("当前 profile 没有唯一注册 dsh-flash-presets")
+    meta = obj(json.loads(read(package / "package.json")))
+    if (meta.get("name") != FLASH_PACKAGE or meta.get("version") != FLASH_VERSION
+            or obj(meta, "dsh", "bundle").get("patch") != "cordis.patch.yml"):
+        raise ValueError(f"需要已核实的 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包")
+    patch = read(package / "cordis.patch.yml")
+    if hashlib.sha256(patch.encode("utf-8")).hexdigest() not in flash_patch_digests(spec):
+        raise ValueError("Flash 组合包补丁与已核实版本不一致")
+    expected = {}
+    for block in yaml.load(patch, Loader=L):
+        if "insert" in block:
+            for row in block["insert"]:
+                expected[row["id"]] = row
+        else:
+            # The three existing host rows have no other settings on either audited host.
+            rid = block["id"]
+            expected[rid] = {"name": "@deepseek-ai/dsh-" + rid, **block}
+    expected["session-log-deepseek"]["config"] = {"enabled": False}  # common.patch.yml
+    preset = yaml.load(read(Path(source)), Loader=L)
+    if not _same_config(preset, [{"insert": [expected["preset-" + selected]]}]):
+        raise ValueError(f"组合包注册行与 {selected} 预设文件不一致")
+    return expected
+
+
 def preset_rows(preset_id, presets_text, preset_file, cfg=None, arm=None):
     if not preset_file and presets_text and ("preset-" + preset_id) not in split_rows(presets_text):
         preset_file = find_preset_file(preset_id, cfg, arm)   # flash 预设：回落到这一臂 profile 里插件自带的预设文件
@@ -351,17 +464,18 @@ def preset_wants_ptc(prows):
         mode = ((tp.get("config") or {}) if isinstance(tp.get("config"), dict) else {}).get("mode")
         if mode is not None:
             return str(mode).lower() == "ptc"
-        if str(tp.get("name") or "").strip() == "dsh-flash-presets/hybrid":
+        if str(tp.get("name") or "").strip() in ("dsh-flash-presets/hybrid", "@deepseek-ai/dsh-tool-registry-ptc"):
             return True
-    ptc, nat = prows.get("tool-executor-ptc"), prows.get("tool-executor-native")
-    if ptc is not None or nat is not None:
-        ptc_on_ = ptc is not None and eff_disabled(ptc.get("disabled")) is False
-        nat_off = nat is not None and eff_disabled(nat.get("disabled")) is True
-        return ptc_on_ and (nat_off or nat is None)
+    for native, ptc in (REGISTRIES, EXECUTORS):
+        if native in prows or ptc in prows:
+            return (ptc in prows and eff_disabled(prows[ptc].get("disabled")) is False
+                    and (native not in prows or eff_disabled(prows[native].get("disabled")) is True))
     return False
 
 
 _RETAIN_TAIL_MIN_VER = semver_key("0.4.0-alpha.0")
+_QUOTE_TOKENS_MIN_VER = semver_key("0.4.0-rc.2")
+FLASH_COMPACTION = os.path.join(HERE, "flash_compaction.json")
 
 _JS_COMPACTION_RATIO_RX = re.compile(
     r"thresholdRatio:\s*\(\(\)=>\{(?:(?!\}\)\(\)).)*?return\s+ur===ur\?ur:(\d+(?:\.\d+)?)\s*;?\s*\}\)\(\)",
@@ -397,23 +511,29 @@ def _dsh_supports_retain_tail(dsh_version):
     return vkey >= _RETAIN_TAIL_MIN_VER
 
 
-def _compaction_conditional_retain_tail(r):
-    """若 compaction-basic 标量 !!js 声明了条件 retainTail 默认值，返回布尔默认值，否则 None。"""
-    if not isinstance(r, dict) or r.get("id") != "compaction-basic":
+def _flash_compaction(expr, dsh_version, observed):
+    """按整段表达式匹配 Flash 导出的默认值，不执行 !!js，也不推断未知策略。"""
+    signature = hashlib.sha256(expr[3:].strip().encode("utf-8")).hexdigest()
+    with open(FLASH_COMPACTION, encoding="utf-8") as f:
+        policies = json.load(f)
+    policy = next((p for p in policies.values()
+                   if signature in (p["expressionSha256"], p.get("bomExpressionSha256"))), None)
+    if policy is None:
         return None
-    c = r.get("config")
-    if not isinstance(c, str) or not c.startswith("JS:"):
-        return None
-    m = _JS_COMPACTION_RETAIN_TAIL_RX.search(c)
-    if not m:
-        return None
-    return m.group(1).startswith("!")
+    version = semver_key(version_of(dsh_version))
+    # 旧接口未指定版本时，只有比对现成 dump 才能从键的存在推断宿主能力。
+    quotes = version >= _QUOTE_TOKENS_MIN_VER if version else "quoteTokens" in observed
+    tail = version >= _RETAIN_TAIL_MIN_VER if version else "retainTail" in observed
+    fields = policy["quotes"] if quotes else policy["tail"] if tail else {}
+    return {**policy["defaults"], **fields}
 
 
-def _parse_compaction_js_defaults(expr, dsh_version=None):
+def _parse_compaction_js_defaults(expr, dsh_version=None, observed=()):
     """静态提取 dsh-flash-presets 0.4.5+ compaction-basic 标量 !!js 表达式的默认常量（不执行 JS）。"""
     if not isinstance(expr, str) or not expr.startswith("JS:"):
         return None
+    if "quoteTokens" in expr:
+        return _flash_compaction(expr, dsh_version, observed)
     m_ratio = _JS_COMPACTION_RATIO_RX.search(expr)
     m_retain = _JS_COMPACTION_RETAIN_RX.search(expr)
     m_auto = _JS_COMPACTION_AUTO_RX.search(expr)
@@ -429,7 +549,8 @@ def _parse_compaction_js_defaults(expr, dsh_version=None):
         "auto": m_auto.group(1) == "true",
     }
     m_rt = _JS_COMPACTION_RETAIN_TAIL_RX.search(expr)
-    if m_rt and _dsh_supports_retain_tail(dsh_version) is True:
+    tail = _dsh_supports_retain_tail(dsh_version)
+    if m_rt and (tail or (tail is None and "retainTail" in observed)):
         out["retainTail"] = m_rt.group(1).startswith("!")
     return out
 
@@ -463,7 +584,7 @@ def _parse_compaction_js_dict(cfg):
     return out
 
 
-def row_config(r, dsh_version=None):
+def row_config(r, dsh_version=None, *, observed=()):
     c = r.get("config")
     rid = r.get("id")
     if isinstance(c, dict):
@@ -471,7 +592,7 @@ def row_config(r, dsh_version=None):
             return _parse_compaction_js_dict(c)
         return c
     if rid == "compaction-basic" and isinstance(c, str) and c.startswith("JS:"):
-        parsed = _parse_compaction_js_defaults(c, dsh_version=dsh_version)
+        parsed = _parse_compaction_js_defaults(c, dsh_version=dsh_version, observed=observed)
         if parsed is None:
             raise ValueError(f"无法静态解析 compaction-basic.config 的 !!js 表达式：{c[:120]!r}")
         return parsed
@@ -486,11 +607,11 @@ def config_diffs(pc, hc):
     diffs = []
     for k, v in pc.items():
         if isinstance(v, (dict, list)):
-            if hc.get(k) != v:
+            if not _same_config(hc.get(k), v):
                 diffs.append((k, f"config.{k} 与预设不一致"))
         elif k not in hc:
             diffs.append((k, f"缺 config.{k}（预设={v!r}）"))
-        elif hc.get(k) != v:
+        elif not _same_config(hc.get(k), v):
             diffs.append((k, f"config.{k} 预设={v!r} 实际={hc.get(k)!r}"))
     for k in hc:
         if k not in pc:
@@ -498,15 +619,43 @@ def config_diffs(pc, hc):
     return diffs
 
 
+def _headless_control_rows(preset, dsh_version, factory):
+    """仅对已核实的出厂对照臂，记录 Web 比同版 headless 多出的原始条目。"""
+    version = version_of(dsh_version)
+    if (preset not in ("standard", "ptc") or version not in ("0.4.0-rc.2", "0.4.1-alpha.2")
+            or not factory or not all(rid in factory for rid in REGISTRIES)):
+        raise ValueError("headlessControl 需要已核实的 DSH 版本、出厂工具入口与 standard 或 ptc 预设")
+    ids = ["progress-updates", "tool-document"]
+    if preset == "standard" or version == "0.4.1-alpha.2":
+        ids.append("tool-cordis")
+    rows = {rid: {"id": rid, "name": "@deepseek-ai/dsh-" + rid} for rid in ids}
+    if version == "0.4.1-alpha.2":
+        rows["tool-cua"] = {"id": "tool-cua", "name": "@deepseek-ai/dsh-tool-cua",
+                            "config": {"exposedTool": "cua_run_code" if preset == "standard" else "cua"}}
+    return {rid: row for rid, row in rows.items() if rid not in factory}
+
+
 def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_prefix=None, is_win=None,
-            dsh_version=None, *, factory=None):
-    drows = {rid: parse_entry(lines) for rid, lines in split_rows(dump_text).items()}
+            dsh_version=None, *, factory=None, headless_control=None, bundle_rows=None):
+    bundle_rows = bundle_rows or {}
+    rows = split_rows(dump_text, unique={"system-prompt", "tool-web", *bundle_rows})
+    drows = {rid: parse_entry(lines) for rid, lines in rows.items()}
+    control_rows = (_headless_control_rows(headless_control, dsh_version, factory)
+                    if headless_control is not None else {})
     buckets = {"aligned": [], "translated": [], "absent-in-headless": [], "allowed": [], "mismatch": [], "extra-disabled": []}
+    # 公共控制条件独立于预设。恢复到预设原值亦不能重新开启联网。
+    if "tool-web" in drows and drows["tool-web"].get("disabled") is not True:
+        buckets["mismatch"].append(("tool-web", "离线评测要求所有臂统一停用联网工具"))
     absent_allow = ABSENT_ALLOW if absent_allow is None else absent_allow
     web_only = WEB_ONLY if web_only is None else set(web_only)
     persona_prefix = persona_prefix or FACTORY_PERSONA_PREFIX
     # 审计 RT-06：工具面检查无条件执行——预设没有显式工具面行时按“原生执行器”期望值比对，不能跳过。
     want_ptc, got_ptc = preset_wants_ptc(prows), ptc_on(dump_text)
+    if headless_control:
+        expected = headless_control == "ptc"
+        disabled = tuple(drows.get(rid, {}).get("disabled") for rid in REGISTRIES)
+        if want_ptc != expected or disabled != (expected, not expected):
+            buckets["mismatch"].append(("tool-presentation", "对照臂须显式启用指定的工具入口并关闭另一入口"))
     if want_ptc == got_ptc:
         buckets["aligned"].append(("tool-presentation", "工具面已切 PTC" if got_ptc else "工具面是原生执行器（与预设一致）"))
     else:
@@ -523,7 +672,17 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             left = [m for k, m in diffs if not (rid in allow and keys is not None and k in keys)]
             buckets["mismatch"].append((rid, "; ".join(left)[:240]))
 
+    # Compare all bundle insertions and host overrides, including disabled rows and
+    # tool-skill, whose bare preset declaration is refined by the package.
+    for rid, expected in bundle_rows.items():
+        if rid not in drows or not _same_config(dict(drows[rid], id=rid), expected):
+            buckets["mismatch"].append((rid, "组合包要求的行缺失或名称、启用状态、配置不一致"))
+        else:
+            buckets["aligned"].append((rid, f"与 {FLASH_PACKAGE}@{FLASH_VERSION} 组合包一致"))
+
     for rid, pr in prows.items():
+        if rid in bundle_rows:
+            continue
         if rid in EQUIV:
             if rid == "persona":
                 suffix = (pr.get("config") or {}).get("suffix")
@@ -537,7 +696,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                      if ok else "personaSuffix/prefix 与预设不一致"))
                 continue
             # PTC/原生执行器自己的参数（原来从来不比）
-            if rid in ("tool-executor-ptc", "tool-executor-native") and _row_cfg(pr):
+            if rid in TOOL_ROWS and _row_cfg(pr):
                 dr = drows.get(rid)
                 if dr is None:
                     buckets["mismatch"].append((rid, "预设给了执行器参数，但合成配置里没有这一行"))
@@ -549,7 +708,9 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             # 只有确认是「web 专用插件」的行、或在独立的缺席放行表（absent_allow，必须写理由）里的行才允许缺席；
             # 否则说明预设要求的这一行在合成配置里根本没有 —— 那正是「覆盖层被静默忽略 / 漏了一整行」的样子。
             # 审计 R-18（下游#4）：缺席分支不复用 allow，免得“整行被忽略”的门禁又变空。
-            if rid in web_only:
+            if rid in control_rows and pr == control_rows[rid]:
+                buckets["absent-in-headless"].append((rid, "对照臂限定为 headless，同版本出厂配置也无此条目"))
+            elif rid in web_only:
                 buckets["absent-in-headless"].append((rid, "headless base 没有这一行（web 专用插件）"))
             elif rid in absent_allow:
                 buckets["allowed"].append((rid, "缺席放行：" + _allow_entry(absent_allow[rid])[0]))
@@ -563,12 +724,8 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
             diffs.append(("disabled", f"disabled 预设={pdis} 实际={hdis}"))
         elif isinstance(pdis, tuple):
             pass  # 两边是同一个认不出的 !!js 表达式：算一致
-        pc = _row_cfg(pr, dsh_version=dsh_version)
         hc = _row_cfg(dr, dsh_version=dsh_version)
-        if rid == "compaction-basic" and _dsh_supports_retain_tail(dsh_version) is None and "retainTail" in hc:
-            cond_rt = _compaction_conditional_retain_tail(pr)
-            if cond_rt is not None:
-                pc = dict(pc, retainTail=cond_rt)
+        pc = _row_cfg(pr, dsh_version=dsh_version, observed=hc)
         judge(rid, diffs + config_diffs(pc, hc))
     # 审计 RT-06：双向比对——合成配置里多出预设没有的行不能静默通过。
     # 预设只列出部分插件。其余启用行要逐项核对同版 CLI 的无插件、无覆盖层出厂配置。
@@ -584,12 +741,15 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
         if bad_persona:
             buckets["mismatch"].append(("persona", "；".join(bad_persona)))
     for rid, dr in drows.items():
-        if rid in prows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
-            continue
-        if eff_disabled(dr.get("disabled"), is_win) is True:
-            buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
+        if rid in prows or rid in bundle_rows or rid in EQUIV_DUMP_ROWS or rid in BASE_DUMP_ROWS:
             continue
         base = (factory or {}).get(rid)
+        if eff_disabled(dr.get("disabled"), is_win) is True:
+            if rid != "tool-web" and base is not None and eff_disabled(base.get("disabled"), is_win) is not True:
+                buckets["mismatch"].append((rid, "覆盖层停用了同版出厂 headless 已启用的行"))
+                continue
+            buckets["extra-disabled"].append((rid, "合成配置多出预设没有的行，但已停用（记录备查，不判失败）"))
+            continue
         if base is not None and "__parse_error__" not in base:
             reason = "与同版出厂 headless 配置一致"
             if rid == "session-log-deepseek":
@@ -597,7 +757,7 @@ def compare(prows, dump_text, allow, absent_allow=None, web_only=None, persona_p
                 base = dict(base, config={**(base.get("config") or {}), "enabled": False})
                 reason = "公共覆盖层已关闭会话日志上传，其余设置与出厂一致"
             # 避免把数值 0 与 YAML false 当作相同配置。
-            if json.dumps(dr, sort_keys=True) == json.dumps(base, sort_keys=True):
+            if _same_config(dr, base):
                 buckets["aligned"].append((rid, reason))
                 continue
         buckets["mismatch"].append((rid, "合成配置多出预设没有的启用行（headless base/覆盖层带来的配置漂移）"))
@@ -642,14 +802,26 @@ def main():
     except PolicyError as ex:
         print(f"放行表：{ex}")
         return 2
-    text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
-    prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
     try:
+        arm = (cfg.get("arms") or {}).get(a.arm) or {}
+        bundle = None
+        if not a.preset_file and uses_flash_bundle(arm):
+            if a.preset != arm["preset"]:
+                raise ValueError("待验证预设与组合包实验臂不一致")
+            bundle = flash_bundle_rows(cfg, a.arm, ver)
+            plugins = bundle["preset-" + a.preset]["config"]["plugins"]
+            prows = {r["id"]: r for r in flat(plugins)}
+        else:
+            text = presets_dump(cfg, a.presets_dump, ver) if not a.preset_file else ""
+            prows = preset_rows(a.preset, text, a.preset_file, cfg, a.arm)
         # 离线传入预设文件时可能没有 DSH，仍然严格拒绝未经核实的额外启用行。
         factory = None if a.preset_file else factory_headless_rows(cfg)
+        expect = arm.get("expect") or {}
+        control = a.preset if expect.get("headlessControl") is True else None
         buckets = compare(prows, dump_text, policy["allow"], policy["absent_allow"], policy["web_only"],
-                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory)
-    except ValueError as ex:
+                          policy["factory_persona_prefix"], dsh_version=ver, factory=factory, headless_control=control,
+                          bundle_rows=bundle)
+    except (ValueError, OSError, yaml.YAMLError) as ex:
         print(f"预设解析失败：{ex}")
         return 2
     lines = [f"# 保真检查：臂 {a.arm} ↔ 预设 {a.preset}", f"# 预设行数 {len(prows)}；合成配置 {a.dump}",

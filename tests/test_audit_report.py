@@ -521,7 +521,7 @@ def test_s16_docstring_axis_count_matches():
 
 def test_s18_task_count_wording_consistent(tmp_path):
     c = check_package.task_counts(str(ROOT))
-    assert (c["shipped"], c["pool"], c["suite"], c["full"]) == (228, 160, 68, 236)
+    assert (c["shipped"], c["pool"], c["diagnostic"], c["suite"], c["full"]) == (228, 155, 5, 68, 236)
     assert check_package.check_counts(str(ROOT)) == []
     for rel in ("README.md", "THIRD-PARTY-DATA.md", "docs/design.md", "docs/technical.md"):
         assert "168 道" not in (ROOT / rel).read_text(encoding="utf-8"), rel
@@ -554,15 +554,16 @@ def test_s20_run_conditions_in_header(tmp_path):
     assert "run_conditions" in page
 
 
-def test_s20_missing_reasoning_and_config_fallback(tmp_path):
+def test_s20_missing_conditions_are_not_inferred_from_current_config(tmp_path):
     rows(tmp_path / "results_all.jsonl", [row(a, "know-1") for a in ("std", "ptc")])
     cfg = _cfg(tmp_path, max_parallel=6, slot_shards=2, stages={"stage1": {"slots_per_arm": 2}})
     data, md = report(tmp_path, config=cfg)
     cond = data["meta"]["run_conditions"]["std"]
     assert cond["reasoning_effort"]["value"] == "provider 默认档/未记录"
-    assert cond["max_parallel"] == {"value": "6", "source": "当前 config（运行记录未写入）"}
-    assert cond["slots_per_arm"]["value"] == "2"
-    assert "provider 默认档/未记录" in md and "取自当前 config" in md
+    for key in ("max_parallel", "slots_per_arm", "slot_shards"):
+        assert cond[key] == {"value": "未记录", "source": "未记录"}
+    assert "provider 默认档/未记录" in md and "max_parallel=未记录" in md
+    assert "并发条件未记录" in md and "取自当前 config" not in md
 
 
 def test_s20_inconsistent_concurrency_warns(tmp_path):

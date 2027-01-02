@@ -11,6 +11,7 @@ import time
 import isolation
 
 MAX_FILE = 16 << 20
+REVISION_EVENT = {"type": "dsh-bench/revision"}
 
 
 class InvalidDelivery(ValueError):
@@ -153,6 +154,9 @@ def run_pair(invoke, cmd, work, budget, events, errors, followup, stop):
             for src, dst in zip(extra, (events, errors)):
                 with open(src, "rb") as incoming, open(dst, "ab") as combined:
                     combined.write(b"\n")
+                    if dst == events:
+                        # Preserve the process boundary even when only the combined log is archived.
+                        combined.write(json.dumps(REVISION_EVENT).encode() + b"\n")
                     shutil.copyfileobj(incoming, combined)
     answer, info = collect(work, first, len(phases) == 2)
     return status, answer, dict(info, phases=phases)

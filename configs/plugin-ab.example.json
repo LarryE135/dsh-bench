@@ -1,5 +1,5 @@
 {
-  "_说明": "三臂插件对照模板（std vs ptc vs dsh-flash-presets lean-v3.5）。先用 tools/preset_to_overlay.py 生成 overlays/lean-v3-5.patch.yml，再配合 --suite quick 或 --suite plugin-stress 跑对比。",
+  "_说明": "DSH 0.4.0-rc.2 / 0.4.1-alpha.2 三臂对照（std、ptc、完整安装 dsh-flash-presets 0.4.6-alpha2 的 Lean v3.5）。用 tools/preset_to_overlay.py 按实际 DSH 版本生成 overlays/lean-v3-5.patch.yml，确认 setup 和 smoke --plan 通过后再比较。",
   "base_arm": "std",
   "model": "deepseek-flash",
   "llm_provider": "deepseek",
@@ -26,11 +26,13 @@
       "profile": null,
       "plugins": [],
       "patches": [
-        "overlays/standard.patch.yml"
+        "overlays/standard.patch.yml",
+        "overlays/registry-native.patch.yml"
       ],
       "proxy_port": 8701,
       "preset": "standard",
       "expect": {
+        "headlessControl": true,
         "rules": 0,
         "ptc": false,
         "mustHave": {
@@ -48,16 +50,17 @@
       "profile": null,
       "plugins": [],
       "patches": [
-        "overlays/native-ptc.patch.yml"
+        "overlays/standard.patch.yml",
+        "overlays/registry-ptc.patch.yml"
       ],
       "proxy_port": 8702,
       "preset": "ptc",
       "expect": {
+        "headlessControl": true,
         "rules": 0,
         "ptc": true,
         "mustHave": {
-          "tool-subagent": "modelSelection: true",
-          "tool-workflow": "disabled: true"
+          "tool-subagent": "modelSelection: true"
         },
         "mustNot": {
           "compaction-basic": "thresholdRatio"
@@ -70,7 +73,7 @@
     "lean-v3-5": {
       "profile": null,
       "plugins": [
-        "dsh-flash-presets@0.4.5-alpha2"
+        "dsh-flash-presets@0.4.6-alpha2"
       ],
       "patches": [
         "overlays/lean-v3-5.patch.yml"
@@ -84,8 +87,7 @@
         "mustHave": {
           "compaction-basic": "thresholdRatio: 0.25",
           "tool-result-pruner": "thresholdChars: 8192",
-          "tool-subagent": "modelSelection: true",
-          "tool-workflow": "disabled: true"
+          "tool-subagent": "modelSelection: true"
         },
         "toolsAny": ["run_code"],
         "toolsNone": ["read"]

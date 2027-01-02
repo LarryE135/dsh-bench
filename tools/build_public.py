@@ -11,8 +11,12 @@
 
 --pool 1.3 表示每个来源多抽 30% 当“候补”：预跑时坏题/全错题被剔除后，从候补里按顺序补位。
 """
-import argparse, base64, json, os, pickle, random, shutil, zlib
+import argparse, base64, json, os, pickle, random, shutil, sys, zlib
 from collections import defaultdict
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "bench"))
+import suites
 
 SEED = 20261103
 
@@ -195,7 +199,8 @@ def build_polyglot(raw, out, pool, rng):
         rows.append(write_task(out, tid, {
             "dimension": "编程", "source": "Aider Polyglot (Aider-AI/polyglot-benchmark, 源自 Exercism)",
             "source_id": f"{lang}/{name}", "license": "MIT（Exercism 各语言 track）",
-            "stratum": lang, "role": s["role"], "grader": f"polyglot_{lang}", "test_files": tests,
+            "stratum": lang, "role": "diagnostic" if tid in suites.DIAGNOSTIC_ONLY else s["role"],
+            "grader": f"polyglot_{lang}", "test_files": tests,
             "prompt": prompt, "timeout_s": 1500}, copytrees=copies))
     return rows
 

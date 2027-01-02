@@ -141,10 +141,12 @@ def check_licenses(pkg, z=None):
 
 
 def task_counts(pkg):
-    """随包题数、候选池（main+reserve）、插件压测、只披露题号的题，以及完整题单。"""
+    """随包题数、候选池（main+reserve）、诊断题、独立套件题、只披露题号的题和完整题单。"""
     rows = list(csv.DictReader(open(os.path.join(pkg, "manifest", "manifest.csv"), encoding="utf-8-sig")))
     shipped = len(rows)
     pool = sum(r.get("role") in ("main", "reserve") for r in rows)
+    diagnostic = sum(r.get("role") == "diagnostic" for r in rows)
+    suite = sum(r.get("role") == "suite" for r in rows)
     try:
         up = json.load(open(os.path.join(pkg, "manifest", "upstream.json"), encoding="utf-8"))
         tasks = up.get("tasks") if isinstance(up, dict) else up
@@ -155,7 +157,8 @@ def task_counts(pkg):
     own_suite = {b: sum(r.get("role") == "suite" and r.get("batch") == b and "CC0" in r["license"]
                         for r in rows) for b in ("plugin_v1", "agent_v2", "agent_v3", "agent_v4", "agent_v5", "agent_v6", "agent_v7")}
     own_main = sum(r.get("role") == "main" and "CC0" in (r.get("license") or "") for r in rows)
-    return {"shipped": shipped, "pool": pool, "suite": shipped - pool, "withheld": withheld, "full": shipped + withheld,
+    return {"shipped": shipped, "pool": pool, "diagnostic": diagnostic, "suite": suite,
+            "withheld": withheld, "full": shipped + withheld,
             "self": own, "third_party": shipped + withheld - own,
             "self_main": own_main, "self_v1": own - sum(own_suite.values()),
             "self_plugin": own_suite["plugin_v1"], "self_agent": own_suite["agent_v2"],
@@ -204,7 +207,7 @@ def check_counts(pkg):
         except OSError:
             continue
         for n in sorted({int(x) for x in re.findall(r"(?<![\d.])([1-9]\d\d) *道", text)} - allowed):
-            bad.append(f"{rel} 写了「{n} 道」，与实际口径不符（随包 {c['shipped']} = 候选池 {c['pool']} + 独立套件题 {c['suite']}，"
+            bad.append(f"{rel} 写了「{n} 道」，与实际口径不符（随包 {c['shipped']} = 候选池 {c['pool']} + 诊断题 {c['diagnostic']} + 独立套件题 {c['suite']}，"
                        f"完整题单 {c['full']}）")
         for need in sorted(required):
             if str(need) not in text:
@@ -420,12 +423,29 @@ def check_pkg(pkg, z=None, release=False):
             if zlost:
                 bad.append(f"zip 里缺题目文件 {len(zlost)} 个，例如 {zlost[:3]}（检查打包脚本的排除规则）")
     rows = list(csv.DictReader(open(os.path.join(pkg, "manifest", "manifest.csv"), encoding="utf-8-sig")))
-    if {r["task_id"] for r in rows} != set(tids):
+    roles = {r.get("task_id"): r.get("role") for r in rows}
+    if not all(roles.values()):
+        bad.append("manifest 缺少题目角色 role")
+    if set(roles) != set(tids):
         bad.append("manifest 与题目目录不一致（先跑 python bench/bench.py manifest）")
+    # --ref 仍支持没有诊断角色的历史发行包。
+    if "diagnostic" in roles.values():
+        for name, selected in (("v1-core", ("main", "diagnostic")), ("v2-core", ("main",))):
+            rel = f"suites/{name}.json"
+            expected = [tid for tid, role in roles.items() if role in selected]
+            try:
+                if json.loads(_read(pkg, rel))["task_ids"] != expected:
+                    bad.append(f"{rel} 题号或顺序与发行清单不符")
+                if z is not None and not any(p.endswith("/" + rel) for p in z.namelist()):
+                    bad.append(f"zip 里缺 {rel}")
+            except (OSError, ValueError, KeyError, TypeError) as ex:
+                bad.append(f"固定题单 {rel} 无法读取：{ex}")
     for t in tids:
         tp = os.path.join(tasks, t, "task.json")
         try:
             task = json.load(open(tp, encoding="utf-8"))
+            if task.get("role") != roles.get(t):
+                bad.append(f"{t}: 题目角色与发行清单不符")
             txt = prompting.render(task)
             if "{" in txt.split("交付要求：")[-1]:
                 bad.append(f"{t}: 交付模板有没填上的变量")

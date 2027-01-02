@@ -15,11 +15,13 @@
   - `llm_retries`: 模型重试/流超时重试次数
 """
 import datetime
+from itertools import groupby
 import json
 import os
 import re
 import sys
 
+import handoff
 import leakcheck
 
 for _s in (sys.stdout, sys.stderr):
@@ -473,7 +475,13 @@ def _detect_prune_marker(text, allow_fallback=False):
 
 
 def analyze_events(events):
-    """解析单个事件序列，返回标准化的事件级归因摘要字典。"""
+    """两轮由独立进程写出，seq 和调用 ID 都可能重用。先按轮归因，再合计。"""
+    turns = groupby(events, lambda row: row == handoff.REVISION_EVENT)
+    return merge_summaries(_analyze_turn(turn) for boundary, turn in turns if not boundary)
+
+
+def _analyze_turn(events):
+    """解析单个进程的事件序列，返回标准化的事件级归因摘要字典。"""
     s = {
         "final": False,
         "status_events": 0,
@@ -883,7 +891,7 @@ FATAL_EVENT_ERRORS = {"size_limit", "missing_zstd_decoder", "read_failed", "inva
 
 def merge_summaries(parts):
     """把多份 analyze_events 结果按字段相加（tool_stats 按工具合并）。"""
-    out = analyze_events(())
+    out = _analyze_turn(())
     tools = {}
     for part in parts:
         out["final"] = out["final"] or part["final"]

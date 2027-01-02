@@ -191,9 +191,13 @@ def test_calibrated_power_only_uses_selected_items(tmp_path):
     for tid, role in [('A', 'main'), ('B', 'main'), ('C', 'reserve'), ('D', 'reserve')]:
         d = tmp_path / 'tasks' / tid
         d.mkdir(parents=True)
-        (d / 'task.json').write_text(json.dumps(dict(task_id=tid, source='audit', role=role)))
+        (d / 'task.json').write_text(json.dumps(dict(task_id=tid, source='audit', role=role, grader='exact_int')))
         sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(d)))
-        logs += [row('std', tid, i, passed=(tid != 'B'), task_sha=sha, unverified=False, resampled=0) for i in (0, 1)]
+        logs += [row('std', tid, i, passed=(tid != 'B'), task_sha=sha, unverified=False, resampled=0,
+                     grading_id=grade_runs._expected_grading_id(d), experiment={'id': 'pre', 'model': 'fake'})
+                 for i in (0, 1)]
+    write(tmp_path / 'usage_std.jsonl', [dict(tag=r['rid'], status=200, resp_model='fake',
+                                             input_tokens=10, output_tokens=1) for r in logs])
     fp = tmp_path / 'results_std_r0.jsonl'
     write(fp, logs)
     dst = tmp_path / 'cal.json'
@@ -204,7 +208,7 @@ def test_calibrated_power_only_uses_selected_items(tmp_path):
     cli('calibrate', *args, expected=2)
 
 
-@pytest.mark.parametrize('batch, expected', [('base', 87), ('hard2', 16), ('plugin_v1', 10)])
+@pytest.mark.parametrize('batch, expected', [('base', 82), ('hard2', 16), ('plugin_v1', 10)])
 def test_real_batch_selection_before_network(monkeypatch, batch, expected):
     cfg = json.loads((ROOT / 'config.example.json').read_text(encoding='utf-8'))
     monkeypatch.setattr(bench, 'cfg_load', lambda: cfg)
@@ -220,6 +224,7 @@ def test_real_batch_selection_before_network(monkeypatch, batch, expected):
     args = SimpleNamespace(batch=batch, no_gate=True)
     assert bench.cmd_stage(args, 'stage1') == 1
     assert len(selected) == expected
+    assert not (set(selected) & suites.DIAGNOSTIC_ONLY)
 
 
 def test_duplicate_identifiers_rejected(tmp_path):
@@ -950,11 +955,16 @@ def test_v140_calibration_file_requires_quality_attestation_in_sample_size(tmp_p
         tid = f"know-t{i:02d}"
         tdir = tasks_dir / tid
         tdir.mkdir(parents=True)
-        (tdir / "task.json").write_text(json.dumps({"task_id": tid, "source": "s", "role": "main"}), encoding="utf-8")
+        (tdir / "task.json").write_text(json.dumps({"task_id": tid, "source": "s", "role": "main",
+                                                    "grader": "exact_int"}), encoding="utf-8")
         sha = external_suite.task_fingerprint(external_suite.load_task_dir(str(tdir)))
+        gid = grade_runs._expected_grading_id(tdir)
         for rep in (0, 1):
-            records.append(row("std", tid, rep, passed=(rep == 0 or i < 10), task_sha=sha, unverified=False, resampled=0))
+            records.append(row("std", tid, rep, passed=(rep == 0 or i < 10), task_sha=sha, unverified=False,
+                               resampled=0, grading_id=gid, experiment={"id": "pre", "model": "fake"}))
     write(runs_dir / "results_std_r0.jsonl", records)
+    write(runs_dir / "usage_std.jsonl", [dict(tag=r["rid"], status=200, resp_model="fake",
+                                             input_tokens=10, output_tokens=1) for r in records])
     cal = tmp_path / "final_ids.json"
     cli("calibrate", "--tasks", tasks_dir, "--runs", runs_dir, "--out", cal)
     doc = json.loads(cal.read_text(encoding="utf-8"))

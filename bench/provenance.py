@@ -171,7 +171,7 @@ def matches_baseline(stamp, plan, arm):
             and stamp["schedule"].get(plan["base"]) == plan["schedule"].get(arm))
 
 
-def execution_conflicts(records, experiment_id_, cfg, slot_counts, active_shards):
+def execution_conflicts(records, experiment_id_, cfg, slot_counts, configured_shards):
     """Return changed runtime conditions on a resume of the same experiment.
 
     The experiment ID freezes model/plugin inputs, not concurrency.  That is useful for
@@ -180,20 +180,20 @@ def execution_conflicts(records, experiment_id_, cfg, slot_counts, active_shards
     record these values, so refuse before dispatch without requiring a new ledger
     schema.  Missing fields (legacy records) are unknown, not evidence of a mismatch.
     """
-    want = {"max_parallel": max(1, int(cfg.get("max_parallel", 4))), "slot_shards": active_shards}
+    import outcomes
+    want = {"max_parallel": max(1, int(cfg.get("max_parallel", 4))), "slot_shards": configured_shards}
     out = []
     for rec in records:
         if experiment_id(rec) != experiment_id_:
             continue
         arm = rec.get("arm")
-        for key, value in want.items():
-            got = rec.get(key)
-            if got is not None and got != value:
-                out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}")
+        expected = want.copy()
         if arm in slot_counts:
-            got = rec.get("slots_per_arm")
-            if got is not None and got != slot_counts[arm]:
-                out.append(f"{arm}: slots_per_arm 原为 {got!r}，本次为 {slot_counts[arm]!r}")
+            expected["slots_per_arm"] = slot_counts[arm]
+        for key, value in expected.items():
+            for got in outcomes.condition_values(rec, key):
+                if str(got) != str(value):
+                    out.append(f"{arm or '?'}: {key} 原为 {got!r}，本次为 {value!r}")
     return sorted(set(out))
 
 
@@ -246,6 +246,8 @@ def experiment(cfg, dsh_version, launcher_id):
             # 审计 RT-10：已安装插件 node_modules 实际内容 + 预设 YAML 内容，不再只摘要 manifest
             "content": profile_content_digest(pdir) if pdir else {},
         }
+        if (arm.get("expect") or {}).get("headlessControl") is True:
+            arms[name]["headless_control"] = True
     return {
         "id": digest([1, common, arms, list(arms) if common["stagger_arms"] else []]),
         "environment_id": digest([1, common]),

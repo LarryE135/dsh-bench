@@ -5,7 +5,7 @@
  "source_id": "python/paasio",
  "license": "MIT（Exercism 各语言 track）",
  "stratum": "python",
- "role": "main",
+ "role": "diagnostic",
  "grader": "polyglot_python",
  "test_files": [
   "paasio_test.py",

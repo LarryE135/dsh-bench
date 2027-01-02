@@ -1,0 +1,5 @@
+# DSH 0.4 版本之间的 headless 默认入口会变化，显式选定原生工具。
+- id: tool-registry-native
+  disabled: false
+- id: tool-registry-ptc
+  disabled: true

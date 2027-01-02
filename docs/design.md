@@ -6,19 +6,21 @@
 
 为了能回答，题必须是**客观可判**、**便宜**、**覆盖面够**，并且让两臂在完全相同的条件下作答。
 
-## 2 题目构成（103 道主测 + 57 道候补）
+## 2 题目构成（98 道主测 + 57 道候补）
 
-> **题量口径（全仓统一）**：随包 **228** 道 = 候选池 **160**（103 主测 + 57 候补）+ **10** 道插件压测（plugin-stress）+ **12** 道 agent_v2 + **18** 道 agent_v3 + **8** 道 agent_v4 + **8** 道 agent_v5 + **8** 道 agent_v6 + **4** 道 agent_v7。
-> 另有 **8** 道 C-Eval 只披露题号、可本地抓回，加上后完整题单为 **236** 道。下表是 103 道主测的构成（know-mmlupro-1706 的上游标准答案在现行美国法下已过时，审计 G-10 起移到候补，题目指纹不变）。
+> 随包 **228** 道 = 候选池 **155**（98 主测 + 57 候补）+ **5** 道仅供诊断的编程题 + **10** 道插件压测（plugin-stress）+ **12** 道 agent_v2 + **18** 道 agent_v3 + **8** 道 agent_v4 + **8** 道 agent_v5 + **8** 道 agent_v6 + **4** 道 agent_v7。
+> 另有 **8** 道 C-Eval 只披露题号、可本地抓回，加上后完整题单为 **236** 道。下表是 `v2-core` 的 98 道主测题。
 
 | 维度 | 题数 | 来源 | 判分方式 |
 |---|---|---|---|
-| 编程 | 38 | LiveCodeBench v6（2025-01~04 新题）23 + Aider Polyglot（Python 10 / JavaScript 5）15 | 隐藏测试全部通过才计 1 分 |
+| 编程 | 33 | LiveCodeBench v6（2025-01~04 新题）23 + Aider Polyglot（Python 6 / JavaScript 4）10 | 隐藏测试全部通过才计 1 分 |
 | 日常办公 | 25 | SpreadsheetBench Verified-400 15 + 自建办公文件任务 10 | 单元格级比对 / 脚本核对输出文件 |
 | 知识 | 7 | MMLU-Pro 7（C-Eval 的 6 道按上游许可只披露题号，用 `bench/fetch_data.py` 抓回） | 选项字母完全一致 |
 | 长任务注意力 | 33 | 自建「大仓库找信息」9 + 自建「长链路多步指令」12 + LongBench v2（short）12 | 整数完全一致 / 检查项全过 |
 
-新一轮的 [agent-v3 与 agent-challenge](agent-challenge.md) 另用固定题单，沿用严格验收。固定套件 `v1-core` 和 [`agent-hard`](agent-hard.md) 均不需要改写主测角色。`agent-pilot` 是后者的 8 题子集。`pilot-report` 只做诊断。选择预跑校准时，全对主测题保留为 `easy`，部分正确为 `medium`，没有预跑记录的主测题保留并标注 `unpiloted`。坏题或全错题才从同来源、同分层且预跑合格的候补中按题号顺序补位。候补共 57 道，含移出主测的 know-mmlupro-1706。
+原 `v1-core` 的 103 题保留用于复核。JavaScript 的 promises 及 Python 的 dot-dsl、grep、paasio、pov 即使答对也无法满足判分隔离要求。这 5 题的角色为 `diagnostic`，不参与预跑校准、候补或正式比较。报告保留原计划的题数与摘要，换用新题单复核旧数据也不能取得正式结论。
+
+新一轮的 [agent-v3 与 agent-challenge](agent-challenge.md) 另用固定题单，沿用严格验收。固定套件 `v2-core` 和 [`agent-hard`](agent-hard.md) 均不需要改写主测角色。`agent-pilot` 是后者的 8 题子集。`pilot-report` 只做诊断。选择预跑校准时，全对主测题保留为 `easy`，部分正确为 `medium`，没有预跑记录的主测题保留并标注 `unpiloted`。坏题或全错题才从同来源、同分层且预跑合格的候补中按题号顺序补位。候补共 57 道，含移出主测的 know-mmlupro-1706。
 
 > GPQA Diamond 是门控题：需要在 Hugging Face 上同意条款并配 `HF_TOKEN`，用 `run.sh gpqa` 现场生成。未生成且未本地抓回 C-Eval 时知识维度主测为 7 道（抓回 C-Eval 后为 13 道）——不影响配对比较（两臂题集一致），只是知识维度的绝对精度与检验把握更低。
 
@@ -68,7 +70,7 @@
 |---|---|---|
 | 自建题 | 31（仅主测；全量 122 = 54 道 v1 办公/长任务 + 10 道插件压测 + 12 道 agent_v2 + 18 道 agent_v3 + 8 道 agent_v4 + 8 道 agent_v5 + 8 道 agent_v6 + 4 道 agent_v7，见 THIRD-PARTY-DATA.md） | CC0（本仓库自行发布） |
 | LiveCodeBench v6 | 23 | CC（题面源自 LeetCode/AtCoder，仅限非商业研究） |
-| Aider Polyglot | 15 | MIT（Exercism 各 track） |
+| Aider Polyglot | 10 主测 | MIT（Exercism 各 track） |
 | SpreadsheetBench Verified | 15 | CC BY-SA 4.0 |
 | LongBench v2 | 12 | Apache-2.0 |
 | MMLU-Pro | 7 | MIT |

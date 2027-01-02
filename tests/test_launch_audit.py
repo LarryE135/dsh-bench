@@ -306,6 +306,43 @@ def test_subset_does_not_redefine_plan(trial, monkeypatch):
     assert captured == [(provenance.plan_stamp(trial.cfg, ['T', 'U']), {'T'})]
 
 
+@pytest.mark.parametrize('first_active, resume_only', [(1, None), (2, ['U'])])
+def test_shard_plan_survives_subset_and_resume(trial, first_active, resume_only):
+    other = trial.tasks / 'U'
+    (other / 'workspace').mkdir(parents=True)
+    task = json.loads((trial.tasks / 'T' / 'task.json').read_text())
+    (other / 'task.json').write_text(json.dumps(dict(task, task_id='U')))
+    trial.cfg.update(slot_shards=2, max_parallel=1)
+    cfg = run_bench.prepare_experiment(dict(trial.cfg, _active_shards=first_active,
+                                            _plan=provenance.plan_stamp(trial.cfg, ['T', 'U'])))
+    # Write a real slot record without a provider. Only the T shard has finished.
+    run_bench.run_slot(cfg, 'std', [0], 'all', str(trial.tasks), str(trial.out), 8720, only={'T'}, dry_run=True)
+    ledger = next(trial.out.glob('attempts_*.jsonl'))
+    record = json.loads(ledger.read_text(encoding='utf-8'))
+    assert record['status'] == 'dry'
+    assert (record['slot_shards'], record['active_shards']) == (2, first_active)
+    completed = dict(record, status='ok', graded=True, detail={'pending': True})
+    ledger.write_text(json.dumps(completed) + '\n', encoding='utf-8')
+    trial.args.unverified = True
+    trial.args.only, trial.args.max_new = resume_only, 1
+    trial.args.plan = True
+    assert dispatch(trial) == 0 and not trial.calls
+    trial.args.plan = False
+    # The offline health stub stops the launch after the same successful preflight.
+    assert dispatch(trial) != 0 and trial.calls == ['health']
+
+
+@pytest.mark.parametrize('field', ['slot_shards', 'max_parallel', 'slots_per_arm'])
+def test_changed_conditions_rejected_before_preview_or_health(trial, field, capsys):
+    trial.args.unverified = True
+    record = dict(seed(trial, 'provider_error'), **{field: 3})
+    (trial.out / 'attempts_x.jsonl').write_text(json.dumps(record) + '\n', encoding='utf-8')
+    for preview in (True, False):
+        trial.args.plan = preview
+        assert dispatch(trial) != 0 and not trial.calls
+        assert field in capsys.readouterr().out
+
+
 def test_changed_task_is_not_a_new_paid_slot(trial):
     seed(trial)
     trial.args.unverified = True

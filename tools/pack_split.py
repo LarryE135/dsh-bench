@@ -56,10 +56,11 @@ def build(read, out):
     commit = common["SOURCE_COMMIT"].decode().strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*", version) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("无效版本或来源提交")
-    # Reproduce the published 1.4 kits from their full ZIPs. Never interpret a
-    # missing challenge roster in a current archive as a request for the old kit.
+    # Reproduce published kits from their full ZIPs. A missing file in a new
+    # build is an error, not evidence that the build uses an older layout.
     legacy = version in ("1.4.0", "1.4.1")
-    if not legacy and version != (HERE.parent / "VERSION").read_text(encoding="utf-8").strip():
+    original_v7 = (version, commit) == ("1.5.0", "513dd8f1e5a1c1a5d16ae51f0e18b53dc61dede5")
+    if not (legacy or original_v7) and version != (HERE.parent / "VERSION").read_text(encoding="utf-8").strip():
         raise ValueError(f"不支持拆分 {version}，请使用对应版本的打包工具")
     shared = SHARED if version != "1.4.0" else tuple(m for m in SHARED if m != "winjob")
     for module in shared:
@@ -102,6 +103,9 @@ def build(read, out):
     for path in ("bench/fidelity_allow.yml", "overlays/common.patch.yml",
                  "overlays/standard.patch.yml", "overlays/native-ptc.patch.yml"):
         test[path] = read(path)
+    if not (legacy or original_v7):
+        for path in ("bench/request_quality.py", "bench/flash_compaction.json"):
+            test[path] = read(path)
     cfg = json.loads(read("config.example.json"))
     cfg.update(grading="manual", pre_repeats=1, slot_shards=1, max_parallel=1,
                _说明=("精简测试包。默认 std 单遍。pre 默认 agent-mini，使用 --suite agent-focus 可补齐。" if legacy else

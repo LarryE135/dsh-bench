@@ -70,6 +70,8 @@ def design_power(design, margin, sims=2000, delta=0.0, seed=1, conf=.95):
 
 
 if __name__ == "__main__":
+    # 精简测试包按清单校验目录。导入 suites 等本地模块前禁止写入 __pycache__。
+    sys.dont_write_bytecode = True
     ap = argparse.ArgumentParser()
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--pre", help="预跑目录（推荐，含待评作答），或只读指定成绩文件的 glob")
@@ -84,7 +86,7 @@ if __name__ == "__main__":
         if a.calibration:
             import os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import provenance
+            import provenance, suites
             with open(a.calibration, encoding="utf-8") as f:
                 calibration = json.load(f)
             if not isinstance(calibration, dict):
@@ -111,17 +113,18 @@ if __name__ == "__main__":
             if quality.get("pilot_digest") != want_digest:
                 ap.error("校准文件的预跑成绩摘要与质量记录不一致，请重新运行 calibrate.py 或改用 --pre")
             chosen = {x["task_id"] if isinstance(x, dict) else x for x in final}
+            if chosen & suites.DIAGNOSTIC_ONLY:
+                ap.error("校准文件含仅供诊断的题，请用当前题库重新校准")
             d = {tid: v for tid, v in raw_passes.items() if tid in chosen and v}
             if chosen - set(d):
                 ap.error("正式题单含未预跑题，不能按残缺题单估计功效")
         else:
-            import glob, os
+            import os
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import analyze
             # 审计 S-16：与报告同一口径过滤（自检拦下 / 判分器报错 / 未判分不算），同一道题只用最新指纹
             d = {tid: passes for tid, (_, passes) in analyze.pre_pass_rates(
-                a.pre if os.path.isdir(a.pre) else sorted(glob.glob(a.pre)),
-                arm=a.arm, experiment=a.experiment).items() if passes}
+                a.pre, arm=a.arm, experiment=a.experiment).items() if passes}
         if not d:
             ap.error("没有可用于功效估计的预跑成绩")
         if any(not isinstance(v, list) or not v or any(not isinstance(p, bool) for p in v) for v in d.values()):
@@ -133,7 +136,8 @@ if __name__ == "__main__":
             sys.exit(0)
         print(f"! {APPROX_NOTE}。")
     else:
-        base = prior(100, rng)
+        import suites
+        base = prior(suites.DEFAULT_CORE_SIZE, rng)
     print(f"题数 {len(base)}，平均答对率 {statistics.fmean(base):.2f}")
     print("margin(分)  r=1    r=2    r=3    r=5    （真实 Δ=0 时证明非劣效的把握）")
     for m in (2, 3, 5, 8):

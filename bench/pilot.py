@@ -39,10 +39,12 @@ def _planned_per_item(cfg, plan):
 
 def _exclusion(row):
     detail = row.get("detail") or {}
-    if detail.get("high_trust") is False:
+    if suites.diagnostic_only(row) or detail.get("high_trust") is False:
         return "低信任判分"
     if row.get("leak_suspect"):
         return "疑似越界"
+    if row.get("status") == "work_missing" or detail.get("grader_error") == "work_missing":
+        return "答卷归档缺失，请恢复归档后补评"
     if "grader_error" in detail:
         return "评分故障"
     return (
@@ -52,14 +54,16 @@ def _exclusion(row):
     )
 
 
-def summarize(cfg, tasks, rows, excluded):
+def assess(cfg, tasks, rows, excluded):
+    """诊断和换题共用的准入检查。仅缺计价字段不影响成绩和选题。"""
     reps = cfg.get("pre_repeats", 2)
     if type(reps) is not int or reps < 1:
         raise SystemExit("pre_repeats 需要正整数")
     plan = provenance.plan_stamp(cfg, tasks)
-    per_item = _planned_per_item(cfg, plan)
-    arm = plan["base"]
     warnings = []
+    diagnostic = {tid for tid, task in tasks.items() if suites.diagnostic_only(task)}
+    if diagnostic:
+        warnings.append("原题单含仅供诊断的题，无法用于正式计划：" + "、".join(sorted(diagnostic)))
     grouped = defaultdict(dict)
     problems = defaultdict(set)
     expected = set(range(reps))
@@ -72,6 +76,8 @@ def summarize(cfg, tasks, rows, excluded):
         if row.get("multiple_answers") or row.get("score_conflict"):
             problems[tid].add("同格多答或评分冲突")
         problems[tid].update(outcomes.quality_issues([row]))
+        if row.get("usage_log_error") or row.get("usage_ambiguous") or row.get("usage_conflict"):
+            problems[tid].add("用量记录写入失败或归属不明")
         if not row.get("rid") or not (row.get("experiment") or {}).get("id"):
             problems[tid].add("缺少答卷或实验标识")
         grouped[tid][row["rep"]] = row
@@ -91,24 +97,49 @@ def summarize(cfg, tasks, rows, excluded):
     if rows and (len(hosts) > 1 or not all(hosts)):
         warnings.append("预跑平台缺失或混用")
 
+    previous = os.environ.get("DSHB_GRADE_TIME_SCALE")
+    try:
+        if cfg.get("grade_time_scale") is not None:
+            os.environ["DSHB_GRADE_TIME_SCALE"] = str(cfg["grade_time_scale"])
+        for tid, task in tasks.items():
+            by_rep = grouped[tid]
+            missing = sorted(expected - by_rep.keys())
+            if tid in diagnostic:
+                problems[tid].add("不计入正式题单，无需补跑")
+            elif missing:
+                problems[tid].add("缺少有效遍次 " + ",".join(map(str, missing)))
+            if by_rep:
+                gid = grade_runs._expected_grading_id(
+                    task["_task_dir"], cfg.get("external_grader_cmd"), cfg.get("external_grader_version")
+                )
+                if not gid or any(r.get("grading_id") != gid for r in by_rep.values()):
+                    problems[tid].add("评分版本不符或缺失")
+    finally:
+        if previous is None:
+            os.environ.pop("DSHB_GRADE_TIME_SCALE", None)
+        else:
+            os.environ["DSHB_GRADE_TIME_SCALE"] = previous
+    return grouped, problems, models, warnings
+
+
+def summarize(cfg, tasks, rows, excluded):
+    grouped, problems, models, warnings = assess(cfg, tasks, rows, excluded)
+    reps = cfg.get("pre_repeats", 2)
+    plan = provenance.plan_stamp(cfg, tasks)
+    per_item = _planned_per_item(cfg, plan)
+    arm = plan["base"]
+    diagnostic = {tid for tid, task in tasks.items() if suites.diagnostic_only(task)}
     items, accepted = [], []
     for tid, task in tasks.items():
         by_rep = grouped[tid]
-        missing = sorted(expected - by_rep.keys())
-        if missing:
-            problems[tid].add("缺少有效遍次 " + ",".join(map(str, missing)))
-        if by_rep:
-            gid = grade_runs._expected_grading_id(
-                task["_task_dir"], cfg.get("external_grader_cmd"), cfg.get("external_grader_version")
-            )
-            if not gid or any(r.get("grading_id") != gid for r in by_rep.values()):
-                problems[tid].add("评分版本不符或缺失")
         valid = not problems[tid]
         samples = list(by_rep.values()) if valid else []
         accepted.extend(samples)
         hits = sum(r["pass"] for r in samples)
         failures = Counter(r.get("status", "unknown") for r in samples if r.get("status") != "ok")
-        if not valid:
+        if tid in diagnostic:
+            group = "仅供诊断"
+        elif not valid:
             group = "待核查"
         elif failures:
             group = "有运行失败"
@@ -147,7 +178,7 @@ def summarize(cfg, tasks, rows, excluded):
         counts = Counter(i["group"] for i in part)
         cohorts[name] = {"n_tasks": len(part), "groups": dict(counts)}
     billed = [item["cost_per_run"] for item in items if item["cost_per_run"] is not None]
-    if len(billed) != len(tasks):
+    if len(billed) != len(tasks) and not diagnostic:
         warnings.append("存在未完成或缺账题，不外推总费用")
     return {
         "base": arm,
@@ -160,7 +191,7 @@ def summarize(cfg, tasks, rows, excluded):
         "valid_cells": len(accepted),
         "pass_rate": mean(r["pass"] for r in accepted) if consistent else None,
         "cohorts": cohorts,
-        "formal_cells": per_item * len(tasks),
+        "formal_cells": None if diagnostic else per_item * len(tasks),
         "billed_tasks": len(billed),
         "projected_cost": sum(billed) * per_item if not warnings else None,
         "currency": cfg.get("currency") or "CNY",
@@ -190,16 +221,7 @@ def report(cfg, config_path, runs, tdir, suite, experiment):
 
     result = analyze.load(runs, analyze.load_price(config_path), scope=match, experiment=experiment)
     rows = list(result.get(base, {}).values())
-    previous = os.environ.get("DSHB_GRADE_TIME_SCALE")
-    try:
-        if cfg.get("grade_time_scale") is not None:
-            os.environ["DSHB_GRADE_TIME_SCALE"] = str(cfg["grade_time_scale"])
-        data = summarize(cfg, tasks, rows, analyze.EXCLUDED)
-    finally:
-        if previous is None:
-            os.environ.pop("DSHB_GRADE_TIME_SCALE", None)
-        else:
-            os.environ["DSHB_GRADE_TIME_SCALE"] = previous
+    data = summarize(cfg, tasks, rows, analyze.EXCLUDED)
     data["experiment"] = provenance.select_experiment(rows + analyze.EXCLUDED, experiment)
     data["suite"] = suite
     return data
@@ -212,7 +234,7 @@ def render(data):
     )
     print(
         f"{data['n_tasks']} 题 / {data['n_clusters']} 簇，完整题的有效答卷 {data['valid_cells']}/{data['pre_cells']} 份。"
-        f"正式计划 {data['formal_cells']} 份。"
+        + (f"正式计划 {data['formal_cells']} 份。" if data["formal_cells"] is not None else "")
     )
     print("  ".join(f"{k} {n} 题" for k, n in data["groups"].items()))
     if len(data["cohorts"]) > 1:

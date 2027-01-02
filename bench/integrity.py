@@ -3,18 +3,21 @@
 
 用途：
   1. 每次运行是一行 JSON（jsonl）。进程被杀时最后一行可能写坏 —— 本工具把坏行摘出来
-     备份成 *.bad，让文件回到「每行都是合法 JSON」的状态（否则后续统计会整段跳过）。
+     备份成 *.bad。涉及正式记录的修复会留下 _repair_pending.json，核实前暂停续跑和正式报告。
   2. 打印各臂各遍已完成题数、以及 status 分布，用来判断「是不是跑满了」。
 
 用法：
   python bench/integrity.py --runs runs            # 只看统计
   python bench/integrity.py --runs runs --fix       # 真改文件（先备份 *.bad）
+  # 核对 *.bad、原件、用量与重评记录，补回缺失证据。无法核实时不要确认。
+  python bench/integrity.py --runs runs --confirm-repair  # 人工确认本目录所有待核查项
   python bench/integrity.py --runs runs_pre --want 110
 """
 import argparse
 import contextlib
 import time
 import collections
+import fnmatch
 import glob
 import json
 import os
@@ -29,6 +32,9 @@ for _s in (sys.stdout, sys.stderr):
 
 
 _APPEND_LOCK = threading.Lock()
+_LEDGERS = ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl", "_map.jsonl",
+            "_regrade_failures.jsonl")
+_PENDING = "_repair_pending.json"
 
 
 class RunLock:
@@ -101,7 +107,7 @@ def maintenance_lock(runs):
 
 def damaged_ledgers(runs):
     """保守检查：损坏行的实验、臂和 tag 均不可知，不能将其当成没答过或没花钱。"""
-    for pattern in ("attempts_*.jsonl", "results_*.jsonl", "usage_*.jsonl", "_forgotten.jsonl", "_map.jsonl"):
+    for pattern in _LEDGERS:
         for fp in sorted(glob.glob(os.path.join(runs, pattern))):
             with open(fp, "rb") as f:
                 for n, raw in enumerate(f, 1):
@@ -126,7 +132,22 @@ def unresolved_runs(runs):
     return sorted(str(key[-1]) for key in pending)
 
 
+def repair_pending(runs):
+    return os.path.exists(os.path.join(runs, _PENDING))
+
+
+def require_reviewed(runs):
+    if repair_pending(runs):
+        raise SystemExit(f"账本修复后仍待核查，详见 {os.path.join(runs, _PENDING)}。"
+                         "请比对 *.bad、原件、用量与重评记录，补回缺失证据。核实后再运行 "
+                         f'python bench/integrity.py --runs "{runs}" --confirm-repair')
+
+
 def require_intact(runs, *, regrade=False):
+    if not regrade:
+        require_reviewed(runs)
+    elif repair_pending(runs):
+        print("注意：本次仅离线重评，账本修复仍待核查，不能据此恢复正式报告。", file=sys.stderr)
     bad = list(damaged_ledgers(runs))
     if regrade:
         # 显式离线重评可抢救仍可读的结果，原始坏行保留；不能凭此恢复正式续跑或报告。
@@ -187,6 +208,15 @@ def append_jsonl(path, rec, ensure_ascii=False, fsync=True):
     """追加一行 JSON（审计 R-06）：文件末尾不是换行（上次写到一半被杀）就先补一个换行，
     再用一次 os.write 写完整行，最后 fsync。避免新记录粘在坏行后面一起丢掉。"""
     data = (json.dumps(rec, ensure_ascii=ensure_ascii) + "\n").encode("utf-8")
+    append_raw_jsonl(path, data, fsync=fsync)
+
+
+def append_raw_jsonl(path, data, *, fsync=True):
+    """原样追加一批以换行分隔的记录，兼容原文件或新数据的末行无换行。"""
+    if not data:
+        return
+    if not data.endswith(b"\n"):
+        data += b"\n"
     flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
     with _APPEND_LOCK:
         fd = os.open(path, flags, 0o644)
@@ -196,10 +226,7 @@ def append_jsonl(path, rec, ensure_ascii=False, fsync=True):
             if os.write(fd, data) != len(data):
                 raise OSError(f"写入不完整：{path}")
             if fsync:
-                try:
-                    os.fsync(fd)
-                except OSError:
-                    pass
+                os.fsync(fd)
         finally:
             os.close(fd)
 
@@ -234,10 +261,38 @@ def broken_lines(path):
     return keep, bad
 
 
+def _record_repair(runs, name, count):
+    """先登记再重写主账。中断后宁可重复核对，也不将缺失记录当成已核实。"""
+    path = os.path.join(runs, _PENDING)
+    entries = []
+    if repair_pending(runs):
+        entries = _read_repairs(path)
+    entries.append({"backup": name + ".bad", "removed_lines": count, "at": time.time()})
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(entries, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".tmp", path)
+
+
+def _read_repairs(path):
+    with open(path, encoding="utf-8") as f:
+        try:
+            entries = json.load(f)
+        except ValueError:
+            entries = None
+    if not isinstance(entries, list) or not entries or any(
+            not isinstance(item, dict) or not item.get("backup") or not item.get("removed_lines") for item in entries):
+        raise SystemExit(f"待核查清单损坏：{path}。请从备份恢复清单后再核对。")
+    return entries
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", default="runs", help="runs 目录（默认 runs）")
-    ap.add_argument("--fix", action="store_true", help="真改文件：丢掉坏行，坏行备份到 <file>.bad")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--fix", action="store_true", help="备份坏行到 <file>.bad 后摘除，正式账本待人工核实")
+    mode.add_argument("--confirm-repair", action="store_true", help="已人工核实并恢复本目录所有待核查记录，解除暂停")
     ap.add_argument("--want", type=int, default=0, help="每个已观察到的臂×遍期望的作答行数（仅粗查，不替代阶段对账）")
     a = ap.parse_args()
 
@@ -246,7 +301,7 @@ def main():
         print("找不到 runs 目录：" + runs)
         return 2
 
-    if a.fix:
+    if a.fix or a.confirm_repair:
         with maintenance_lock(runs):
             return inspect_ledgers(runs, a)
     return inspect_ledgers(runs, a)
@@ -265,6 +320,9 @@ def inspect_ledgers(runs, a):
                 f.write(bad)
                 f.flush()
                 os.fsync(f.fileno())
+            name = os.path.basename(fp)
+            if any(fnmatch.fnmatch(name, pattern) for pattern in _LEDGERS):
+                _record_repair(runs, name, len(bad.splitlines()))
             rewrite_jsonl(fp, keep)
 
     print("坏行检查（%s）：%s" % (runs, "已修" if a.fix else "只报告，加 --fix 才改"))
@@ -302,6 +360,18 @@ def inspect_ledgers(runs, a):
     lost = unresolved_runs(runs)
     if lost:
         print(f"缺失终态 {len(lost)} 份，请核查原件、用量与备份，不能靠 --fix 恢复：{lost[:10]}")
+    if repair_pending(runs):
+        if getattr(a, "confirm_repair", False) and not fixed and not lost:
+            # 保留人工核实记录。已有 *.bad 或已确认的修复不应永久阻断后续分析。
+            archive = f"_repair_confirmed_{time.time_ns()}.json"
+            _read_repairs(os.path.join(runs, _PENDING))
+            os.replace(os.path.join(runs, _PENDING), os.path.join(runs, archive))
+            print(f"已记录人工核实，清单保留在 {archive}。")
+        else:
+            print(f"账本修复仍待核查，清单见 {_PENDING}。请核对 *.bad 和原件，恢复缺失证据。"
+                  "确认无误后才可使用 --confirm-repair 恢复续跑和报告。")
+            if not a.fix:
+                return 1
     return int(bool(lost) or (bool(fixed) and not a.fix))
 
 

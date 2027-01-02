@@ -249,17 +249,20 @@ class TestV12SuitesClustersAttributionAndSnapshots(unittest.TestCase):
     def test_suites_integrity_and_cluster_mapping(self):
         import suites
         rows = {r["name"]: r for r in suites.summarize_suites(ROOT)}
-        for name in ("v1-core", "quick", "plugin-stress", "permissive", "full"):
+        for name in ("v1-core", "v2-core", "quick", "plugin-stress", "permissive", "full"):
             self.assertIn(name, rows)
             self.assertEqual(rows[name]["missing"], [])
         # 审计 G-10：know-mmlupro-1706 移到候补，v1-core 104 → 103 题、87 → 86 簇
         self.assertEqual(rows["v1-core"]["n_tasks"], 103)
         self.assertEqual(rows["v1-core"]["n_clusters"], 86)
+        self.assertEqual(rows["v2-core"]["n_tasks"], 98)
+        self.assertEqual(rows["v2-core"]["n_clusters"], 81)
         self.assertEqual(rows["plugin-stress"]["n_tasks"], 10)
         self.assertEqual(rows["plugin-stress"]["n_clusters"], 10)
         self.assertEqual(rows["quick"]["n_tasks"], 24)
         self.assertEqual(rows["quick"]["n_clusters"], 24)
-        self.assertEqual(rows["full"]["n_tasks"], 113)
+        self.assertEqual(rows["full"]["n_tasks"], 108)
+        self.assertEqual(rows["permissive"]["n_tasks"], 85)
         self.assertEqual(suites.cluster_of("long-chain-32-100"), "long-chain")
         self.assertEqual(suites.cluster_of("long-needle-aggr-L-0"), "long-needle-aggr")
         self.assertEqual(suites.cluster_of("code-repo-ledger-0"), "code-repo-ledger")

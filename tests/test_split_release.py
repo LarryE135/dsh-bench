@@ -43,6 +43,7 @@ def kits(tmp_path_factory):
 @pytest.mark.parametrize("version, commit", [
     ("1.4.0", "052fc03dbab1fa9d6246b5ae21d8fbc32e1bc403"),
     ("1.4.1", "6ad8aa9e4b2174657e657f254b5c0a390bb3ca40"),
+    ("1.5.0", "513dd8f1e5a1c1a5d16ae51f0e18b53dc61dede5"),
 ])
 def test_legacy_split_release(tmp_path, version, commit):
     # Extracted releases and shallow clones may lack the historical sources.
@@ -55,7 +56,7 @@ def test_legacy_split_release(tmp_path, version, commit):
     full = tmp_path / f"dsh-bench-{tag}.zip"
     pack_package.pack(ROOT, full, ref=commit)
     with zipfile.ZipFile(full) as z:
-        code = (full.stem + "/bench/", full.stem + "/tools/")
+        code = (full.stem + "/bench/", full.stem + "/tools/", full.stem + "/VERSION")
         z.extractall(tmp_path, [p for p in z.namelist() if p.startswith(code)])
         rebuilt = pack_split.build(lambda path: z.read(f"{full.stem}/{path}"), tmp_path / "rebuilt")
     # Run the original packer in a fresh process to avoid reusing current modules.
@@ -66,7 +67,7 @@ def test_legacy_split_release(tmp_path, version, commit):
         assert kit.read_bytes() == (tmp_path / kit.name).read_bytes()
         with zipfile.ZipFile(kit) as z:
             z.extractall(tmp_path)
-            assert sum(p.endswith("/task.json") for p in z.namelist()) == 8
+            assert sum(p.endswith("/task.json") for p in z.namelist()) == (12 if version == "1.5.0" else 8)
         assert commit in cli(tmp_path / kit.stem, "verify")
 
 
@@ -132,6 +133,17 @@ def test_v7_incomplete_project_declaration(kits, tmp_path, index):
         assert "工程交付清单与源码不符" in cli(root, "suites", script="bench.py", ok=False)
 
 
+def test_sample_size_preserves_test_kit(kits, tmp_path, monkeypatch):
+    # 使用普通 CLI 的缓存设置，且不让一次写入污染共用分包的其他测试。
+    root = shutil.copytree(kits[0], tmp_path / "kit")
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+    n = len(suites.load_suite("v2-core")["task_ids"])
+    assert f"题数 {n}，" in cli(root, "--sims", "2", script="sample_size.py")
+    assert not (root / "bench" / "__pycache__").exists()
+    cli(root, "verify")
+
+
 def test_split_allowlist_and_equivalence(kits, monkeypatch):
     test, grader = kits
     mini, focus, v7 = [suites.load_suite(name)["task_ids"] for name in exchange.SUITES]
@@ -145,6 +157,10 @@ def test_split_allowlist_and_equivalence(kits, monkeypatch):
                  "golden.xlsx", "expected.json", "tests.json", "selftest.py"):
         assert not list(test.rglob(name)), name
     assert not (grader / "bench/usage_proxy.py").exists()
+    for dependency in ("bench/request_quality.py", "bench/flash_compaction.json"):
+        assert (test / dependency).read_bytes() == (ROOT / dependency).read_bytes()
+        assert not (grader / dependency).exists()
+    assert not (test / "suites/v2-core.json").exists()
     with zipfile.ZipFile(io.BytesIO(answers._xor((grader / "tasks/_answers.bin").read_bytes()))) as z:
         assert {n.split("/")[0] for n in z.namelist()} == set(focus + v7)
     for ids, revisions in ((mini, 1), (focus, 4), (v7, 2)):

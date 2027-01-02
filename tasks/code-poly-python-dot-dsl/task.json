@@ -5,7 +5,7 @@
  "source_id": "python/dot-dsl",
  "license": "MIT（Exercism 各语言 track）",
  "stratum": "python",
- "role": "main",
+ "role": "diagnostic",
  "grader": "polyglot_python",
  "test_files": [
   "dot_dsl_test.py"

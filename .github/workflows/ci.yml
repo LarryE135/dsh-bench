@@ -202,6 +202,7 @@ jobs:
         run: |
           pytest -q tests/test_audit_p0.py -k js
           pytest -q tests/test_audit_grade.py -k js
+          pytest -q tests/test_core_eligibility.py
 
   docker-check:
     name: Docker 隔离镜像构建校验
